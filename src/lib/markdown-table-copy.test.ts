@@ -12,6 +12,13 @@ function table(html: string): HTMLTableElement {
   return host.querySelector("table")!;
 }
 
+function codeRow(html: string): HTMLTableElement {
+  return table(`<table>
+    <thead><tr><th>Code</th></tr></thead>
+    <tbody><tr><td>${html}</td></tr></tbody>
+  </table>`);
+}
+
 const SAMPLE = table(`
   <table>
     <thead><tr><th>Output</th><th align="right">What, it is</th></tr></thead>
@@ -33,6 +40,26 @@ describe("markdown table copy", () => {
         "| `crates/x/settings_docs.gen.rs` | `SETTINGS_DOCS`, a \\| pipe |",
         "| plain | [site](https://x.test) |",
       ].join("\n"),
+    );
+  });
+
+  it("preserves significant whitespace and backtick runs in inline code", () => {
+    const header = ["| Code |", "| --- |"];
+    expect(tableToMarkdown(codeRow('<code>printf "a  b"</code>'))).toBe(
+      [...header, '| `printf "a  b"` |'].join("\n"),
+    );
+    expect(tableToMarkdown(codeRow("<code>echo `hostname`</code>"))).toBe(
+      [...header, "| `` echo `hostname` `` |"].join("\n"),
+    );
+    expect(tableToMarkdown(codeRow("<code> value </code>"))).toBe(
+      [...header, "| `  value  ` |"].join("\n"),
+    );
+  });
+
+  it("normalizes prose whitespace without changing literal code", () => {
+    const rendered = codeRow('before   <code>a  b</code>   after');
+    expect(tableToMarkdown(rendered)).toBe(
+      ["| Code |", "| --- |", "| before `a  b` after |"].join("\n"),
     );
   });
 
