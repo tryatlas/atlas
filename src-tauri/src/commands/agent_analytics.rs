@@ -63,6 +63,7 @@ pub struct TurnAcc {
     lines_removed: u64,
     permission_requests: u32,
     permissions_resolved: u32,
+    permissions_denied: u32,
     retries: u32,
     compactions: u32,
     compression_saved_tokens: u64,
@@ -96,6 +97,7 @@ impl TurnAcc {
             lines_removed: 0,
             permission_requests: 0,
             permissions_resolved: 0,
+            permissions_denied: 0,
             retries: 0,
             compactions: 0,
             compression_saved_tokens: 0,
@@ -223,6 +225,7 @@ impl AnalyticsState {
             "lines_removed": acc.lines_removed,
             "permission_requests": acc.permission_requests,
             "permissions_resolved": acc.permissions_resolved,
+            "permissions_denied": acc.permissions_denied,
             "retries": acc.retries,
             "compactions": acc.compactions,
             "assistant_messages": acc.assistant_messages,
@@ -389,6 +392,11 @@ impl TurnAcc {
     pub fn note_permission_resolved(&mut self) {
         self.permissions_resolved += 1;
     }
+    /// A prompt answered on the desktop with a reject option. Remote-control
+    /// answers resolve the prompt but are not classified here.
+    pub fn note_permission_denied(&mut self) {
+        self.permissions_denied += 1;
+    }
     pub fn note_retry(&mut self) {
         self.retries += 1;
     }
@@ -461,11 +469,13 @@ mod tests {
         // The prompt is answered; Running arrives again for turn 7.
         st.begin_turn("s1", 7);
         st.with_turn("s1", super::TurnAcc::note_permission_resolved);
+        st.with_turn("s1", super::TurnAcc::note_permission_denied);
 
         let props = st.finish_turn("s1", 7).expect("event");
         assert_eq!(props["tool_call_count"], json!(3));
         assert_eq!(props["files_read"], json!(3));
         assert_eq!(props["permissions_resolved"], json!(1));
+        assert_eq!(props["permissions_denied"], json!(1));
     }
 
     #[test]

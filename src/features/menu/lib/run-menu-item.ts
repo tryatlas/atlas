@@ -8,6 +8,7 @@ import { openSettingsSection } from "@/features/settings/lib/open-settings";
 import { useFeedbackStore } from "@/features/feedback/stores/feedback-store";
 import { DISCORD_URL, DOCS_URL, GITHUB_URL } from "@/lib/atlas-links";
 import type { MenuCommandId } from "./menu-model";
+import { track } from "@/features/telemetry/lib/track";
 
 const COMMANDS: Record<MenuCommandId, () => void> = {
   "app.about": () => openSettingsSection("about"),
@@ -25,6 +26,13 @@ const COMMANDS: Record<MenuCommandId, () => void> = {
  * its chord would, or a menu-only command. Returns whether anything ran.
  */
 export function runMenuItem(id: string): boolean {
+  const ran = run(id);
+  // Only an id that ran, so only one of Atlas's own: an action or a command.
+  if (ran) track("menu_item_used", { item: id });
+  return ran;
+}
+
+function run(id: string): boolean {
   if (isActionId(id)) {
     const binding = useKeybindingsStore.getState().resolved.byAction.get(id)?.[0];
     if (binding?.whenAst && !evaluateWhen(binding.whenAst, liveWhenContext())) return false;

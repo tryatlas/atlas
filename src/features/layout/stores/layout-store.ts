@@ -3,6 +3,7 @@ import { persist } from "zustand/middleware";
 import { immer } from "zustand/middleware/immer";
 import { useTerminalStore, type TerminalTabState } from "@/features/terminal/stores/terminal-store";
 import { invoke } from "@tauri-apps/api/core";
+import { track } from "@/features/telemetry/lib/track";
 import {
   LEGACY_TAB_TYPES,
   ORG_SCOPED_TYPES,
@@ -625,6 +626,22 @@ export function applyViewKeepingWindowTabs(s: LayoutState, v: ProjectView): void
  * so another one replaces it. A `surface-or-destination` type leaves its
  * column first, so the window never holds it twice.
  */
+/**
+ * Run `open`, then send `surface_opened` if it put a new tab or destination in
+ * the window. Refocusing one that was already open is not an open, so the
+ * count is of surfaces people reach for, not of clicks.
+ */
+function trackOpened(tab: Tab, open: () => void): void {
+  const before = useLayoutStore.getState();
+  open();
+  const after = useLayoutStore.getState();
+  const newTab = after.tabs.length > before.tabs.length;
+  const newDestination =
+    after.destination?.type === tab.type &&
+    (before.destination?.type !== tab.type || before.destination.id !== after.destination.id);
+  if (newTab || newDestination) track("surface_opened", { surface: tab.type });
+}
+
 function enterDestination(s: LayoutState, tab: Tab): void {
   if (isDualPlacement(tab.type)) {
     const inColumn = s.tabs.find((t) => t.type === tab.type);
@@ -728,92 +745,96 @@ export const useLayoutStore = create<LayoutState & LayoutActions>()(
             s.sourceControl.section = section;
           }),
         addTab: (tab, groupId) =>
-          set((s) => {
-            // A destination never enters a column (ADR-0024).
-            if (isDestinationOnly(tab.type)) {
-              enterDestination(s, tab);
-              return;
-            }
-            s.destinationShown = false;
-            // A `surface-or-destination` type opened as a tab is the surface
-            // form: it leaves the destination screen for the column, so the
-            // window still holds one.
-            if (isDualPlacement(tab.type)) {
-              if (s.destination?.type === tab.type) s.destination = null;
-              s.lastForm[tab.type] = "surface";
-            }
-            // How many of this type the window holds, which is how the open
-            // one is found (`Multiplicity`, in the tab registry).
-            const multiplicity = multiplicityOf(tab.type);
-            // `one`: one in the window (source control, team chat) or the
-            // project (Files, these tabs being the project's), wherever the
-            // open one is.
-            if (multiplicity === "one") {
-              const open = s.tabs.find((t) => t.type === tab.type);
-              if (open) {
-                const grp = groupOf(open);
-                s.focusedGroupId = grp;
-                s.activeByGroup[grp] = open.id;
-                revealGroup(s, grp);
-                pushTabHistory(s, open.id);
-                syncActiveMirror(s);
+          trackOpened(tab, () =>
+            set((s) => {
+              // A destination never enters a column (ADR-0024).
+              if (isDestinationOnly(tab.type)) {
+                enterDestination(s, tab);
                 return;
               }
-            }
-            // `per-id`: the id names what the tab shows (a session, a file,
-            // a commit, a draft), so another id is always another tab.
-            // `one-per-column`, and a first `one`: a singleton in the target
-            // column (focus the instance already there, else open one).
-            const allowMultiple = multiplicity === "per-id";
-
-            let targetId = tab.id;
-            // Where the tab lands: caller-specified column, else the focused one.
-            let targetGroup = groupId ?? s.focusedGroupId;
-            if (!s.groupOrder.includes(targetGroup)) targetGroup = s.focusedGroupId;
-            // …unless that is the main column and this is not a session. And
-            // a session always opens in the main column, wherever the focus
-            // was (ADR-0024): a session in the surfaces pane gets the
-            // narrow column's cramped layout and no breadcrumb.
-            if (belongsInMain(tab.type)) targetGroup = s.groupOrder[0];
-            else if (targetGroup === s.groupOrder[0]) targetGroup = surfaceGroupFor(s);
-
-            if (!allowMultiple) {
-              const existingInGroup = s.tabs.find(
-                (t) => t.type === tab.type && groupOf(t) === targetGroup,
-              );
-              if (existingInGroup) {
-                targetId = existingInGroup.id; // focus the one already in this column
-              } else {
-                // New instance in the target column; ensure a unique id since
-                // callers may reuse a fixed id (e.g. "terminal", "settings").
-                targetId = uniqueTabId(s, tab.id);
-                s.tabs.push({ ...tab, id: targetId, groupId: targetGroup });
+              s.destinationShown = false;
+              // A `surface-or-destination` type opened as a tab is the surface
+              // form: it leaves the destination screen for the column, so the
+              // window still holds one.
+              if (isDualPlacement(tab.type)) {
+                if (s.destination?.type === tab.type) s.destination = null;
+                s.lastForm[tab.type] = "surface";
               }
-            } else {
-              const existsById = s.tabs.find((t) => t.id === tab.id);
-              if (existsById) {
-                targetGroup = groupOf(existsById);
-              } else {
-                s.tabs.push({ ...tab, groupId: targetGroup });
+              // How many of this type the window holds, which is how the open
+              // one is found (`Multiplicity`, in the tab registry).
+              const multiplicity = multiplicityOf(tab.type);
+              // `one`: one in the window (source control, team chat) or the
+              // project (Files, these tabs being the project's), wherever the
+              // open one is.
+              if (multiplicity === "one") {
+                const open = s.tabs.find((t) => t.type === tab.type);
+                if (open) {
+                  const grp = groupOf(open);
+                  s.focusedGroupId = grp;
+                  s.activeByGroup[grp] = open.id;
+                  revealGroup(s, grp);
+                  pushTabHistory(s, open.id);
+                  syncActiveMirror(s);
+                  return;
+                }
               }
-            }
-            s.focusedGroupId = targetGroup;
-            s.activeByGroup[targetGroup] = targetId;
-            revealGroup(s, targetGroup);
-            pushTabHistory(s, targetId);
-            syncActiveMirror(s);
-          }),
-        addBackgroundTab: (tab) =>
-          set((s) => {
-            if (tab.type !== "chat" || s.tabs.some((t) => t.id === tab.id)) return;
-            const grp = s.groupOrder[0];
-            s.tabs.push({ ...tab, groupId: grp });
-            const active = s.activeByGroup[grp];
-            if (!active || !s.tabs.some((t) => t.id === active)) {
-              s.activeByGroup[grp] = tab.id;
+              // `per-id`: the id names what the tab shows (a session, a file,
+              // a commit, a draft), so another id is always another tab.
+              // `one-per-column`, and a first `one`: a singleton in the target
+              // column (focus the instance already there, else open one).
+              const allowMultiple = multiplicity === "per-id";
+
+              let targetId = tab.id;
+              // Where the tab lands: caller-specified column, else the focused one.
+              let targetGroup = groupId ?? s.focusedGroupId;
+              if (!s.groupOrder.includes(targetGroup)) targetGroup = s.focusedGroupId;
+              // …unless that is the main column and this is not a session. And
+              // a session always opens in the main column, wherever the focus
+              // was (ADR-0024): a session in the surfaces pane gets the
+              // narrow column's cramped layout and no breadcrumb.
+              if (belongsInMain(tab.type)) targetGroup = s.groupOrder[0];
+              else if (targetGroup === s.groupOrder[0]) targetGroup = surfaceGroupFor(s);
+
+              if (!allowMultiple) {
+                const existingInGroup = s.tabs.find(
+                  (t) => t.type === tab.type && groupOf(t) === targetGroup,
+                );
+                if (existingInGroup) {
+                  targetId = existingInGroup.id; // focus the one already in this column
+                } else {
+                  // New instance in the target column; ensure a unique id since
+                  // callers may reuse a fixed id (e.g. "terminal", "settings").
+                  targetId = uniqueTabId(s, tab.id);
+                  s.tabs.push({ ...tab, id: targetId, groupId: targetGroup });
+                }
+              } else {
+                const existsById = s.tabs.find((t) => t.id === tab.id);
+                if (existsById) {
+                  targetGroup = groupOf(existsById);
+                } else {
+                  s.tabs.push({ ...tab, groupId: targetGroup });
+                }
+              }
+              s.focusedGroupId = targetGroup;
+              s.activeByGroup[targetGroup] = targetId;
+              revealGroup(s, targetGroup);
+              pushTabHistory(s, targetId);
               syncActiveMirror(s);
-            }
-          }),
+            }),
+          ),
+        addBackgroundTab: (tab) =>
+          trackOpened(tab, () =>
+            set((s) => {
+              if (tab.type !== "chat" || s.tabs.some((t) => t.id === tab.id)) return;
+              const grp = s.groupOrder[0];
+              s.tabs.push({ ...tab, groupId: grp });
+              const active = s.activeByGroup[grp];
+              if (!active || !s.tabs.some((t) => t.id === active)) {
+                s.activeByGroup[grp] = tab.id;
+                syncActiveMirror(s);
+              }
+            }),
+          ),
         closeTab: (id) =>
           set((s) => {
             if (s.destination?.id === id) {
@@ -846,9 +867,12 @@ export const useLayoutStore = create<LayoutState & LayoutActions>()(
             s.destinationShown = false;
           }),
         showDestination: (tab) =>
-          set((s) => {
-            if (isDestinationOnly(tab.type) || isDualPlacement(tab.type)) enterDestination(s, tab);
-          }),
+          trackOpened(tab, () =>
+            set((s) => {
+              if (isDestinationOnly(tab.type) || isDualPlacement(tab.type))
+                enterDestination(s, tab);
+            }),
+          ),
         showProjectlessHome: () =>
           set((s) => {
             delete s.activeByGroup[s.focusedGroupId];

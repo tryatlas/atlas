@@ -341,7 +341,7 @@ pub fn run() {
                 std::panic::set_hook(Box::new(move |info| {
                     let location = info
                         .location()
-                        .map(|l| format!("{}:{}", l.file(), l.line()))
+                        .map(|l| telemetry::panic_location(l.file(), l.line()))
                         .unwrap_or_default();
                     let msg = info
                         .payload()
@@ -924,6 +924,8 @@ pub fn run() {
             commands::icon_themes::remove_icon_theme,
             commands::telemetry::telemetry_config,
             commands::telemetry::telemetry_set_org,
+            commands::telemetry::telemetry_org_lifecycle,
+            commands::telemetry::telemetry_track,
             commands::feedback::feedback_submit,
             commands::updater::update_check_now,
             commands::updater::update_apply,

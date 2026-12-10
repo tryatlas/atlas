@@ -532,6 +532,13 @@ Atlas ships one narrow PostHog pipeline, in `src-tauri/src/telemetry/`. It's ano
 
 New events need discussion in the issue before they're built, and any change to the pipeline updates [TELEMETRY.md](TELEMETRY.md) in the same PR.
 
+**Every event is defined in `src-tauri/telemetry-events.toml`**, the registry its header documents: what it measures, when it is sent, which side sends it, and every property it carries. `bun run telemetry:gen` writes TELEMETRY.md's catalog and the Rust and TypeScript tables from it. Then send it:
+
+- From Rust: `crate::telemetry::track(&app, "name", json!({…}))`, or `track_ok` around a command's result.
+- From the UI: `track("name", {…})` from `@/features/telemetry/lib/track`, for an event with `sender = "ui"`. It goes through Rust, which checks it against the registry; `posthog-js` stays crash-only.
+
+A property the registry does not declare is dropped before it leaves, and debug builds assert. `tests/telemetry-registry.test.ts` fails when a feature under `src/features/` has neither an event nor an `[[exemption]]` with a reason, when a definition is thin, or when the code and the registry disagree. An event Atlas stops sending moves to `[[retired]]`. `bun run telemetry:sync` pushes the definitions to PostHog and hides the retired events there; run it by hand or on release, since it needs a personal API key.
+
 ## New markdown files
 
 `.gitignore` ignores `*.md` apart from explicit exceptions, so a new doc won't show up in `git status`. Add it with `git add -f`, or add an exception to `.gitignore`.

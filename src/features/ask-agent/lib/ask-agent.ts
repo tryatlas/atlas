@@ -71,6 +71,7 @@ export type { AgentContext } from "./agent-context";
 
 import type { AskTarget } from "./open-ask";
 import { emitWindowEvent } from "@/lib/window-events";
+import { track } from "@/features/telemetry/lib/track";
 export type { AskTarget } from "./open-ask";
 // Opening the box needs none of the session machinery above, so it lives in
 // a leaf module that a low-level lib (git's error routing) can import
@@ -215,6 +216,7 @@ export async function askAgent(opts: AskAgentOptions): Promise<AskResult> {
   // Not sent — by choice, or no panel took it — so nothing is lost: it waits
   // in the composer.
   if (!sent) draftInto(tabId, text);
+  track("ask_agent_sent", { mode: sent ? "send" : "draft" });
   return { tabId, title: sessionTitle(tabId), sent, created };
 }
 

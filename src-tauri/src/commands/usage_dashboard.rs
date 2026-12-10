@@ -732,13 +732,18 @@ pub async fn usage_dashboard(
 // ── Export writers (no JS fs plugin; mirror knowledge_export.rs) ───────────
 
 #[tauri::command]
-pub async fn usage_export_markdown(target_path: String, markdown: String) -> Result<(), String> {
+pub async fn usage_export_markdown(
+    app: tauri::AppHandle,
+    target_path: String,
+    markdown: String,
+) -> Result<(), String> {
     crate::commands::save_guard::guard_save_dest(&target_path)?;
-    tokio::task::spawn_blocking(move || {
+    let result = tokio::task::spawn_blocking(move || {
         std::fs::write(&target_path, markdown).map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    crate::telemetry::track_ok(&app, "usage_exported", serde_json::json!({}), result)
 }
 
 #[tauri::command]

@@ -98,10 +98,17 @@ function applyIcons(iconTheme: string, themeMode: AppSettings["themeMode"]): voi
   applyConfiguredIconTheme(iconTheme, appearance);
 }
 
+/** The renderer's crash reporter, loaded lazily like `posthog-js` behind it.
+ *  One shared promise, so hydrate and an early change never race two loads. */
+let crashReporterModule: Promise<typeof import("@/features/telemetry/posthog-client")> | undefined;
+const crashReporter = () => (crashReporterModule ??= import("@/features/telemetry/posthog-client"));
+
 /** Re-apply every settings-driven side effect whose value actually changed
  *  between `previous` and `next`. Shared by `updateSettings` (both the
- *  optimistic apply and the reconciled result), `hydrate`, and the
- *  `atlas:config-changed` listener below — one path so a hot-reloaded
+ *  optimistic apply and the reconciled result) and the
+ *  `atlas:config-changed` listener below. Not by `hydrate`, which applies what
+ *  launch needs itself: an effect that must hold from launch goes there too.
+ *  One path so a hot-reloaded
  *  external edit re-applies UI scale and theme exactly like a
  *  UI-driven change does.
  *
@@ -139,9 +146,10 @@ function applySettingsSideEffects(next: AppSettings, previous: AppSettings): voi
   // frontend-only crash reporter is the one thing it can't reach. Here rather
   // than on the switch, so a reset, Restore defaults or a hand edit reaches it.
   if (next.shareTelemetry !== previous.shareTelemetry) {
-    void import("@/features/telemetry/posthog-client").then((m) =>
-      m.setEnabled(next.shareTelemetry),
-    );
+    void crashReporter().then((m) => m.setEnabled(next.shareTelemetry));
+  }
+  if (next.linkTelemetryToAccount !== previous.linkTelemetryToAccount) {
+    void crashReporter().then((m) => m.setLinkToAccount(next.linkTelemetryToAccount));
   }
   if (next.agentCodeTools && !previous.agentCodeTools) {
     void import("@/features/chat/lib/rebind-empty-chats").then((m) => m.rebindEmptyChats());
@@ -269,6 +277,9 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
       // The icon catalog is only listed here; no icon is fetched until a
       // row asks for one (decision 12).
       applyIcons(settings.iconTheme, settings.themeMode);
+      // The crash reporter's identity is renderer-side, so Rust's own
+      // `TelemetryIdentity` effect cannot reach it.
+      void crashReporter().then((m) => m.setLinkToAccount(settings.linkTelemetryToAccount));
     },
   },
 }));

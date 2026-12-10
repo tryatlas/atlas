@@ -1,0 +1,1483 @@
+# The telemetry registry — the one hand-edited source for every event Atlas
+# sends to PostHog, and every property each one carries.
+#
+# GENERATED FROM THIS FILE (never edit those by hand; run `bun run telemetry:gen`):
+#
+#   TELEMETRY.md                                 the Event catalog section only
+#   src-tauri/src/telemetry/events.gen.rs        EVENTS: what `TelemetryClient`
+#                                                lets leave the machine
+#   src/features/telemetry/lib/events.gen.ts     UiEvents: the typed events the
+#                                                frontend may send (`track`)
+#
+# `bun run telemetry:gen:check` (and `tests/telemetry-registry.test.ts`) fail
+# when any of them is stale. The same suite is the gate on this file: every
+# feature under `src/features/` names an event or an exemption, every event and
+# property has a real definition, and the code and this file agree both ways.
+# At runtime, a property the registry does not declare never leaves: release
+# builds drop it, debug builds also assert.
+#
+# A new event is: an entry here, `bun run telemetry:gen`, then the call —
+# `crate::telemetry::track(&app, "name", json!({…}))` in Rust, or
+# `track("name", {…})` from `@/features/telemetry/lib/track` for a `ui` event.
+#
+# ── [[event]] ─────────────────────────────────────────────────────────────────
+#
+#   name         snake_case. `$`-prefixed names are PostHog's own.
+#   feature      the `src/features/<feature>` directory it measures.
+#   also_covers  optional: other feature directories this event is the measure
+#                of too (a viewer that only opens, a shared git command).
+#   sender       rust       captured in Rust (`TelemetryClient`)
+#                ui         sent by the frontend through `telemetry_track`, which
+#                           Rust checks against this file before it leaves
+#                posthog-js the renderer's crash reporter (`$exception`)
+#   when         the moment it is sent, as one sentence.
+#   description  what it measures and the question it answers.
+#   notes        optional, multi-line: anything a reader of TELEMETRY.md must
+#                know (what it deliberately leaves out, a known undercount).
+#
+# ── [[property]] ──────────────────────────────────────────────────────────────
+#
+#   event        the event it belongs to.
+#   name         snake_case, or a PostHog `$` name.
+#   type         string | boolean | integer | number | string-list | count-map
+#                | object
+#   values       optional, string / string-list only: the only values sent.
+#   optional     true when it is absent from some of the event's sends.
+#   description  what it holds, and what it never holds.
+#
+# ── [[exemption]] ─────────────────────────────────────────────────────────────
+#
+#   feature      a `src/features/<feature>` directory with no event of its own.
+#   reason       why measuring it would tell nobody anything.
+#
+# ── [[retired]] ───────────────────────────────────────────────────────────────
+#
+#   name         an event Atlas sent once and no longer does.
+#   reason       what replaced it, or why it went.
+#
+#   `bun run telemetry:sync` hides these in PostHog. Only names listed here are
+#   ever hidden: the project is shared with the web app and the server, whose
+#   events this file does not describe.
+#
+# Never a property: anything the user typed, a path or file name, a repository
+# or project name, a prompt, a response, code, or a credential. TELEMETRY.md's
+# "Never collected" is the rule; this file is where it is applied.
+
+# ═══ app ═════════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "app_started"
+feature = "app"
+sender = "rust"
+when = "Atlas launches."
+description = "The launch and active-device signal: how many installs run, and how many are new."
+
+[[property]]
+event = "app_started"
+name = "is_first_launch"
+type = "boolean"
+description = "Whether this launch minted the device id, so a first launch on this machine."
+
+[[property]]
+event = "app_started"
+name = "device_id_source"
+type = "string"
+values = ["random", "adopted"]
+description = "Whether the device id was freshly minted or adopted from a pre-0.2.4 install."
+
+[[event]]
+name = "rust_panic"
+feature = "app"
+sender = "rust"
+when = "A Rust panic, queued without blocking the panic hook."
+description = "Where the Rust side crashes, so a panic that recurs across installs is found and fixed."
+
+[[property]]
+event = "rust_panic"
+name = "location"
+type = "string"
+description = "Where it panicked, cut to the crate and its own path (crate/src/file.rs:line); never the path of the machine that built it."
+
+[[property]]
+event = "rust_panic"
+name = "message"
+type = "string"
+description = "The panic message, redacted of quoted values, file names, paths, URLs and emails, at most 160 characters."
+
+# ═══ auth ════════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "$identify"
+feature = "auth"
+sender = "rust"
+when = "Sign-in, or when the signed-in account's details change."
+description = "Attributes the device's usage to the Atlas account, merging the device person into it on first sign-in."
+notes = """
+The renderer's crash reporter keeps its own identity, so it sends a `$identify`
+of its own (through `posthog-js`) carrying `email`, `name`, `atlas_account` and
+`atlas_active_org_id`. Both follow the same two toggles: nothing while "Share
+usage data" is off, and none at all while "Link usage data to my account" is off.
+`atlas_active_org_id` is the server's id for the active synced Organization (it is
+already server-side), not the local id that groups events. Rust's `$identify` is
+idempotent — sent when something changed, not on every relaunch — and switching
+directly from one account to another never carries `$anon_distinct_id`: merging
+two accounts is irreversible in PostHog.
+"""
+
+[[property]]
+event = "$identify"
+name = "$anon_distinct_id"
+type = "string"
+optional = true
+description = "The device id, on the first sign-in's merge only."
+
+[[property]]
+event = "$identify"
+name = "$set"
+type = "object"
+optional = true
+description = "Person properties: email, name, atlas_account, atlas_org_count, atlas_active_org_id."
+
+[[property]]
+event = "$identify"
+name = "$set_once"
+type = "object"
+description = "atlas_device_id, the device this account first signed in on."
+
+[[event]]
+name = "$groupidentify"
+feature = "auth"
+sender = "rust"
+when = "A synced Organization becomes active (switch, sign-in, or Turn on sync)."
+description = "Names a synced Organization's PostHog group, so usage can be read per tenant."
+notes = """
+Never sent for a local-only org, from either side: there is nothing about it we
+are willing to describe.
+"""
+
+[[property]]
+event = "$groupidentify"
+name = "$group_type"
+type = "string"
+values = ["organisation"]
+description = "Always organisation, the only group type Atlas uses."
+
+[[property]]
+event = "$groupidentify"
+name = "$group_key"
+type = "string"
+description = "The Organization's local id: a random UUID this install minted."
+
+[[property]]
+event = "$groupidentify"
+name = "$group_set"
+type = "object"
+description = "The synced Organization's server-side name, the user's role in it, and its kind."
+
+[[event]]
+name = "auth_signed_in"
+feature = "auth"
+sender = "rust"
+when = "A device-authorization grant completes."
+description = "Sign-in completions, the end of the account funnel that auth_sign_in_failed measures the losses of."
+
+[[property]]
+event = "auth_signed_in"
+name = "org_count"
+type = "integer"
+description = "How many server Organizations the account belongs to."
+
+[[property]]
+event = "auth_signed_in"
+name = "has_active_org"
+type = "boolean"
+description = "Whether the sign-in landed with an active Organization."
+
+[[event]]
+name = "auth_signed_out"
+feature = "auth"
+sender = "rust"
+when = "The user signs out from the account menu."
+description = "Deliberate sign-outs. A session the server ended (expiry or revocation) sends nothing, so this counts one thing only."
+
+[[property]]
+event = "auth_signed_out"
+name = "had_account"
+type = "boolean"
+description = "Whether an account was attributed at the moment of sign-out."
+
+[[event]]
+name = "auth_sign_in_failed"
+feature = "auth"
+sender = "rust"
+when = "A sign-in did not complete."
+description = "Where the sign-in funnel loses people: denied or expired in the browser, cancelled, or unable to start."
+
+[[property]]
+event = "auth_sign_in_failed"
+name = "reason"
+type = "string"
+values = ["denied", "expired", "cancelled", "start_failed"]
+description = "Why it stopped. Never the error text, which carries the transport error."
+
+# ═══ organisations ═══════════════════════════════════════════════════════════
+
+[[event]]
+name = "local_org_created"
+feature = "organisations"
+sender = "rust"
+when = "A local-only Organization is created."
+description = "Local Organizations, which the server cannot see. A cloud one is the server's own org_created, so the desktop never counts it twice."
+
+[[event]]
+name = "org_sync_enabled"
+feature = "organisations"
+sender = "rust"
+when = "Turn on sync links a local Organization to the server."
+description = "Local Organizations converted to cloud ones: the server sees an org_created, this says it was a conversion."
+
+# ═══ chat ════════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "agent_turn_started"
+feature = "chat"
+sender = "rust"
+when = "A turn begins."
+description = "Turns started, by agent: the core usage measure, joined to its completion by session_ref and turn_seq."
+notes = """
+`session_ref` is a salted, non-reversible 16-character digest that joins a start
+to its completion — never the agent's real session id, which for Claude Code
+appears in on-disk transcript paths. The salt is minted per launch and never
+persisted.
+"""
+
+[[property]]
+event = "agent_turn_started"
+name = "agent_family"
+type = "string"
+values = ["acp", "native"]
+description = "Whether the turn ran on an ACP agent or the native agent."
+
+[[property]]
+event = "agent_turn_started"
+name = "plugin_id"
+type = "string"
+description = "The real agent: claude-code-ts, codex, atlas-agent, or another registry id."
+
+[[property]]
+event = "agent_turn_started"
+name = "session_ref"
+type = "string"
+description = "A salted per-launch digest of the session, joining start to completion. Never the session id."
+
+[[property]]
+event = "agent_turn_started"
+name = "turn_seq"
+type = "integer"
+description = "The turn's sequence number within its session."
+
+[[event]]
+name = "agent_turn_completed"
+feature = "chat"
+sender = "rust"
+when = "A turn ends, however it ends."
+description = "What a turn did and how it ended: outcome, tools, files touched, tokens and cost, and the session's shape."
+notes = """
+Note what these do not carry: no prompt, no response, no file path, no tool
+argument, no tool output, no project or repository, no diff. Token keys are
+absent rather than zero when unknown, and `turn_cost_usd` is only ever a USD
+amount: a cost an agent reports in another currency is left out, not converted.
+"""
+
+[[property]]
+event = "agent_turn_completed"
+name = "agent_family"
+type = "string"
+values = ["acp", "native"]
+description = "As on agent_turn_started."
+
+[[property]]
+event = "agent_turn_completed"
+name = "plugin_id"
+type = "string"
+description = "As on agent_turn_started."
+
+[[property]]
+event = "agent_turn_completed"
+name = "session_ref"
+type = "string"
+description = "As on agent_turn_started: joins the completion to its start."
+
+[[property]]
+event = "agent_turn_completed"
+name = "turn_seq"
+type = "integer"
+description = "As on agent_turn_started."
+
+[[property]]
+event = "agent_turn_completed"
+name = "outcome"
+type = "string"
+values = ["finished", "failed", "disconnected"]
+description = "How the turn ended: normally, with an error, or with the agent process gone."
+
+[[property]]
+event = "agent_turn_completed"
+name = "stop_reason"
+type = "string"
+optional = true
+description = "The agent's stop reason (end_turn, cancelled, max_tokens and so on), on finished turns only."
+
+[[property]]
+event = "agent_turn_completed"
+name = "error_kind"
+type = "string"
+values = ["auth", "transient", "fatal", "process_dead", "unknown"]
+optional = true
+description = "The failure class, on failed turns only."
+
+[[property]]
+event = "agent_turn_completed"
+name = "error_summary"
+type = "string"
+optional = true
+description = "The error, redacted and at most 160 characters, on failed and disconnected turns only."
+
+[[property]]
+event = "agent_turn_completed"
+name = "duration_ms"
+type = "integer"
+description = "Wall-clock time from the turn's start to its end."
+
+[[property]]
+event = "agent_turn_completed"
+name = "tool_call_count"
+type = "integer"
+description = "Distinct tool calls the turn made."
+
+[[property]]
+event = "agent_turn_completed"
+name = "tool_calls_completed"
+type = "integer"
+description = "Tool calls that completed."
+
+[[property]]
+event = "agent_turn_completed"
+name = "tool_calls_failed"
+type = "integer"
+description = "Tool calls that failed."
+
+[[property]]
+event = "agent_turn_completed"
+name = "distinct_tool_count"
+type = "integer"
+description = "Distinct normalized tool names used."
+
+[[property]]
+event = "agent_turn_completed"
+name = "tool_names"
+type = "string-list"
+description = "Normalized tool names; any MCP tool collapses to mcp, so no server or tool name of the user's leaves."
+
+[[property]]
+event = "agent_turn_completed"
+name = "tool_kinds"
+type = "count-map"
+description = "A count per tool kind: read, edit, execute, search, fetch and so on."
+
+[[property]]
+event = "agent_turn_completed"
+name = "files_read"
+type = "integer"
+description = "Distinct files read, counted from salted in-memory digests that never leave."
+
+[[property]]
+event = "agent_turn_completed"
+name = "files_written"
+type = "integer"
+description = "Distinct files written, counted the same way."
+
+[[property]]
+event = "agent_turn_completed"
+name = "file_extensions"
+type = "count-map"
+description = "A count per file extension (rs, ts). Never a name, stem or directory; a dotfile reports none."
+
+[[property]]
+event = "agent_turn_completed"
+name = "lines_added"
+type = "integer"
+description = "Lines added by the turn's edits."
+
+[[property]]
+event = "agent_turn_completed"
+name = "lines_removed"
+type = "integer"
+description = "Lines removed by the turn's edits."
+
+[[property]]
+event = "agent_turn_completed"
+name = "token_source"
+type = "string"
+values = ["usage", "context", "none"]
+description = "Which token signal the agent gave: a usage split, only a context-window gauge, or nothing."
+
+[[property]]
+event = "agent_turn_completed"
+name = "turn_input_tokens"
+type = "integer"
+optional = true
+description = "Input tokens this turn used, when token_source is usage."
+
+[[property]]
+event = "agent_turn_completed"
+name = "turn_output_tokens"
+type = "integer"
+optional = true
+description = "Output tokens this turn used, when token_source is usage."
+
+[[property]]
+event = "agent_turn_completed"
+name = "turn_cost_usd"
+type = "number"
+optional = true
+description = "This turn's cost in USD, when the agent reports one in USD."
+
+[[property]]
+event = "agent_turn_completed"
+name = "context_used"
+type = "integer"
+optional = true
+description = "Context-window tokens in use at the end, when token_source is context."
+
+[[property]]
+event = "agent_turn_completed"
+name = "context_size"
+type = "integer"
+optional = true
+description = "The context window's size, when token_source is context."
+
+[[property]]
+event = "agent_turn_completed"
+name = "context_pct"
+type = "number"
+optional = true
+description = "context_used as a rounded percentage of context_size."
+
+[[property]]
+event = "agent_turn_completed"
+name = "permission_requests"
+type = "integer"
+description = "Permission prompts the turn raised."
+
+[[property]]
+event = "agent_turn_completed"
+name = "permissions_resolved"
+type = "integer"
+description = "Permission prompts answered, from the desktop or a remote-control room."
+
+[[property]]
+event = "agent_turn_completed"
+name = "permissions_denied"
+type = "integer"
+description = "Prompts answered on the desktop with a reject option. A remote-control answer is not classified."
+
+[[property]]
+event = "agent_turn_completed"
+name = "retries"
+type = "integer"
+description = "Retries the agent reported."
+
+[[property]]
+event = "agent_turn_completed"
+name = "compactions"
+type = "integer"
+description = "Context compactions during the turn."
+
+[[property]]
+event = "agent_turn_completed"
+name = "compression_saved_tokens"
+type = "integer"
+optional = true
+description = "Tokens compression saved, when any."
+
+[[property]]
+event = "agent_turn_completed"
+name = "assistant_messages"
+type = "integer"
+description = "Assistant messages the turn produced (counted, never sent)."
+
+[[property]]
+event = "agent_turn_completed"
+name = "plan_updates"
+type = "integer"
+description = "Plan updates during the turn."
+
+[[property]]
+event = "agent_turn_completed"
+name = "mode_changes"
+type = "integer"
+description = "Mode changes during the turn."
+
+[[property]]
+event = "agent_turn_completed"
+name = "model_id"
+type = "string"
+optional = true
+description = "The model the agent reported using, as the agent names it."
+
+# ═══ agents ══════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "agent_start_timed_out"
+feature = "agents"
+sender = "rust"
+when = "An agent did not start within its timeout."
+description = "Start stalls, by agent and the start step that stalled, so a hang is reported with its phase."
+
+[[property]]
+event = "agent_start_timed_out"
+name = "agent_id"
+type = "string"
+description = "The registry's id for the agent (claude-acp, codex), never a path."
+
+[[property]]
+event = "agent_start_timed_out"
+name = "phase"
+type = "string"
+description = "The start step that timed out: initialize, session/new, connect."
+
+[[property]]
+event = "agent_start_timed_out"
+name = "after_s"
+type = "integer"
+description = "Seconds waited before giving up."
+
+[[event]]
+name = "agent_start_failed"
+feature = "agents"
+sender = "rust"
+when = "An agent failed to start any way other than a timeout."
+description = "Start failures by agent and kind: crashed on launch, unsupported, or another error."
+
+[[property]]
+event = "agent_start_failed"
+name = "agent_id"
+type = "string"
+description = "The registry's id for the agent, never a path."
+
+[[property]]
+event = "agent_start_failed"
+name = "error_kind"
+type = "string"
+values = ["exited", "unsupported", "timed_out", "other"]
+description = "How it failed. timed_out is never sent in practice: agent_start_timed_out takes it first."
+
+[[property]]
+event = "agent_start_failed"
+name = "exit_status"
+type = "integer"
+optional = true
+description = "The process's exit status, for exited only. Never its stderr, which is the agent's raw output."
+
+[[property]]
+event = "agent_start_failed"
+name = "error_summary"
+type = "string"
+optional = true
+description = "The error, redacted and at most 160 characters, for unsupported and other only."
+
+[[property]]
+event = "agent_start_failed"
+name = "phase"
+type = "string"
+optional = true
+description = "The start step, for timed_out only."
+
+[[event]]
+name = "acp_agent_installed"
+feature = "agents"
+sender = "rust"
+when = "An ACP agent is installed from the registry, or a detected copy is adopted."
+description = "Installs per agent: the source of the marketplace's download trend charts."
+
+[[property]]
+event = "acp_agent_installed"
+name = "agent_id"
+type = "string"
+description = "The registry's id for the agent, never a path."
+
+[[property]]
+event = "acp_agent_installed"
+name = "from"
+type = "string"
+values = ["detected"]
+optional = true
+description = "detected when adopting a copy already on disk; absent for a registry install."
+
+[[event]]
+name = "acp_agent_uninstalled"
+feature = "agents"
+sender = "rust"
+when = "An ACP agent is uninstalled."
+description = "Uninstalls per agent, read against installs as churn."
+
+[[property]]
+event = "acp_agent_uninstalled"
+name = "agent_id"
+type = "string"
+description = "The registry's id for the agent, never a path."
+
+# ═══ artifacts ═══════════════════════════════════════════════════════════════
+
+[[event]]
+name = "model_chat_sent"
+feature = "artifacts"
+sender = "rust"
+when = "A direct model chat (bring-your-own-key) completes."
+description = "BYOK chat use by provider and model, with its token counts."
+
+[[property]]
+event = "model_chat_sent"
+name = "provider"
+type = "string"
+description = "The provider id from Atlas's own provider list (openai, anthropic, gemini and so on)."
+
+[[property]]
+event = "model_chat_sent"
+name = "model"
+type = "string"
+description = "The model id the provider was asked for."
+
+[[property]]
+event = "model_chat_sent"
+name = "input_tokens"
+type = "integer"
+description = "Input tokens the provider reported."
+
+[[property]]
+event = "model_chat_sent"
+name = "output_tokens"
+type = "integer"
+description = "Output tokens the provider reported."
+
+[[event]]
+name = "artifact_comment_posted"
+feature = "artifacts"
+sender = "rust"
+when = "A comment is posted on a shared artifact."
+description = "Collaboration on shared artifacts: how often people discuss what an agent produced."
+
+# ═══ skills ══════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "skill_enabled"
+feature = "skills"
+sender = "rust"
+when = "A skill is switched on for an agent."
+description = "Skill adoption: how often a skill is switched on, and for which agent."
+notes = """
+None of the skill and pack events names the skill, the pack, or the repository it
+came from: a project skill's name is the user's own text, and a pack's owner/repo
+is a repository name. Not even a hash of the name is sent, since a hash of a short
+name can be guessed back.
+"""
+
+[[property]]
+event = "skill_enabled"
+name = "agent"
+type = "string"
+description = "The agent the skill was switched on for, by Atlas's id for it."
+
+[[event]]
+name = "skill_disabled"
+feature = "skills"
+sender = "rust"
+when = "A skill is switched off for an agent."
+description = "Skill removals per agent, read against skill_enabled."
+
+[[property]]
+event = "skill_disabled"
+name = "agent"
+type = "string"
+description = "The agent the skill was switched off for, by Atlas's id for it."
+
+[[event]]
+name = "skill_deleted"
+feature = "skills"
+sender = "rust"
+when = "A skill is deleted."
+description = "Skill deletions, global or per project."
+
+[[property]]
+event = "skill_deleted"
+name = "scope"
+type = "string"
+values = ["global", "project"]
+description = "Whether the skill lived in the global library or a project."
+
+# ═══ packs ═══════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "pack_installed"
+feature = "packs"
+sender = "rust"
+when = "A skills pack is installed."
+description = "Pack installs and their size, without naming the pack."
+
+[[property]]
+event = "pack_installed"
+name = "source_kind"
+type = "string"
+values = ["github"]
+description = "Where the pack came from, as a category; never the owner/repo."
+
+[[property]]
+event = "pack_installed"
+name = "scope"
+type = "string"
+values = ["global", "project"]
+description = "Whether it was installed globally or into a project."
+
+[[property]]
+event = "pack_installed"
+name = "skill_count"
+type = "integer"
+description = "How many skills the pack holds."
+
+[[event]]
+name = "skill_downloaded"
+feature = "packs"
+sender = "rust"
+when = "A single skill is installed from the registry."
+description = "Single-skill installs from the marketplace, without naming the skill."
+
+[[property]]
+event = "skill_downloaded"
+name = "source_kind"
+type = "string"
+values = ["github"]
+description = "Where the skill came from, as a category; never the owner/repo."
+
+[[property]]
+event = "skill_downloaded"
+name = "scope"
+type = "string"
+values = ["global", "project"]
+description = "Whether it was installed globally or into a project."
+
+# ═══ tips ════════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "first_run_completed"
+feature = "tips"
+sender = "rust"
+when = "First run's keymap question is answered (Escape included)."
+description = "First-run completion and the editor preset people arrive from."
+notes = """
+The ids in the onboarding events are Atlas's own names for its tips and steps,
+fixed in the app. Nothing the user typed, and nothing about the project, rides
+along: run-session says a message was sent, never what it said, and checkpoint
+says a commit was linked, never which one.
+"""
+
+[[property]]
+event = "first_run_completed"
+name = "keymap"
+type = "string"
+description = "The editor preset chosen, atlas, or later when put off."
+
+[[event]]
+name = "tip_shown"
+feature = "tips"
+sender = "rust"
+when = "A Tip appears."
+description = "Tip exposure, the denominator for tip_done and tip_dismissed."
+
+[[property]]
+event = "tip_shown"
+name = "tip_id"
+type = "string"
+description = "Atlas's fixed id for the tip."
+
+[[event]]
+name = "tip_done"
+feature = "tips"
+sender = "rust"
+when = "A Tip is closed from its own button, or the star prompt's Star on GitHub is pressed."
+description = "Tips that did their job: the user took the action the tip pointed at."
+
+[[property]]
+event = "tip_done"
+name = "tip_id"
+type = "string"
+description = "Atlas's fixed id for the tip."
+
+[[event]]
+name = "tip_dismissed"
+feature = "tips"
+sender = "rust"
+when = "A Tip or the star prompt is closed any other way (Escape, a click outside, Dismiss, close)."
+description = "Tips people waved away: a tip with a high rate is in the way."
+
+[[property]]
+event = "tip_dismissed"
+name = "tip_id"
+type = "string"
+description = "Atlas's fixed id for the tip."
+
+[[event]]
+name = "get_started_item_done"
+feature = "tips"
+sender = "rust"
+when = "A Get started step happens for the first time."
+description = "Activation: which Get started steps new users reach."
+
+[[property]]
+event = "get_started_item_done"
+name = "item"
+type = "string"
+values = ["add-project", "run-session", "checkpoint"]
+description = "The step that happened."
+
+[[event]]
+name = "get_started_dismissed"
+feature = "tips"
+sender = "rust"
+when = "Get started is closed."
+description = "How far people got through Get started before closing it."
+
+[[property]]
+event = "get_started_dismissed"
+name = "items_done"
+type = "integer"
+description = "How many of its steps were done."
+
+# ═══ feedback ════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "feedback_submitted"
+feature = "feedback"
+sender = "rust"
+when = "The user presses Send in the feedback panel."
+description = "The bug reports and requests people send, as they wrote them."
+notes = """
+Feedback is the one thing here that is not redacted — the message is sent exactly
+as typed, because a bug report with the paths stripped out is not a bug report. A
+screenshot is attached only if the user attaches one; it is downscaled before
+sending, and dropped if it is still too large (the words go regardless). It is not
+consent-gated: see "The two things that are not consent-gated".
+"""
+
+[[property]]
+event = "feedback_submitted"
+name = "category"
+type = "string"
+description = "The category picked in the panel."
+
+[[property]]
+event = "feedback_submitted"
+name = "message"
+type = "string"
+description = "The message, verbatim and unredacted, up to the panel's limit."
+
+[[property]]
+event = "feedback_submitted"
+name = "anonymous"
+type = "boolean"
+description = "Whether it was sent without the account."
+
+[[property]]
+event = "feedback_submitted"
+name = "has_screenshot"
+type = "boolean"
+description = "Whether a screenshot was attached."
+
+[[property]]
+event = "feedback_submitted"
+name = "screenshot_bytes"
+type = "integer"
+description = "The attached screenshot's size, 0 when none."
+
+[[property]]
+event = "feedback_submitted"
+name = "screenshot_dropped"
+type = "boolean"
+description = "Whether the screenshot was too large to send and was left out."
+
+[[property]]
+event = "feedback_submitted"
+name = "screenshot_b64"
+type = "string"
+optional = true
+description = "The downscaled screenshot the user attached and previewed, base64."
+
+[[property]]
+event = "feedback_submitted"
+name = "screenshot_mime_type"
+type = "string"
+optional = true
+description = "The screenshot's image type, with screenshot_b64."
+
+[[property]]
+event = "feedback_submitted"
+name = "source"
+type = "string"
+optional = true
+description = "Where the panel was opened from, by Atlas's fixed name for it."
+
+[[property]]
+event = "feedback_submitted"
+name = "active_tab"
+type = "string"
+optional = true
+description = "The kind of tab in front when it was sent, by tab type."
+
+[[property]]
+event = "feedback_submitted"
+name = "account_id"
+type = "string"
+optional = true
+description = "The Atlas account id, signed in and not anonymous only."
+
+[[property]]
+event = "feedback_submitted"
+name = "account_email"
+type = "string"
+optional = true
+description = "The account's email, signed in and not anonymous only, so we can reply."
+
+[[property]]
+event = "feedback_submitted"
+name = "active_org_id"
+type = "string"
+optional = true
+description = "The server id of the active Organization, signed in and not anonymous only."
+
+[[property]]
+event = "feedback_submitted"
+name = "telemetry_opt_in"
+type = "boolean"
+description = "Whether Share usage data was on, so the consent state travels with the report."
+
+# ═══ telemetry ═══════════════════════════════════════════════════════════════
+
+[[event]]
+name = "telemetry_opt_in"
+feature = "telemetry"
+sender = "rust"
+when = "Share usage data is switched on."
+description = "Consent changes: an install switching Share usage data on."
+
+[[event]]
+name = "telemetry_opt_out"
+feature = "telemetry"
+sender = "rust"
+when = "Share usage data is switched off."
+description = "Consent changes, off. Sent while telemetry is still on, so nothing is transmitted after it."
+notes = """
+Events captured before it and not yet sent are dropped, not flushed.
+"""
+
+[[event]]
+name = "$exception"
+feature = "telemetry"
+sender = "posthog-js"
+when = "A React render error, an uncaught window.onerror, or an unhandled promise rejection."
+description = "Renderer crashes, by kind and by which part of the window failed."
+notes = """
+A short list of known-benign, non-actionable errors is dropped before it reaches
+PostHog. A JavaScript stack trace can contain bundled file names; it does not
+contain the user's files, project path, or content. The renderer scrubber removes
+Unix paths, Windows drive paths and UNC share paths from messages and stacks.
+"""
+
+[[property]]
+event = "$exception"
+name = "type"
+type = "string"
+values = ["react_error_boundary", "react_render_boundary", "uncaught_error", "unhandled_rejection"]
+description = "Which handler caught it."
+
+[[property]]
+event = "$exception"
+name = "source"
+type = "string"
+optional = true
+description = "The window handler's name, for uncaught errors and rejections."
+
+[[property]]
+event = "$exception"
+name = "component_stack"
+type = "string"
+optional = true
+description = "React's component stack, truncated: component names, never content."
+
+[[property]]
+event = "$exception"
+name = "boundary"
+type = "string"
+optional = true
+description = "For react_render_boundary: the fixed name of the part that failed, such as transcript-row."
+
+# ═══ updater ═════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "update_failed"
+feature = "updater"
+sender = "rust"
+when = "A background update download, verify or stage failed (macOS, Windows)."
+description = "Update failures that would otherwise reach only the log: an install stuck on an old version."
+
+[[property]]
+event = "update_failed"
+name = "target_version"
+type = "string"
+description = "The version Atlas was trying to install."
+
+[[property]]
+event = "update_failed"
+name = "error_summary"
+type = "string"
+description = "The error, redacted of paths and file names, at most 160 characters."
+
+# ═══ layout ══════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "surface_opened"
+feature = "layout"
+also_covers = ["canvas", "editor-notion", "log", "media", "notebook", "pdf", "svg", "unsupported"]
+sender = "ui"
+when = "A tab of any kind is opened."
+description = "Which surfaces people use: one count per tab type, and the only measure of the viewers that do nothing but open."
+
+[[property]]
+event = "surface_opened"
+name = "surface"
+type = "string"
+values = ["chat", "canvas", "tasks", "editor", "files", "knowledge", "knowledge-graph", "memory", "terminal", "diff", "commit", "session-changes", "pull-request", "pull-requests", "session-pull-requests", "source-control", "log", "media", "svg", "pdf", "notebook", "unsupported", "usage", "artifacts", "inbox", "agent", "agent-panel", "comms-draft", "spaces", "team-chat"]
+description = "The tab type, from Atlas's tab registry. Never its title, file or data."
+
+# ═══ editor ══════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "editor_file_saved"
+feature = "editor"
+sender = "ui"
+when = "A file is saved from the editor."
+description = "Hands-on editing in Atlas, by language: how much of the work is done here rather than by an agent."
+
+[[property]]
+event = "editor_file_saved"
+name = "extension"
+type = "string"
+optional = true
+description = "The file's extension (rs, ts), the same rule as file_extensions: never a name, stem or directory."
+
+# ═══ explorer ════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "explorer_file_action"
+feature = "explorer"
+sender = "ui"
+when = "A file or folder is created, renamed, moved, duplicated, copied or deleted from the file explorer."
+description = "File management done in Atlas's explorer, by action."
+
+[[property]]
+event = "explorer_file_action"
+name = "action"
+type = "string"
+values = ["create_file", "create_dir", "rename", "move", "duplicate", "copy", "delete"]
+description = "What was done. Never the file's name or path."
+
+# ═══ terminal ════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "terminal_opened"
+feature = "terminal"
+sender = "rust"
+when = "A terminal is created."
+description = "Terminal use. Nothing typed into it or printed by it is ever sent."
+
+# ═══ git ═════════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "git_commit_created"
+feature = "git"
+sender = "rust"
+when = "A commit is made from Atlas's source control."
+description = "Commits made in Atlas: how much of the ship step happens here."
+
+[[event]]
+name = "git_pushed"
+feature = "git"
+also_covers = ["session-context"]
+sender = "rust"
+when = "A branch is pushed from Atlas."
+description = "Pushes from Atlas, from source control or a session's branch controls."
+
+[[event]]
+name = "git_branch_switched"
+feature = "git"
+also_covers = ["session-context"]
+sender = "rust"
+when = "A branch is checked out from Atlas."
+description = "Branch switches made in Atlas."
+
+# ═══ github ══════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "github_repo_cloned"
+feature = "github"
+sender = "rust"
+when = "A GitHub repository is cloned from Atlas."
+description = "Projects started by cloning from GitHub. Never the repository's name."
+
+# ═══ pull-requests ═══════════════════════════════════════════════════════════
+
+[[event]]
+name = "pull_request_created"
+feature = "pull-requests"
+sender = "rust"
+when = "A pull request is opened from Atlas."
+description = "Pull requests opened from Atlas, draft or ready."
+
+[[property]]
+event = "pull_request_created"
+name = "draft"
+type = "boolean"
+description = "Whether it was opened as a draft."
+
+[[event]]
+name = "pull_request_action"
+feature = "pull-requests"
+sender = "rust"
+when = "A pull request is merged, closed, reopened or otherwise acted on from Atlas."
+description = "What people do to pull requests in Atlas, by action."
+
+[[property]]
+event = "pull_request_action"
+name = "action"
+type = "string"
+values = ["merge", "ready", "draft", "close", "reopen", "delete-branch", "update-branch", "enable-auto-merge", "disable-auto-merge", "revert", "approve-workflows"]
+description = "The action taken."
+
+# ═══ capture ═════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "capture_toggled"
+feature = "capture"
+sender = "rust"
+when = "Checkpoint capture is switched on or off for a project."
+description = "Adoption of checkpoint capture, which links commits to the sessions that made them."
+
+[[property]]
+event = "capture_toggled"
+name = "enabled"
+type = "boolean"
+description = "Whether it was switched on."
+
+# ═══ knowledge ═══════════════════════════════════════════════════════════════
+
+[[event]]
+name = "knowledge_imported"
+feature = "knowledge"
+sender = "rust"
+when = "Files are imported into a project's knowledge base."
+description = "People bringing their own material into knowledge. Never what was imported."
+
+# ═══ memory ══════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "memory_dream_reviewed"
+feature = "memory"
+sender = "rust"
+when = "A memory dream's proposed changes are accepted or dismissed."
+description = "Whether memory consolidation proposals are worth accepting."
+
+[[property]]
+event = "memory_dream_reviewed"
+name = "decision"
+type = "string"
+values = ["accepted", "dismissed"]
+description = "What the user decided."
+
+# ═══ comms ═══════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "comms_message_sent"
+feature = "comms"
+sender = "rust"
+when = "A team-chat message is sent."
+description = "Team chat use. Never the message, the channel or who it went to."
+
+# ═══ org-agent ═══════════════════════════════════════════════════════════════
+
+[[event]]
+name = "org_agent_message_sent"
+feature = "org-agent"
+sender = "rust"
+when = "A message is sent to the organisation agent."
+description = "Use of the organisation agent. Never the message."
+
+# ═══ org-actions ═════════════════════════════════════════════════════════════
+
+[[event]]
+name = "outward_action_decided"
+feature = "org-actions"
+sender = "ui"
+when = "An outward action's approval card is approved or denied."
+description = "How often people let an agent act toward another person in their name."
+
+[[property]]
+event = "outward_action_decided"
+name = "decision"
+type = "string"
+values = ["approved", "denied"]
+description = "What the user decided."
+
+# ═══ spaces ══════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "spaces_connected"
+feature = "spaces"
+sender = "rust"
+when = "Spaces connects."
+description = "Use of Spaces: a conversation's shared Space opened from the desktop."
+
+# ═══ inbox ═══════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "inbox_item_read"
+feature = "inbox"
+sender = "rust"
+when = "An inbox item is marked read."
+description = "Whether the inbox is read, and how much of it."
+
+# ═══ security ════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "security_finding_dismissed"
+feature = "security"
+sender = "rust"
+when = "A security finding is marked not useful."
+description = "The security agent's false-positive rate, from the user's side."
+
+# ═══ usage ═══════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "usage_exported"
+feature = "usage"
+sender = "rust"
+when = "The usage dashboard is exported."
+description = "Whether people take their usage numbers out of Atlas."
+
+# ═══ settings ════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "settings_changed"
+feature = "settings"
+sender = "rust"
+when = "Settings are changed and saved from Atlas."
+description = "Which settings people change, so defaults can follow what people pick."
+
+[[property]]
+event = "settings_changed"
+name = "keys"
+type = "string-list"
+description = "The setting keys changed, by their fixed registry names. Never a value."
+
+# ═══ theme ═══════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "theme_imported"
+feature = "theme"
+sender = "rust"
+when = "A theme import is committed."
+description = "Theme imports. Never the theme or its source."
+
+# ═══ icon-theme ══════════════════════════════════════════════════════════════
+
+[[event]]
+name = "icon_theme_installed"
+feature = "icon-theme"
+sender = "rust"
+when = "An icon theme is installed."
+description = "Icon theme installs. Never the theme."
+
+# ═══ keybindings ═════════════════════════════════════════════════════════════
+
+[[event]]
+name = "keybindings_saved"
+feature = "keybindings"
+sender = "rust"
+when = "Custom keybindings are saved."
+description = "How many people customise keybindings."
+
+# ═══ external-editor ═════════════════════════════════════════════════════════
+
+[[event]]
+name = "external_editor_opened"
+feature = "external-editor"
+sender = "rust"
+when = "A file or project is opened in an external editor."
+description = "Which external editors people hand off to."
+
+[[property]]
+event = "external_editor_opened"
+name = "editor"
+type = "string"
+description = "Atlas's id for the editor (vscode, cursor, zed and so on), never a path."
+
+# ═══ sidebar ═════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "session_organised"
+feature = "sidebar"
+sender = "rust"
+when = "A session is pinned, snoozed, renamed or settled from the session list."
+description = "How people manage a long list of sessions."
+
+[[property]]
+event = "session_organised"
+name = "action"
+type = "string"
+values = ["pin", "unpin", "snooze", "unsnooze", "rename", "settle", "unsettle"]
+description = "What was done. Never the session's name."
+
+# ═══ command-palette ═════════════════════════════════════════════════════════
+
+[[event]]
+name = "command_palette_opened"
+feature = "command-palette"
+also_covers = ["file-picker"]
+sender = "ui"
+when = "The ⌘K command palette or ⌘P file search opens."
+description = "Keyboard-first navigation: how often each mode is used."
+
+[[property]]
+event = "command_palette_opened"
+name = "mode"
+type = "string"
+values = ["commands", "files"]
+description = "⌘K commands or ⌘P files."
+
+# ═══ mentions ════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "mention_inserted"
+feature = "mentions"
+sender = "ui"
+when = "An @-mention is inserted into the composer."
+description = "What people attach to prompts, by kind."
+
+[[property]]
+event = "mention_inserted"
+name = "kind"
+type = "string"
+description = "The mention's kind (file, folder, session and so on), by Atlas's fixed name. Never what it names."
+
+# ═══ hint-nav ════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "hint_nav_activated"
+feature = "hint-nav"
+sender = "ui"
+when = "Hint mode opens."
+description = "Use of keyboard hint navigation."
+
+# ═══ ask-agent ═══════════════════════════════════════════════════════════════
+
+[[event]]
+name = "ask_agent_sent"
+feature = "ask-agent"
+sender = "ui"
+when = "The ask box sends its question, or drafts it into the composer."
+description = "How often people hand a piece of work to an agent from where they are."
+
+[[property]]
+event = "ask_agent_sent"
+name = "mode"
+type = "string"
+values = ["send", "draft"]
+description = "Sent to a session, or drafted into the composer. Never the question."
+
+# ═══ projects ════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "project_added"
+feature = "projects"
+sender = "ui"
+when = "A project is added to Atlas."
+description = "Projects added, beyond Get started's first. Never the project's name or path."
+
+# ═══ ui-actions ══════════════════════════════════════════════════════════════
+
+[[event]]
+name = "ui_action_performed"
+feature = "ui-actions"
+sender = "ui"
+when = "An agent's UI action is carried out in the window (a refused one is not counted)."
+description = "Which UI tools agents use to act on the window for the user."
+
+[[property]]
+event = "ui_action_performed"
+name = "tool"
+type = "string"
+values = ["ui_state", "ui_open", "ui_focus", "ui_close", "ui_command", "ui_chat", "ui_terminal"]
+description = "The UI tool's fixed name. Never its arguments."
+
+# ═══ menu ════════════════════════════════════════════════════════════════════
+
+[[event]]
+name = "menu_item_used"
+feature = "menu"
+sender = "ui"
+when = "An item in the app menu bar is chosen."
+description = "Which menu items people reach for."
+
+[[property]]
+event = "menu_item_used"
+name = "item"
+type = "string"
+description = "The item's fixed id: a keybinding action id or a menu command id, never anything typed."
+
+# ═══ notifications ═══════════════════════════════════════════════════════════
+
+[[event]]
+name = "notification_opened"
+feature = "notifications"
+sender = "ui"
+when = "A notification is clicked through to what it was about."
+description = "Whether notifications bring people back, by what they point at."
+
+[[property]]
+event = "notification_opened"
+name = "target"
+type = "string"
+values = ["terminal", "session", "atlas-sign-in", "agent-sign-in", "chat-conversation", "app-update", "settings", "git-panel", "config-file", "pull-request", "timeline-session"]
+description = "The kind of thing the notification points at, never which one."
+
+# ═══ exemptions ══════════════════════════════════════════════════════════════
+
+[[exemption]]
+feature = "monitor"
+reason = "A formatting helper for the usage numbers other surfaces show; it has no surface or action of its own."
+
+# ═══ retired ═════════════════════════════════════════════════════════════════
+
+[[retired]]
+name = "agent_turn_finished"
+reason = "Folded into agent_turn_completed, whose outcome is finished."
+
+[[retired]]
+name = "agent_turn_failed"
+reason = "Folded into agent_turn_completed, whose outcome is failed."
+
+[[retired]]
+name = "ai_access_requested"
+reason = "The AI grant bar's Request button now opens the credits page instead of sending an analytics signal."
+
+[[retired]]
+name = "code_review_completed"
+reason = "Sent by the old review command (commands/review.rs), removed with it."

@@ -35,13 +35,25 @@ let initialized = false; // initTelemetry ran
 let started = false; // posthog.init() called (a key resolved)
 let enabled = false; // live opt-in gate
 /**
- * An identity that arrived before posthog was ready.
+ * The signed-in account, held whether or not it has been applied yet.
  *
  * `initTelemetry()` is async and fire-and-forget from `main.tsx`, while the auth
  * restore broadcast can land first — so without this, a relaunch while signed in
- * would file that session's crashes against the anonymous device person.
+ * would file that session's crashes against the anonymous device person. It is
+ * also what turning `linkTelemetryToAccount` back on re-applies.
  */
-let pendingIdentity: TelemetryIdentity | null = null;
+let account: TelemetryIdentity | null = null;
+/**
+ * Mirrors the `linkTelemetryToAccount` setting, pushed by the settings store on
+ * hydrate and on every change. `null` until that first push: the auth snapshot
+ * can land before settings hydrate, and assuming the default (`true`) there
+ * would send an irreversible merge for a user who had turned linking off.
+ */
+let linkToAccount: boolean | null = null;
+/** The active local Organisation id, held across init and `posthog.reset()`. */
+let activeOrg: string | null = null;
+/** Rust's device id: the anonymous identity both sides share (TELEMETRY.md → Identity). */
+let deviceId: string | null = null;
 
 /**
  * Known-benign client errors we never report. These are common, undiagnosed,
@@ -53,11 +65,15 @@ let pendingIdentity: TelemetryIdentity | null = null;
  *     noise from async setState landing during mount; harmless, dev-only.
  *  2. `document`-not-defined ReferenceError from a bundled dependency that
  *     touches `document` off the main document context (e.g. a worker chunk).
+ *  3. The browser's ResizeObserver loop notice: a layout that settles over two
+ *     frames, reported by the engine and not a fault. It was most of the
+ *     renderer's `$exception` volume in PostHog (21 of 35 over 30 days).
  */
 const IGNORED_ERROR_PATTERNS: string[] = [
   "state update on a component that hasn't mounted yet",
   "Can't find variable: document",
   "document is not defined",
+  "ResizeObserver loop",
 ];
 
 function isIgnoredError(error: unknown): boolean {
@@ -109,11 +125,17 @@ export async function initTelemetry(): Promise<void> {
       advanced_disable_flags: true,
     });
     started = true;
+    deviceId = cfg.anonId;
     setEnabled(cfg.enabled);
-    // Whichever arrived first wins: an identity pushed by the auth store while
-    // we were still initialising, or the account Rust already knew about.
-    const boot = pendingIdentity ?? (cfg.accountId ? { distinctId: cfg.accountId } : null);
-    if (boot) identify(boot);
+    // An account pushed by the auth store while we were still initialising
+    // wins; otherwise the one Rust already attributes to (null when Rust is
+    // signed out or not linking, so this never links what Rust would not).
+    if (!account && cfg.accountId) account = { distinctId: cfg.accountId };
+    // Linking was turned off before init: an account id an earlier, linked
+    // session persisted to localStorage must not carry on into this one.
+    if (linkToAccount === false && posthog.get_distinct_id() !== deviceId) resetPosthog();
+    else applyOrg();
+    applyIdentity();
   } catch {
     /* posthog init failure must never break app boot */
   }
@@ -125,24 +147,40 @@ export async function initTelemetry(): Promise<void> {
  * events — posthog-js keeps its own distinct id in localStorage, so the two
  * sides have to be told separately.
  *
- * Safe to call before init: the identity is queued and applied once ready.
+ * Safe to call before init: the identity is held and applied once ready, and
+ * only while `linkTelemetryToAccount` is on (TELEMETRY.md → Consent).
  */
 export function identify(id: TelemetryIdentity): void {
   if (!id.distinctId) return;
-  pendingIdentity = id;
-  if (!started || !enabled || !posthog) return;
+  account = id;
+  applyIdentity();
+}
+
+function applyIdentity(): void {
+  if (!account || linkToAccount !== true || !started || !enabled || !posthog) return;
   try {
-    posthog.identify(id.distinctId, {
-      email: id.email,
-      name: id.name,
+    // No `posthog.group` here: `orgId` is the server's org id, and renderer
+    // events are grouped by the local id alone (`setOrgGroup`), as Rust's are.
+    posthog.identify(account.distinctId, {
+      email: account.email,
+      name: account.name,
       atlas_account: true,
-      atlas_active_org_id: id.orgId ?? null,
+      atlas_active_org_id: account.orgId ?? null,
     });
-    if (id.orgId) posthog.group("organisation", id.orgId);
-    pendingIdentity = null;
   } catch {
     /* never throw into the app */
   }
+}
+
+/**
+ * Follow the "Link usage data to my account" setting. Off returns the renderer
+ * to an anonymous identity even while signed in; on re-applies the account.
+ */
+export function setLinkToAccount(on: boolean): void {
+  if (on === linkToAccount) return;
+  linkToAccount = on;
+  if (on) applyIdentity();
+  else resetPosthog();
 }
 
 /**
@@ -156,14 +194,23 @@ export function identify(id: TelemetryIdentity): void {
  *
  * Called on every org change — including switches while signed out and to
  * local-only orgs, which is exactly the case sign-in-driven grouping missed.
+ * Held across init, so the launch-time seed is not lost to the async boot.
  */
 export function setOrgGroup(orgId: string | null): void {
+  activeOrg = orgId;
+  applyOrg();
+}
+
+function applyOrg(): void {
   if (!started || !posthog) return;
   try {
-    if (orgId) {
-      posthog.group("organisation", orgId);
-      posthog.register({ atlas_org_id: orgId });
+    // `register({ $groups })` is what `posthog.group()` does, minus the
+    // `$groupidentify` it captures on every key change — which TELEMETRY.md
+    // promises is never sent for a local-only org, and is Rust's to send.
+    if (activeOrg) {
+      posthog.register({ $groups: { organisation: activeOrg }, atlas_org_id: activeOrg });
     } else {
+      posthog.register({ $groups: {} });
       posthog.unregister("atlas_org_id");
     }
   } catch {
@@ -172,20 +219,35 @@ export function setOrgGroup(orgId: string | null): void {
 }
 
 /**
- * Return to the anonymous device person on sign-out.
+ * Return to an anonymous identity on sign-out.
  *
  * Not optional: `persistence: "localStorage"` means the account's distinct id
  * outlives the session, so without this the next person to use the machine
  * would inherit it.
  */
 export function resetIdentity(): void {
-  pendingIdentity = null;
+  account = null;
+  resetPosthog();
+}
+
+/**
+ * Back to the device person. Three things `posthog.reset()` does that must be
+ * undone: it mints a random distinct id (the bootstrap pins the device id
+ * instead), it clears stored consent, which with `opt_out_capturing_by_default`
+ * leaves capturing off until the next launch, and it drops groups and
+ * super-properties.
+ */
+function resetPosthog(): void {
   if (!started || !posthog) return;
   try {
-    posthog.reset();
+    posthog.reset(
+      deviceId ? { bootstrap: { distinctID: deviceId, isIdentifiedID: false } } : undefined,
+    );
+    if (enabled) posthog.opt_in_capturing({ captureEventName: false });
   } catch {
     /* ignore */
   }
+  applyOrg();
 }
 
 /** Flip capturing on/off — mirrors the Settings toggle / first-run consent. */
@@ -193,14 +255,16 @@ export function setEnabled(on: boolean): void {
   enabled = on;
   if (!started || !posthog) return;
   try {
-    if (on) posthog.opt_in_capturing();
+    // No `$opt_in` event: it would be sent on every launch, and consent
+    // changes are Rust's `telemetry_opt_in` / `telemetry_opt_out` to report.
+    if (on) posthog.opt_in_capturing({ captureEventName: false });
     else posthog.opt_out_capturing();
   } catch {
     /* ignore */
   }
   // Opting in is the first moment an identity held back by the consent gate can
   // actually be applied.
-  if (on && pendingIdentity) identify(pendingIdentity);
+  if (on) applyIdentity();
 }
 
 /**

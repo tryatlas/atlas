@@ -7,9 +7,10 @@
 //! queued, and nothing is buffered for later. When enabled, this module emits
 //! coarse **usage / error metadata only** — never prompt or response text, file
 //! contents or absolute paths, KB/chat content, API keys, terminal I/O, or
-//! browser URLs. See `TELEMETRY.md` at the repo root for the full event catalogue
-//! and the never-collected list; an event added here belongs in that table in the
-//! same change.
+//! browser URLs. Every event and property is defined in
+//! `src-tauri/telemetry-events.toml` and checked against it before it is queued
+//! (see [`registry`]); `TELEMETRY.md`'s catalog is generated from the same file,
+//! and holds the never-collected list.
 //!
 //! Identity has two layers. The base is a persisted random UUID per **device**
 //! (`<app_config_dir>/device.json`, see [`device`]), used as the PostHog
@@ -35,6 +36,7 @@
 //!   4. none → the client is permanently **inert** (no network, every call a no-op).
 
 pub mod device;
+pub(crate) mod registry;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -357,11 +359,80 @@ fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
-/// Strip obvious PII (path-like / URL-like tokens) and truncate. Applied to any
-/// free-text we forward (agent/panic error summaries) as a defensive backstop —
-/// callers should already pass only metadata.
+/// Strip obvious PII and truncate. Applied to any free-text we forward
+/// (agent/panic error summaries) as a defensive backstop — callers should
+/// already pass only metadata.
+///
+/// Removed: anything quoted (`…`, '…', "…" — Rust panics and most errors quote
+/// the value they choked on, and PostHog showed one sending a file name that
+/// way), then any token that is path-, URL- or email-like, or names a file.
+/// A panic's `file:line`, cut to `<crate>/src/…`. A panic inside a dependency
+/// or std reports an absolute path (`/Users/<name>/.cargo/registry/…`), which
+/// names whoever built the binary; the crate and its own path are what locate
+/// the bug.
+pub fn panic_location(file: &str, line: u32) -> String {
+    // Leading `/` so a relative `src/lib.rs` is found like any other.
+    let file = format!("/{}", file.replace('\\', "/"));
+    let short = match file.rfind("/src/") {
+        Some(at) => {
+            let crate_start = file[..at].rfind('/').map_or(0, |slash| slash + 1);
+            &file[crate_start..]
+        }
+        None => file.rsplit('/').next().unwrap_or(&file),
+    };
+    format!("{}:{line}", short.trim_start_matches('/'))
+}
+
+/// Capture `event` through the app's managed client. A no-op where no client
+/// is managed (most unit tests), so a command can call it unconditionally.
+pub fn track<R: tauri::Runtime>(app: &AppHandle<R>, event: &str, properties: Value) {
+    if let Some(client) = app.try_state::<Arc<TelemetryClient>>() {
+        client.capture(event, properties);
+    }
+}
+
+/// Pass a command's `result` through, capturing `event` only when it succeeded:
+/// `track_ok(&app, "terminal_opened", json!({}), work().await)`.
+pub fn track_ok<R: tauri::Runtime, T, E>(
+    app: &AppHandle<R>,
+    event: &str,
+    properties: Value,
+    result: Result<T, E>,
+) -> Result<T, E> {
+    if result.is_ok() {
+        track(app, event, properties);
+    }
+    result
+}
+
+/// Holds an event to `telemetry-events.toml` before it is queued (see
+/// [`registry`]). An event the registry does not name is never sent; a property
+/// it does not declare is dropped. Debug builds assert on either, so the
+/// mistake shows where it was made instead of as a quietly missing chart.
+/// Returns whether the event may be sent.
+fn conform_to_registry(event: &str, properties: &mut Value) -> bool {
+    let Some(def) = registry::find(event) else {
+        debug_assert!(
+            false,
+            "telemetry event `{event}` is not in telemetry-events.toml"
+        );
+        tracing::warn!(target: "atlas::telemetry", "dropped unregistered event `{event}`");
+        return false;
+    };
+    let problems = registry::conform(def, properties);
+    debug_assert!(
+        problems.is_empty(),
+        "telemetry payload disagrees with telemetry-events.toml: {problems:?}"
+    );
+    for problem in &problems {
+        tracing::warn!(target: "atlas::telemetry", "dropped {problem}");
+    }
+    true
+}
+
 pub fn redact_message(msg: &str, max_chars: usize) -> String {
-    let cleaned = msg
+    let unquoted = strip_quoted(msg);
+    let cleaned = unquoted
         .split_whitespace()
         .filter(|t| {
             !t.contains('/')
@@ -369,6 +440,7 @@ pub fn redact_message(msg: &str, max_chars: usize) -> String {
                 && !t.contains('\\')
                 && !t.contains("://")
                 && !t.contains('@')
+                && !looks_like_file_name(t)
         })
         .collect::<Vec<_>>()
         .join(" ");
@@ -378,6 +450,41 @@ pub fn redact_message(msg: &str, max_chars: usize) -> String {
     } else {
         cleaned
     }
+}
+
+/// Replace every quoted span with `<redacted>`. An unmatched quote (an
+/// apostrophe in "can't") swallows the rest of the message: over-redacting is
+/// the safe way for a backstop to fail.
+fn strip_quoted(msg: &str) -> String {
+    let mut out = String::with_capacity(msg.len());
+    let mut open: Option<char> = None;
+    for c in msg.chars() {
+        match open {
+            Some(q) if c == q => open = None,
+            Some(_) => {}
+            None if matches!(c, '`' | '\'' | '"') => {
+                open = Some(c);
+                out.push_str("<redacted>");
+            }
+            None => out.push(c),
+        }
+    }
+    out
+}
+
+/// `report.md`, `main.rs:89`: a name, a dot, and a short alphanumeric
+/// extension. A version (`0.6.0`) or a sentence's full stop is not one.
+fn looks_like_file_name(token: &str) -> bool {
+    let token = token.trim_end_matches([',', ';', ')', ':']);
+    let token = token.split(':').next().unwrap_or(token);
+    let Some((stem, ext)) = token.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty()
+        && !stem.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && (1..=8).contains(&ext.len())
+        && ext.chars().all(|c| c.is_ascii_alphanumeric())
+        && ext.chars().any(|c| c.is_ascii_alphabetic())
 }
 
 impl TelemetryClient {
@@ -539,6 +646,9 @@ impl TelemetryClient {
         let Some(tx) = self.tx.as_ref() else {
             return;
         };
+        if !conform_to_registry(event, &mut properties) {
+            return;
+        }
         self.inject_common(&mut properties);
         let _ = tx.try_send(QueuedEvent {
             event: event.to_string(),
@@ -713,6 +823,9 @@ impl TelemetryClient {
         let Some(key) = self.api_key.clone() else {
             return Err("Telemetry is not configured in this build.".into());
         };
+        if !conform_to_registry(event, &mut properties) {
+            return Err(format!("`{event}` is not a registered telemetry event."));
+        }
         self.inject_common(&mut properties);
         if let Value::Object(m) = &mut properties {
             // Makes the consent state of every submission visible downstream.
@@ -762,6 +875,14 @@ impl TelemetryClient {
         );
     }
 
+    /// A sign-in that did not complete: denied or let expire in the browser,
+    /// cancelled here, or unable to start. Only the coarse reason travels.
+    pub fn capture_sign_in_failed(&self, error: &crate::auth::GrantError) {
+        if let Some(reason) = error.telemetry_reason() {
+            self.capture("auth_sign_in_failed", json!({ "reason": reason }));
+        }
+    }
+
     /// Companion to [`capture_signed_in`](Self::capture_signed_in). Emitted only
     /// when the *user* signs out, never when the server ends a session: folding
     /// a revocation into this event would leave a count that means neither one
@@ -787,6 +908,10 @@ impl TelemetryClient {
             .try_read()
             .map(|id| id.distinct_id.clone())
             .unwrap_or_else(|| self.device_id.clone());
+        // Strip to the registry, but never assert: this runs inside the panic hook.
+        if let Some(def) = registry::find("rust_panic") {
+            registry::conform(def, &mut properties);
+        }
         if let Value::Object(map) = &mut properties {
             map.insert("app_version".into(), json!(self.app_version));
             map.insert("os".into(), json!(self.os));
@@ -1082,10 +1207,10 @@ mod tests {
     fn opting_out_drops_what_was_still_queued() {
         let (c, mut rx) = client(true, false);
         c.capture("agent_turn_completed", json!({}));
-        c.capture("panel_opened", json!({}));
+        c.capture("app_started", json!({}));
         c.set_enabled(false);
         c.set_enabled(true);
-        c.capture("after_opt_in", json!({}));
+        c.capture("agent_turn_started", json!({}));
 
         let mut buf = Vec::new();
         while let Ok(e) = rx.try_recv() {
@@ -1095,7 +1220,11 @@ mod tests {
         let sent: Vec<_> = buf.iter().map(|e| e.event.as_str()).collect();
         assert_eq!(
             sent,
-            vec!["telemetry_opt_out", "telemetry_opt_in", "after_opt_in"]
+            vec![
+                "telemetry_opt_out",
+                "telemetry_opt_in",
+                "agent_turn_started"
+            ]
         );
     }
 
@@ -1339,6 +1468,54 @@ mod tests {
             .expect("$identify");
         assert_eq!(ident.1, "user-1");
         assert_eq!(ident.2["$anon_distinct_id"], json!("device-uuid"));
+    }
+
+    /// The panics PostHog received, in the shapes they arrived.
+    #[test]
+    fn a_panic_location_keeps_the_crate_and_drops_the_builders_path() {
+        assert_eq!(
+            panic_location(
+                "/Users/someone/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.47.1/src/runtime/context.rs",
+                45
+            ),
+            "tokio-1.47.1/src/runtime/context.rs:45"
+        );
+        assert_eq!(
+            panic_location("crates/atlas-comms/src/org_agent.rs", 322),
+            "atlas-comms/src/org_agent.rs:322"
+        );
+        assert_eq!(panic_location("src/lib.rs", 9), "src/lib.rs:9");
+        assert_eq!(
+            panic_location("/rustc/abc/library/core/foo.rs", 1),
+            "foo.rs:1"
+        );
+    }
+
+    #[test]
+    fn redaction_removes_quoted_values_and_file_names() {
+        let leaked = "start byte index 1 is not a char boundary; it is inside '\u{c694}' (bytes 0..3) of `\u{c694}\u{ae30}.md`";
+        let r = redact_message(leaked, 160);
+        assert!(!r.contains('\u{c694}'), "{r}");
+        assert!(r.starts_with("start byte index 1 is not a char boundary"));
+
+        let r = redact_message("could not open report.md, or main.rs:89, in 0.6.0.", 160);
+        assert!(!r.contains("report") && !r.contains("main.rs"), "{r}");
+        assert!(r.contains("0.6.0"), "{r}");
+    }
+
+    /// A second click while a grant polls is not a failed attempt, and the
+    /// `Start` transport text never travels.
+    #[test]
+    fn sign_in_failure_sends_only_a_coarse_reason() {
+        use crate::auth::GrantError;
+        let (c, mut rx) = client(true, false);
+        c.capture_sign_in_failed(&GrantError::AlreadyPolling);
+        c.capture_sign_in_failed(&GrantError::Start("dns: atlas.internal".into()));
+        let ev = drain(&mut rx);
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].0, "auth_sign_in_failed");
+        assert_eq!(ev[0].2["reason"], json!("start_failed"));
+        assert!(!ev[0].2.to_string().contains("dns"));
     }
 
     /// `auth_signed_out` must be captured before `reset_identity` so it lands on

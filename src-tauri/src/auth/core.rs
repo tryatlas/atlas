@@ -116,6 +116,19 @@ impl GrantError {
             GrantError::Start(e) => format!("Could not reach Atlas: {e}"),
         }
     }
+
+    /// The `reason` of `auth_sign_in_failed`, or `None` for a grant that was
+    /// not a failed attempt at all (a second click while one is polling).
+    /// Never the `Start` text: it carries the transport error.
+    pub fn telemetry_reason(&self) -> Option<&'static str> {
+        match self {
+            GrantError::Denied => Some("denied"),
+            GrantError::Expired => Some("expired"),
+            GrantError::Cancelled => Some("cancelled"),
+            GrantError::Start(_) => Some("start_failed"),
+            GrantError::AlreadyPolling => None,
+        }
+    }
 }
 
 /// Why an authenticated call produced no value (ATL-48).

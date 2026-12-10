@@ -29,6 +29,7 @@ import { useOrgStore } from "@/features/organisations/stores/org-store";
 import { useMentionSearch } from "../hooks/use-mention-search";
 import { buildMentionRows, type Row } from "../lib/mention-picker-rows";
 import { MentionPickerPopover } from "./views/mention-picker-popover";
+import { track } from "@/features/telemetry/lib/track";
 
 // ── Public API ───────────────────────────────────────────────────────────────
 
@@ -167,7 +168,13 @@ export const MentionPicker = forwardRef<MentionPickerHandle, MentionPickerProps>
     const activeRow: Row | undefined = activeRowIdx === undefined ? undefined : rows[activeRowIdx];
 
     const onSelectRef = useRef(onSelect);
-    onSelectRef.current = onSelect;
+    // Every pick, by keyboard or pointer, counts once: the kind only, never
+    // what it names.
+    const select = (mention: MentionData) => {
+      track("mention_inserted", { kind: mention.kind });
+      onSelect(mention);
+    };
+    onSelectRef.current = select;
     const onCloseRef = useRef(onClose);
     onCloseRef.current = onClose;
 

@@ -4,7 +4,7 @@ import { flushAppStateSave, scheduleAppStateSave } from "@/features/app/stores/a
 import { useProjectStore } from "@/features/projects/stores/project-store";
 import type { Organisation } from "../types";
 import { isSyncedOrg, slugify } from "../types";
-import { syncOrgTelemetry } from "../lib/org-telemetry";
+import { noteOrgLifecycle, syncOrgTelemetry } from "../lib/org-telemetry";
 import { auth, type AccountOrg } from "@/features/auth/lib/auth-api";
 import { useAuthStore } from "@/features/auth/stores/auth-store";
 import { toast } from "sonner";
@@ -206,6 +206,7 @@ export const useOrgStore = create<OrgState>()((set, get) => ({
         summary: org.name,
         payload: { orgId: org.id, slug: org.slug },
       });
+      noteOrgLifecycle("created_local");
       return org.id;
     },
 
@@ -266,6 +267,7 @@ export const useOrgStore = create<OrgState>()((set, get) => ({
         summary: org.name,
         payload: { orgId: org.id, slug: org.slug, remoteId },
       });
+      if (!remoteId) noteOrgLifecycle("created_local");
       return org.id;
     },
 
@@ -454,6 +456,7 @@ export const useOrgStore = create<OrgState>()((set, get) => ({
           summary: org.name,
           payload: { orgId: id, remoteId },
         });
+        noteOrgLifecycle("sync_enabled");
       } catch (e) {
         toast.error(typeof e === "string" ? e : "Couldn't sync organization.");
       }

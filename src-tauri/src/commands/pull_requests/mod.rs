@@ -297,11 +297,19 @@ pub async fn pr_submit_review(
 }
 
 #[tauri::command]
-pub async fn pr_action(path: String, number: u64, input: PrActionInput) -> Result<(), PrError> {
-    open(&path)
+pub async fn pr_action(
+    app: tauri::AppHandle,
+    path: String,
+    number: u64,
+    input: PrActionInput,
+) -> Result<(), PrError> {
+    let result = open(&path)
         .await?
         .action(pull_number(number)?, &input)
-        .await
+        .await;
+    // The action's own kebab-case name, as the registry lists it.
+    let props = serde_json::json!({ "action": input.action });
+    crate::telemetry::track_ok(&app, "pull_request_action", props, result)
 }
 
 /// Rewrite the pull request's title or description; a field left out is

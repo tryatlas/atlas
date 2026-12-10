@@ -192,6 +192,7 @@ pub async fn skills_reconcile(
 /// Project a canonical skill into one tool at a scope (symlink/copy + ledger).
 #[tauri::command]
 pub async fn skills_project(
+    app: AppHandle,
     scope: String,
     name: String,
     tool: String,
@@ -200,19 +201,34 @@ pub async fn skills_project(
 ) -> Result<(), String> {
     let store = store(&scope, project_path.as_deref())?;
     let force = force.unwrap_or(false);
-    blocking(move || store.project(&name, &tool, force)).await
+    let agent_ev = tool.clone();
+    let res = blocking(move || store.project(&name, &tool, force)).await;
+    // The installed-skills switch turns a skill on for an agent here, not
+    // through `skills_set_enabled`, which no UI calls any more.
+    if res.is_ok() {
+        app.state::<Arc<crate::telemetry::TelemetryClient>>()
+            .capture("skill_enabled", serde_json::json!({ "agent": agent_ev }));
+    }
+    res
 }
 
 /// Remove a projection (symlink/copy) of a skill from one tool + drop its ledger.
 #[tauri::command]
 pub async fn skills_unproject(
+    app: AppHandle,
     scope: String,
     name: String,
     tool: String,
     project_path: Option<String>,
 ) -> Result<(), String> {
     let store = store(&scope, project_path.as_deref())?;
-    blocking(move || store.unproject(&name, &tool)).await
+    let agent_ev = tool.clone();
+    let res = blocking(move || store.unproject(&name, &tool)).await;
+    if res.is_ok() {
+        app.state::<Arc<crate::telemetry::TelemetryClient>>()
+            .capture("skill_disabled", serde_json::json!({ "agent": agent_ev }));
+    }
+    res
 }
 
 /// Promote a project skill to the global library + re-project at global scope.

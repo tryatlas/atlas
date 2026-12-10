@@ -591,11 +591,11 @@ pub fn comms_send(
     if body.trim().is_empty() && attachments.is_empty() {
         return Err("nothing to send".into());
     }
-    Ok(SendReceipt {
-        client_msg_id: mgr
-            .send(&conv_id, body, reply_to_id, attachments, Vec::new())
-            .map_err(map_err)?,
-    })
+    let client_msg_id = mgr
+        .send(&conv_id, body, reply_to_id, attachments, Vec::new())
+        .map_err(map_err)?;
+    crate::telemetry::track(&app, "comms_message_sent", serde_json::json!({}));
+    Ok(SendReceipt { client_msg_id })
 }
 
 #[derive(Serialize)]

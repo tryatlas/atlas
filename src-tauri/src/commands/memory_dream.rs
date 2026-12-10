@@ -378,24 +378,37 @@ pub fn dismiss(cwd: &str, id: i64) -> Result<(), String> {
 /// status: `accepted`, or `obsolete` when memory moved on since.
 #[tauri::command]
 pub async fn memory_dream_accept(
+    app: tauri::AppHandle,
     project_path: String,
     id: i64,
     store: tauri::State<'_, SharedMemoryStore>,
 ) -> Result<String, String> {
     let memory = store.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         accept(&memory, &project_path, id).map(str::to_string)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    // `obsolete` means memory moved on and nothing was written: not a decision.
+    if matches!(result.as_deref(), Ok("accepted")) {
+        let props = serde_json::json!({ "decision": "accepted" });
+        crate::telemetry::track(&app, "memory_dream_reviewed", props);
+    }
+    result
 }
 
 /// Dismiss a nightly-review proposal from the Review tab.
 #[tauri::command]
-pub async fn memory_dream_dismiss(project_path: String, id: i64) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || dismiss(&project_path, id))
+pub async fn memory_dream_dismiss(
+    app: tauri::AppHandle,
+    project_path: String,
+    id: i64,
+) -> Result<(), String> {
+    let result = tauri::async_runtime::spawn_blocking(move || dismiss(&project_path, id))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let props = serde_json::json!({ "decision": "dismissed" });
+    crate::telemetry::track_ok(&app, "memory_dream_reviewed", props, result)
 }
 
 #[cfg(test)]

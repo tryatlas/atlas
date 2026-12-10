@@ -120,6 +120,7 @@ pub async fn terminal_create(
         let _ = app_handle.emit("terminal-exit", serde_json::json!({ "id": session_id }));
     });
 
+    crate::telemetry::track(&app, "terminal_opened", serde_json::json!({}));
     Ok(id)
 }
 

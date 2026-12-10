@@ -607,7 +607,7 @@ function spliceDocs(current, block) {
  * `src/`, and two formatters disagreeing on one line wrap is a red CI either
  * way. `oxfmt` is a pinned dev dependency, so the output is deterministic.
  */
-function formatTs(content, relative) {
+export function formatTs(content, relative) {
   // On Windows, `bun install` puts an `oxfmt.exe` in `.bin` and npm an
   // `oxfmt.cmd` shim, which only runs through a shell. Use whichever exists.
   const bin = path.join(REPO_ROOT, "node_modules", ".bin");
