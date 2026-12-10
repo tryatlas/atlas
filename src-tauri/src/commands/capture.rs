@@ -1297,7 +1297,8 @@ pub async fn capture_enable(
     mode: String,
     app: AppHandle,
 ) -> Result<atlas_checkpoint::Binding, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let tracker = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let project_path = project_id_for(Path::new(&project_path));
         let mode =
             ProjectMode::parse(&mode).ok_or_else(|| format!("unknown project mode: {mode}"))?;
@@ -1352,7 +1353,9 @@ pub async fn capture_enable(
         Ok(binding)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    let props = serde_json::json!({ "enabled": true });
+    crate::telemetry::track_ok(&tracker, "capture_toggled", props, result)
 }
 
 /// What importing this Project's transcripts would disclose.
@@ -1458,6 +1461,8 @@ pub async fn capture_disable(project_path: String, app: AppHandle) -> Result<(),
     .map_err(|e| e.to_string())??;
     // A disabled Project must leave the socket set, not keep a subscription.
     crate::commands::artifacts_cloud::resync_targets(&hook_app, Some(&hook_path));
+    let props = serde_json::json!({ "enabled": false });
+    crate::telemetry::track(&hook_app, "capture_toggled", props);
     Ok(())
 }
 

@@ -1070,7 +1070,7 @@ pub async fn artifacts_cloud_comment_create(
 ) -> Result<Comment, String> {
     let (client, org_id) = reader(&app)?;
     let anchor_kind = parse_anchor(&anchor_kind)?;
-    client
+    let result = client
         .create_comment(
             atlas_artifacts::CommentTarget {
                 org_id: &org_id,
@@ -1085,7 +1085,13 @@ pub async fn artifacts_cloud_comment_create(
             },
         )
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string());
+    crate::telemetry::track_ok(
+        &app,
+        "artifact_comment_posted",
+        serde_json::json!({}),
+        result,
+    )
 }
 
 #[tauri::command]
@@ -1197,10 +1203,11 @@ pub async fn artifacts_cloud_inbox_read(
     } else {
         InboxRead::Ids(&ids)
     };
-    client
+    let result = client
         .mark_inbox_read(target)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string());
+    crate::telemetry::track_ok(&app, "inbox_item_read", serde_json::json!({}), result)
 }
 
 /// The client and the Organisation it is pointed at, or a legible refusal.

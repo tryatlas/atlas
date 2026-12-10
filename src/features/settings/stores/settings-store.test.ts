@@ -8,6 +8,7 @@ const applyConfiguredTheme = vi.fn();
 const applyConfiguredIconTheme = vi.fn();
 const updateAtlasConfig = vi.fn();
 const setTelemetryEnabled = vi.fn();
+const setLinkToAccount = vi.fn();
 let configChanged: ((payload: { settings: AppSettings; generation: number }) => void) | undefined;
 
 vi.mock("@/features/theme/stores/theme-store", () => ({
@@ -18,6 +19,7 @@ vi.mock("@/features/icon-theme/stores/icon-theme-store", () => ({
 }));
 vi.mock("@/features/telemetry/posthog-client", () => ({
   setEnabled: (...args: unknown[]) => setTelemetryEnabled(...args),
+  setLinkToAccount: (...args: unknown[]) => setLinkToAccount(...args),
 }));
 vi.mock("@/features/settings/lib/ui-scale", () => ({ DEFAULT_SCALE: 1, applyUiScale: () => {} }));
 vi.mock("@/features/settings/lib/atlas-config-api", () => ({
@@ -175,5 +177,20 @@ describe("telemetry side effect", () => {
       generation: 2,
     });
     await vi.waitFor(() => expect(setTelemetryEnabled).toHaveBeenLastCalledWith(true));
+  });
+
+  /** The crash reporter links its own identity; with no push it would link an
+   *  account whose owner turned linking off (TELEMETRY.md → Consent). */
+  it("tells the crash reporter about linkTelemetryToAccount on hydrate and on change", async () => {
+    useSettingsStore.getState().actions.hydrate({
+      settings: { ...DEFAULT_SETTINGS, linkTelemetryToAccount: false },
+      configGeneration: 1,
+    });
+    await vi.waitFor(() => expect(setLinkToAccount).toHaveBeenLastCalledWith(false));
+    configChanged?.({
+      settings: { ...DEFAULT_SETTINGS, linkTelemetryToAccount: true },
+      generation: 2,
+    });
+    await vi.waitFor(() => expect(setLinkToAccount).toHaveBeenLastCalledWith(true));
   });
 });

@@ -188,7 +188,8 @@ pub async fn git_push(
     op_id: Option<String>,
     app: AppHandle,
 ) -> Result<String, GitErrorPayload> {
-    remote_op(app, path, "push", op_id, move |repo, observer| {
+    let tracker = app.clone();
+    let result = remote_op(app, path, "push", op_id, move |repo, observer| {
         repo.push(
             PushOptions {
                 force_with_lease,
@@ -198,7 +199,8 @@ pub async fn git_push(
             observer,
         )
     })
-    .await
+    .await;
+    crate::telemetry::track_ok(&tracker, "git_pushed", serde_json::json!({}), result)
 }
 
 /// Push the current branch to a remote (default `origin`) and set upstream.
@@ -704,7 +706,14 @@ pub async fn git_commit_v2(
         co_authors: co_authors.unwrap_or_default(),
     };
     let emitter = OpEmitter::new(app.clone(), op_id, path.clone(), "commit");
-    change(app, path, move |repo| repo.commit(request, &emitter)).await
+    let tracker = app.clone();
+    let result = change(app, path, move |repo| repo.commit(request, &emitter)).await;
+    crate::telemetry::track_ok(
+        &tracker,
+        "git_commit_created",
+        serde_json::json!({}),
+        result,
+    )
 }
 
 /// Abort or continue an in-progress merge/rebase/cherry-pick/revert.

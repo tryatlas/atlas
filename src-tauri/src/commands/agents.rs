@@ -1067,6 +1067,45 @@ impl super::agent_host::SessionLifecycle for SharingGatedLifecycle {
     }
 }
 
+/// The body of `agent_start_failed`. An exit sends its status and never its
+/// stderr, which is the agent's raw output; the free-text kinds send a redacted
+/// summary, as `agent_turn_completed`'s `error_summary` does.
+fn start_failed_properties(
+    id: &impl ToString,
+    error: &atlas_acp_thread::LoadError,
+) -> serde_json::Value {
+    use atlas_acp_thread::LoadError;
+    let mut props = serde_json::json!({ "agent_id": id.to_string() });
+    let map = props.as_object_mut().expect("object");
+    match error {
+        LoadError::Exited { status, .. } => {
+            map.insert("error_kind".into(), "exited".into());
+            map.insert("exit_status".into(), serde_json::json!(status));
+        }
+        LoadError::Unsupported { message } => {
+            map.insert("error_kind".into(), "unsupported".into());
+            map.insert(
+                "error_summary".into(),
+                crate::telemetry::redact_message(message, 160).into(),
+            );
+        }
+        // Not reached from `install_manager`, which sends a timeout as
+        // `agent_start_timed_out` first; here only to keep the match whole.
+        LoadError::TimedOut { phase, .. } => {
+            map.insert("error_kind".into(), "timed_out".into());
+            map.insert("phase".into(), phase.to_string().into());
+        }
+        LoadError::Other(message) => {
+            map.insert("error_kind".into(), "other".into());
+            map.insert(
+                "error_summary".into(),
+                crate::telemetry::redact_message(message, 160).into(),
+            );
+        }
+    }
+    props
+}
+
 /// Initialise the agent stack once the Tauri app is up so the sink has a real
 /// `AppHandle` to emit through. Called from `setup`.
 ///
@@ -1411,6 +1450,21 @@ pub fn install_manager(app: &AppHandle) {
                                     "phase": phase.to_string(),
                                     "after_s": after.as_secs(),
                                 }),
+                            );
+                        }
+                    }
+                    // Every other way a start fails. Kept apart from
+                    // `agent_start_timed_out`, which already has its own shape.
+                    Ok(AgentManagerEvent::ConnectionFailed {
+                        agent: Agent::Custom { id },
+                        error,
+                    }) => {
+                        if let Some(telemetry) =
+                            app.try_state::<Arc<crate::telemetry::TelemetryClient>>()
+                        {
+                            telemetry.capture(
+                                "agent_start_failed",
+                                start_failed_properties(&id, &error),
                             );
                         }
                     }
@@ -2093,25 +2147,44 @@ pub async fn threads_history(
 /// Answers whether it moved: `false` for one already settled or gone.
 #[tauri::command]
 pub async fn threads_settle(
+    app: tauri::AppHandle,
     thread_id: String,
     host: State<'_, Arc<AgentHost>>,
 ) -> Result<bool, CmdError> {
     let thread_id = parse_thread_id(&thread_id)?;
     let host = host.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || host.settle_thread(thread_id))
+    let result = tauri::async_runtime::spawn_blocking(move || host.settle_thread(thread_id))
         .await
         .map_err(|e| CmdError::new(e.to_string(), ErrorClass::Fatal))?
-        .map_err(CmdError::from)
+        .map_err(CmdError::from);
+    note_organised(&app, "settle", result)
+}
+
+/// `session_organised`, sent only when the action changed something
+/// (`Ok(true)`): pinning a pinned session is not a use of pinning.
+fn note_organised(
+    app: &tauri::AppHandle,
+    action: &str,
+    result: Result<bool, CmdError>,
+) -> Result<bool, CmdError> {
+    if matches!(result, Ok(true)) {
+        let props = serde_json::json!({ "action": action });
+        crate::telemetry::track(app, "session_organised", props);
+    }
+    result
 }
 
 /// Take a session back off the Settled shelf. Answers whether it was on it.
 #[tauri::command]
 pub fn threads_unsettle(
+    app: tauri::AppHandle,
     thread_id: String,
     host: State<'_, Arc<AgentHost>>,
 ) -> Result<bool, CmdError> {
-    host.unsettle_thread(parse_thread_id(&thread_id)?)
-        .map_err(CmdError::from)
+    let result = host
+        .unsettle_thread(parse_thread_id(&thread_id)?)
+        .map_err(CmdError::from);
+    note_organised(&app, "unsettle", result)
 }
 
 // The lifecycle commands below touch only the store's in-memory index and its
@@ -2124,19 +2197,28 @@ pub fn threads_unsettle(
 /// or snoozed session back. Answers whether anything changed.
 #[tauri::command(async)]
 pub fn threads_pin(
+    app: tauri::AppHandle,
     thread_id: String,
     order_key: Option<String>,
     host: State<'_, Arc<AgentHost>>,
 ) -> Result<bool, CmdError> {
-    host.pin_thread(parse_thread_id(&thread_id)?, order_key)
-        .map_err(CmdError::from)
+    let result = host
+        .pin_thread(parse_thread_id(&thread_id)?, order_key)
+        .map_err(CmdError::from);
+    note_organised(&app, "pin", result)
 }
 
 /// Unpin a session. Answers whether it was pinned.
 #[tauri::command(async)]
-pub fn threads_unpin(thread_id: String, host: State<'_, Arc<AgentHost>>) -> Result<bool, CmdError> {
-    host.unpin_thread(parse_thread_id(&thread_id)?)
-        .map_err(CmdError::from)
+pub fn threads_unpin(
+    app: tauri::AppHandle,
+    thread_id: String,
+    host: State<'_, Arc<AgentHost>>,
+) -> Result<bool, CmdError> {
+    let result = host
+        .unpin_thread(parse_thread_id(&thread_id)?)
+        .map_err(CmdError::from);
+    note_organised(&app, "unpin", result)
 }
 
 /// Move a pinned session to `orderKey`. `false` for one that is not pinned.
@@ -2154,6 +2236,7 @@ pub fn threads_reorder_pin(
 /// future and for a session with a pending permission or question.
 #[tauri::command(async)]
 pub fn threads_snooze(
+    app: tauri::AppHandle,
     thread_id: String,
     until: String,
     host: State<'_, Arc<AgentHost>>,
@@ -2161,19 +2244,25 @@ pub fn threads_snooze(
     let until = chrono::DateTime::parse_from_rfc3339(&until)
         .map_err(|_| CmdError::new(format!("not a time: {until}"), ErrorClass::Fatal))?
         .with_timezone(&chrono::Utc);
-    host.snooze_thread(parse_thread_id(&thread_id)?, until)
-        .map_err(CmdError::from)
+    let result = host
+        .snooze_thread(parse_thread_id(&thread_id)?, until)
+        .map_err(CmdError::from);
+    note_organised(&app, "snooze", result)
 }
 
 /// Rename a session. An empty title clears the rename.
 #[tauri::command(async)]
 pub fn threads_rename(
+    app: tauri::AppHandle,
     thread_id: String,
     title: String,
     host: State<'_, Arc<AgentHost>>,
 ) -> Result<(), CmdError> {
-    host.rename_thread(parse_thread_id(&thread_id)?, &title)
-        .map_err(CmdError::from)
+    let result = host
+        .rename_thread(parse_thread_id(&thread_id)?, &title)
+        .map_err(CmdError::from);
+    let props = serde_json::json!({ "action": "rename" });
+    crate::telemetry::track_ok(&app, "session_organised", props, result)
 }
 
 /// Wake a snoozed session now. Answers whether it was snoozed.
@@ -2187,11 +2276,14 @@ pub fn threads_wake(thread_id: String, host: State<'_, Arc<AgentHost>>) -> Resul
 /// mark. Answers whether it was snoozed.
 #[tauri::command(async)]
 pub fn threads_unsnooze(
+    app: tauri::AppHandle,
     thread_id: String,
     host: State<'_, Arc<AgentHost>>,
 ) -> Result<bool, CmdError> {
-    host.unsnooze_thread(parse_thread_id(&thread_id)?)
-        .map_err(CmdError::from)
+    let result = host
+        .unsnooze_thread(parse_thread_id(&thread_id)?)
+        .map_err(CmdError::from);
+    note_organised(&app, "unsnooze", result)
 }
 
 /// The user opened or focused the chat tab running `sessionId`. Keyed by the
@@ -2866,10 +2958,26 @@ pub fn agents_respond_permission(
     request_id: Uuid,
     decision: PermissionDecision,
     host: State<'_, Arc<AgentHost>>,
+    analytics: State<'_, Arc<AnalyticsState>>,
 ) -> Result<(), String> {
     let _ = agent_id;
+    // Read before answering: the pending request, and its options, go with it.
+    let denied = match &decision {
+        PermissionDecision::Selected { option_id } => matches!(
+            host.permission_option_kind(request_id, option_id),
+            Some(acp::PermissionOptionKind::RejectOnce | acp::PermissionOptionKind::RejectAlways)
+        ),
+        PermissionDecision::Cancelled => false,
+    };
     host.answer_permission(&session_id, request_id, decision, Origin::Local)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if denied {
+        analytics.with_turn(
+            &session_id,
+            super::agent_analytics::TurnAcc::note_permission_denied,
+        );
+    }
+    Ok(())
 }
 
 // ── Auth methods ────────────────────────────────────────────────────────────
@@ -3780,5 +3888,41 @@ mod prompt_books_tests {
                 "memory s1 /work claude-code",
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod start_failed_tests {
+    use atlas_acp_thread::LoadError;
+    use serde_json::json;
+
+    use super::start_failed_properties;
+
+    /// stderr is the agent's raw output; only the status may travel.
+    #[test]
+    fn an_exit_sends_its_status_and_never_its_stderr() {
+        let props = start_failed_properties(
+            &"codex",
+            &LoadError::Exited {
+                status: Some(127),
+                stderr: "/Users/ada/secret: not found".into(),
+            },
+        );
+        assert_eq!(props["error_kind"], json!("exited"));
+        assert_eq!(props["exit_status"], json!(127));
+        assert!(!props.to_string().contains("ada"));
+    }
+
+    #[test]
+    fn free_text_errors_are_redacted() {
+        let props = start_failed_properties(
+            &"codex",
+            &LoadError::Other("cannot read /Users/ada/project/.env".into()),
+        );
+        assert_eq!(props["error_kind"], json!("other"));
+        assert!(!props["error_summary"]
+            .as_str()
+            .unwrap()
+            .contains("/Users/ada"));
     }
 }

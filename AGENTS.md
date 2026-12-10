@@ -232,6 +232,12 @@ Each of these is a multi-file edit where missing one compiles fine.
   its mount policy is persistent). Three suites hold a table with a row to add:
   `src/lib/tab-registry.test.ts`, `tab-multiplicity.test.ts` beside the layout store,
   and `tests/persistent-tab-render-contract.test.ts`.
+- **A telemetry event** — an `[[event]]` (and its `[[property]]`s) in
+  `src-tauri/telemetry-events.toml`, `bun run telemetry:gen`, then the call:
+  `crate::telemetry::track` in Rust, or `track` from
+  `@/features/telemetry/lib/track` for a `ui` event. A new `src/features/<dir>` needs an
+  event or an `[[exemption]]`; `tests/telemetry-registry.test.ts` fails until it has one.
+  `CONTRIBUTING.md` → "Telemetry".
 - **A mock** — an unmocked command resolves `null`, so an empty panel in `bun run dev`
   usually means "add a fake", not a UI bug. The badge bottom-right counts them.
 
@@ -248,7 +254,9 @@ knows a hook only by its `useX` name, so a hook behind any other name (the retir
 Stores never call other stores — cross-feature coordination is `getState()` at an action boundary or a
 window event, declared in the map in `src/lib/window-events.ts` and sent and heard
 only through its `emitWindowEvent` / `onWindowEvent` / `useWindowEvent`. Tailwind
-composed via `cn()`.
+composed via `cn()`. The settings store's `hydrate` does **not** run
+`applySettingsSideEffects`: a settings side effect that must hold from launch is
+applied in `hydrate` as well.
 
 The frontend never touches the filesystem or spawns anything — it all goes through
 `invoke()`. **Rust owns authoritative state** for the heavy subsystems (chat log,

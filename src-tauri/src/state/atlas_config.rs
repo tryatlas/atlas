@@ -872,7 +872,7 @@ const SCHEMA_VERSION_DOC: &str = "
 include!("settings_docs.gen.rs");
 
 /// Every key Atlas recognizes under `[settings]`, in file order.
-fn known_settings_keys() -> impl Iterator<Item = &'static str> {
+pub(crate) fn known_settings_keys() -> impl Iterator<Item = &'static str> {
     SETTINGS_DOCS.iter().map(|(key, _)| *key)
 }
 

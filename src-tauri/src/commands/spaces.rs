@@ -223,6 +223,7 @@ pub async fn spaces_connect(app: AppHandle, conv_id: String) -> Result<(), Strin
     safe_id(&conv_id)?;
     let (sp, _, org) = ctx(&app)?;
     sp.connect(&org, &conv_id);
+    crate::telemetry::track(&app, "spaces_connected", serde_json::json!({}));
     Ok(())
 }
 

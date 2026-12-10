@@ -62,3 +62,6 @@ export function renderAll(source?: RegistrySource): RenderedOutput[];
 export function staleOutputs(source?: RegistrySource): RenderedOutput[];
 export function tomlLiteral(setting: SettingSource): string | null;
 export function configComment(setting: SettingSource): string;
+
+/** Format TS or Markdown through the pinned oxfmt. */
+export function formatTs(content: string, relative: string): string;

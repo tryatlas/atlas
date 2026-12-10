@@ -230,10 +230,11 @@ fn import_path(src: &Path, rel: &Path, kb: &Path, res: &mut KbImportResult) -> R
 /// sources are namespaced under their own name so the vault layout is kept.
 #[tauri::command]
 pub async fn import_into_knowledge(
+    app: tauri::AppHandle,
     project_path: String,
     sources: Vec<String>,
 ) -> Result<KbImportResult, String> {
-    tokio::task::spawn_blocking(move || -> Result<KbImportResult, String> {
+    let result = tokio::task::spawn_blocking(move || -> Result<KbImportResult, String> {
         let kb = atlas_profile::dir_in(Path::new(&project_path)).join("knowledge");
         fs::create_dir_all(&kb).map_err(|e| e.to_string())?;
         let mut res = KbImportResult::default();
@@ -245,7 +246,8 @@ pub async fn import_into_knowledge(
         Ok(res)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    crate::telemetry::track_ok(&app, "knowledge_imported", serde_json::json!({}), result)
 }
 
 /// Delete a knowledge note

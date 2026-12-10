@@ -206,7 +206,13 @@ pub async fn auth_sign_in(
         .and_then(|s| s.identity)
         .map(|identity| identity.id);
 
-    let grant = core.start_grant().await.map_err(|e| e.user_message())?;
+    let grant = match core.start_grant().await {
+        Ok(grant) => grant,
+        Err(e) => {
+            telemetry(&app).capture_sign_in_failed(&e);
+            return Err(e.user_message());
+        }
+    };
 
     // Never a URL built here — it comes off the wire, so the desktop stays
     // ignorant of the web app's routing. *Which* of the two the server sent is
@@ -253,9 +259,13 @@ pub async fn auth_sign_in(
                 telemetry(&task_app).capture_signed_in(org_count, has_active);
             }
             // Cancellation is a deliberate user action; it needs no error toast.
-            Err(GrantError::Cancelled) => broadcast(&task_app, core.snapshot()),
+            Err(GrantError::Cancelled) => {
+                telemetry(&task_app).capture_sign_in_failed(&GrantError::Cancelled);
+                broadcast(&task_app, core.snapshot());
+            }
             Err(GrantError::AlreadyPolling) => {}
             Err(err) => {
+                telemetry(&task_app).capture_sign_in_failed(&err);
                 broadcast(&task_app, core.snapshot());
                 let _ = task_app.emit(
                     "atlas:auth-error",

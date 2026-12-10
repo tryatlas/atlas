@@ -927,6 +927,7 @@ pub async fn external_editors_detect(refresh: Option<bool>) -> Result<Vec<Extern
 /// `line`/`column` (1-based) where the editor takes them.
 #[tauri::command]
 pub async fn external_editor_open(
+    app: tauri::AppHandle,
     editor: String,
     path: String,
     line: Option<u32>,
@@ -935,7 +936,9 @@ pub async fn external_editor_open(
     let target = checked_target(&path)?;
     let list = detected(false).await?;
     let chosen = find_editor(&list, &editor)?.clone();
-    tokio::task::spawn_blocking(move || {
+    // Atlas's own id for the editor, from its fixed table: never the path.
+    let props = serde_json::json!({ "editor": chosen.id });
+    let result = tokio::task::spawn_blocking(move || {
         if !target.exists() {
             return Err(format!("No such file or folder: {}", target.display()));
         }
@@ -948,7 +951,8 @@ pub async fn external_editor_open(
         }
     })
     .await
-    .map_err(|e| format!("opening the editor failed: {e}"))?
+    .map_err(|e| format!("opening the editor failed: {e}"))?;
+    crate::telemetry::track_ok(&app, "external_editor_opened", props, result)
 }
 
 #[cfg(test)]

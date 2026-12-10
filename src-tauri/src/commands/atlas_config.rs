@@ -60,11 +60,17 @@ pub fn get_atlas_config_info(state: State<'_, AtlasConfigHandle>) -> ConfigInfo 
 /// outcome back, so this awaits the blocking task rather than detaching it.
 #[tauri::command]
 pub async fn update_atlas_settings<R: Runtime>(
-    patch: SettingsPatch,
+    patch: serde_json::Value,
     expected_generation: u64,
     app: AppHandle<R>,
     state: State<'_, AtlasConfigHandle>,
 ) -> Result<UpdateOutcome, String> {
+    // Taken raw so the changed keys can be counted (`settings_changed`): only
+    // names the settings registry knows, never a value.
+    let keys: Vec<&'static str> = crate::state::atlas_config::known_settings_keys()
+        .filter(|key| patch.get(key).is_some())
+        .collect();
+    let patch: SettingsPatch = serde_json::from_value(patch).map_err(|e| e.to_string())?;
     let handle = state.inner().clone();
     let outcome = tokio::task::spawn_blocking(move || {
         handle.lock().apply_patch(&patch, Some(expected_generation))
@@ -78,6 +84,10 @@ pub async fn update_atlas_settings<R: Runtime>(
     } = outcome
     {
         settings_effects::apply(&app, settings, When::Changed { generation });
+        if !keys.is_empty() {
+            let props = serde_json::json!({ "keys": keys });
+            crate::telemetry::track(&app, "settings_changed", props);
+        }
     }
     Ok(outcome)
 }

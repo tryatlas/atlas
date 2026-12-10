@@ -144,6 +144,7 @@ pub async fn install_icon_theme(
     .await
     .map_err(|error| format!("icon theme install task failed: {error}"))??;
     notify(&app);
+    crate::telemetry::track(&app, "icon_theme_installed", serde_json::json!({}));
     Ok(summary)
 }
 

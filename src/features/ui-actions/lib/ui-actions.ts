@@ -6,6 +6,8 @@
  */
 
 import { logEvent } from "@/features/log/lib/log";
+import type { UiEvents } from "@/features/telemetry/lib/events.gen";
+import { track } from "@/features/telemetry/lib/track";
 import { useSettingsStore } from "@/features/settings/stores/settings-store";
 import { buildUiState } from "./ui-state";
 import { performOpen } from "./ui-open";
@@ -19,6 +21,13 @@ import { fail, ok, type UiActionReply, type UiActionRequest } from "./types";
 
 export async function performUiAction(request: UiActionRequest): Promise<UiActionReply> {
   const reply = await dispatch(request);
+  // Only a performed action: `dispatch` answers `ok` for the tools it knows
+  // and nothing else, so the name is one of the registry's.
+  if (reply.ok) {
+    track("ui_action_performed", {
+      tool: request.tool as UiEvents["ui_action_performed"]["tool"],
+    });
+  }
   logEvent({
     source: "agent",
     kind: "agent-ui-action",

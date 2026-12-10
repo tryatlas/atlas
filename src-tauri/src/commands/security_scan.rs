@@ -525,6 +525,7 @@ pub async fn security_finding_line(
 
 #[tauri::command]
 pub async fn security_set_not_useful(
+    app: tauri::AppHandle,
     state: tauri::State<'_, super::capture::CaptureState>,
     project_path: String,
     fingerprint: String,
@@ -532,7 +533,7 @@ pub async fn security_set_not_useful(
     not_useful: bool,
 ) -> Result<(), String> {
     let stores = state.registry();
-    blocking(move || {
+    let result = blocking(move || {
         let root = Path::new(&project_path);
         let store = writer_in(&stores, root)?;
         set_not_useful_in(&store, &fingerprint, &rule_id, not_useful)?;
@@ -540,7 +541,13 @@ pub async fn security_set_not_useful(
         announce(root);
         Ok(())
     })
-    .await
+    .await;
+    // Only the dismissal: undoing one is a correction, not a judgement.
+    if not_useful {
+        let props = serde_json::json!({});
+        return crate::telemetry::track_ok(&app, "security_finding_dismissed", props, result);
+    }
+    result
 }
 
 #[cfg(test)]

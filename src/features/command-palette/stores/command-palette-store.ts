@@ -7,6 +7,7 @@
 // search button and the menu bar can all reach the one overlay.
 
 import { create } from "zustand";
+import { track } from "@/features/telemetry/lib/track";
 import {
   INITIAL_COMMAND_PALETTE_UI_STATE,
   reduceCommandPaletteUiState,
@@ -31,8 +32,15 @@ interface CommandPaletteStoreState {
 }
 
 export const useCommandPaletteStore = create<CommandPaletteStoreState>()((set, get) => {
-  const dispatch = (action: CommandPaletteUiAction) =>
-    set({ ui: reduceCommandPaletteUiState(get().ui, action) });
+  const dispatch = (action: CommandPaletteUiAction) => {
+    const before = get().ui;
+    const ui = reduceCommandPaletteUiState(before, action);
+    set({ ui });
+    // An open, or a switch between ⌘K and ⌘P while open: each is a use.
+    if (ui.open && (!before.open || before.mode !== ui.mode)) {
+      track("command_palette_opened", { mode: ui.mode === "command" ? "commands" : "files" });
+    }
+  };
   return {
     ui: INITIAL_COMMAND_PALETTE_UI_STATE,
     actions: {

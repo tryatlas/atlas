@@ -34,3 +34,13 @@ export function syncOrgTelemetry(orgId: string | null): void {
   void invoke("telemetry_set_org", { orgId }).catch(() => {});
   setOrgGroup(orgId);
 }
+
+/**
+ * Announce what the server cannot see about an Organisation: a local-only one
+ * created (`local_org_created`), or a local one linked by "Turn on sync"
+ * (`org_sync_enabled`). A cloud create is the server's own `org_created`.
+ * Nothing about the org travels. Fire-and-forget, like the attribution above.
+ */
+export function noteOrgLifecycle(action: "created_local" | "sync_enabled"): void {
+  void invoke("telemetry_org_lifecycle", { action }).catch(() => {});
+}

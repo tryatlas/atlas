@@ -30,6 +30,23 @@ use tauri::{AppHandle, State};
 #[path = "updater_download.rs"]
 mod download;
 
+/// `update_failed`: a background download, verify or stage that failed, which
+/// otherwise reaches only the log. The error text names local paths, so it
+/// travels redacted, as every other `error_summary` does.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn capture_update_failed(app: &AppHandle, target_version: &str, error: &str) {
+    use tauri::Manager;
+    if let Some(client) = app.try_state::<std::sync::Arc<crate::telemetry::TelemetryClient>>() {
+        client.capture(
+            "update_failed",
+            serde_json::json!({
+                "target_version": target_version,
+                "error_summary": crate::telemetry::redact_message(error, 160),
+            }),
+        );
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[path = "updater_macos.rs"]
 mod imp;
