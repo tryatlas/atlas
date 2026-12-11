@@ -194,6 +194,24 @@ describe("a link that is not a web address", () => {
     expect(scrolled).toHaveBeenCalled();
   });
 
+  it("an in-page link with malformed percent-encoding does not throw", () => {
+    const target = document.createElement("h2");
+    target.id = "100%-coverage";
+    const scrolled = vi.fn();
+    target.scrollIntoView = scrolled;
+    const root = document.createElement("div");
+    const anchor = document.createElement("a");
+    anchor.setAttribute("href", "#100%-coverage");
+    anchor.textContent = "coverage";
+    root.append(anchor, target);
+    document.body.replaceChildren(root);
+    const ev = new MouseEvent("click", { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, "target", { value: anchor });
+    expect(() => onMarkdownClick(ev)).not.toThrow();
+    expect(ev.defaultPrevented).toBe(true);
+    expect(scrolled).toHaveBeenCalled();
+  });
+
   it("a mail link goes to the system's mail app", async () => {
     expect(clickLink("mailto:someone@example.com").defaultPrevented).toBe(true);
     await vi.waitFor(() => expect(openUrl).toHaveBeenCalledWith("mailto:someone@example.com"));
