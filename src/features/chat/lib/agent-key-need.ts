@@ -109,6 +109,13 @@ const NEEDS: ProviderNeed[] = [
     phrases: ["trustedrouter api key"],
   },
   {
+    provider: "morse",
+    label: "Morse",
+    consoleHint: "console.trymorse.ai",
+    envVars: ["MORSE_API_KEY"],
+    phrases: ["morse api key"],
+  },
+  {
     provider: "xai",
     label: "xAI",
     consoleHint: "console.x.ai",
