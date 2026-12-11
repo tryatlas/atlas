@@ -56,10 +56,7 @@ pub(crate) fn is_placeholder(value: &str) -> bool {
     }
     let lower = trimmed.to_ascii_lowercase();
     // `${DB_PASSWORD}` / `$DB_PASSWORD` — shell or compose expansion, not a value.
-    if lower.starts_with("${") && lower.ends_with('}') {
-        return true;
-    }
-    if lower.starts_with('$') && lower.len() > 1 {
+    if is_shell_expansion(trimmed) {
         return true;
     }
     // `{{ vault_password }}` — templating, not a value.
@@ -70,6 +67,30 @@ pub(crate) fn is_placeholder(value: &str) -> bool {
         return true;
     }
     is_mask_run(&lower)
+}
+
+/// `$VAR` or `${VAR}` / `${VAR:-default}` — shell or compose variable expansion.
+/// Requiring a valid identifier keeps real `$`-prefixed passwords (e.g.
+/// `$ecret!123`) and modular crypt hashes (`$2b$12$…`) out of the bypass.
+fn is_shell_expansion(value: &str) -> bool {
+    if let Some(inner) = value.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
+        if inner.contains('}') {
+            return false;
+        }
+        return inner
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_');
+    }
+    if let Some(var) = value.strip_prefix('$') {
+        let mut bytes = var.bytes();
+        let Some(first) = bytes.next() else {
+            return false;
+        };
+        return (first.is_ascii_alphabetic() || first == b'_')
+            && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    }
+    false
 }
 
 /// `<password>`, `<your-db-password>`. The 5-char floor keeps `<a>` out.
@@ -140,9 +161,32 @@ mod tests {
             "s3cr3t-value",
             "xxxy",
             "x",
+            "$ecret!123",
+            "$p@ssw0rd!",
+            "$100pass",
+            "$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9",
+            "${a}real-secret{b}",
         ] {
             assert!(!is_placeholder(value), "expected real value: {value:?}");
         }
+    }
+
+    #[test]
+    fn shell_expansions_with_defaults_remain_placeholders() {
+        for value in ["${DB_PASSWORD:-fallback}", "${_PRIVATE_KEY}", "$_TOKEN_1"] {
+            assert!(is_placeholder(value), "expected placeholder: {value:?}");
+        }
+    }
+
+    #[test]
+    fn dollar_prefixed_secrets_are_redacted_end_to_end() {
+        let uri = crate::redact("postgres://app:$ecret!123@db.internal/prod");
+        assert!(uri.changed(), "expected $-prefixed URI password to redact");
+        assert!(!uri.text.contains("$ecret!123"));
+
+        let dsn = crate::redact("host=db.internal user=app password=$p@ssw0rd! sslmode=require");
+        assert!(dsn.changed(), "expected $-prefixed DSN password to redact");
+        assert!(!dsn.text.contains("$p@ssw0rd!"));
     }
 
     #[test]
