@@ -59,3 +59,24 @@ describe("MiniMax gateway recommendations", () => {
     expect(defaultModelFor("custom", ["first", "saved"], "saved")).toBe("saved");
   });
 });
+
+describe("Nodecode BYOK", () => {
+  it("registers nodecode as a chat provider and prioritizes nodecode-cyber-v1", () => {
+    const provider = providerById("nodecode");
+    expect(provider).toMatchObject({
+      id: "nodecode",
+      env: "NODECODE_API_KEY",
+      category: "Inference",
+      docsUrl: "https://nodecode.ai/docs/cyber",
+      placeholder: "sk-nc-...",
+      chat: true,
+    });
+    expect(CHAT_PROVIDERS).toContain(provider);
+
+    const live = ["nodecode-image-v1", "nodecode-decide-v1", "nodecode-cyber-v1"];
+    expect(curateModels("nodecode", live)).toEqual(["nodecode-cyber-v1", "nodecode-decide-v1"]);
+    expect(defaultModelFor("nodecode", curateModels("nodecode", live))).toBe("nodecode-cyber-v1");
+    expect(curateModels("nodecode", [])).toEqual(["nodecode-cyber-v1"]);
+    expect(defaultModelFor("nodecode", [])).toBe("nodecode-cyber-v1");
+  });
+});
