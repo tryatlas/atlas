@@ -69,6 +69,7 @@ pub(super) fn provider_endpoint(provider: &str) -> Option<(ApiKind, &'static str
         "standardcompute" => (ApiKind::OpenAi, "https://api.stdcmpt.com/v1"),
         "uberllm" => (ApiKind::OpenAi, "https://api.uberllm.dev/v1"),
         "trustedrouter" => (ApiKind::OpenAi, "https://api.trustedrouter.com/v1"),
+        "worldrouter" => (ApiKind::OpenAi, "https://inference-api.worldrouter.ai/v1"),
         _ => return None,
     })
 }
@@ -462,6 +463,7 @@ fn fallback_models(provider: &str) -> Vec<&'static str> {
             "anthropic/claude-sonnet-4.6",
             "openai/gpt-5.5",
         ],
+        "worldrouter" => vec!["claude-sonnet-5-5", "deepseek-v4-flash", "gemini-4-neon"],
         _ => vec![],
     }
 }
@@ -806,6 +808,14 @@ mod tests {
     }
 
     #[test]
+    fn test_worldrouter_endpoint() {
+        let (kind, url) =
+            provider_endpoint("worldrouter").expect("worldrouter endpoint must exist");
+        assert_eq!(kind, ApiKind::OpenAi);
+        assert_eq!(url, "https://inference-api.worldrouter.ai/v1");
+    }
+
+    #[test]
     fn test_trustedrouter_fallback_models() {
         let models = fallback_models("trustedrouter");
         assert_eq!(
@@ -815,6 +825,15 @@ mod tests {
                 "anthropic/claude-sonnet-4.6",
                 "openai/gpt-5.5",
             ]
+        );
+    }
+
+    #[test]
+    fn test_worldrouter_fallback_models() {
+        let models = fallback_models("worldrouter");
+        assert_eq!(
+            models,
+            vec!["claude-sonnet-5-5", "deepseek-v4-flash", "gemini-4-neon",]
         );
     }
 }

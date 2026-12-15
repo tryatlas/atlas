@@ -109,6 +109,13 @@ const NEEDS: ProviderNeed[] = [
     phrases: ["trustedrouter api key"],
   },
   {
+    provider: "worldrouter",
+    label: "WorldRouter",
+    consoleHint: "www.worldrouter.ai",
+    envVars: ["WORLDROUTER_API_KEY"],
+    phrases: ["worldrouter api key"],
+  },
+  {
     provider: "xai",
     label: "xAI",
     consoleHint: "console.x.ai",

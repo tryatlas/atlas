@@ -253,6 +253,14 @@ export const PROVIDERS: ProviderDef[] = [
     chat: true,
   },
   {
+    id: "worldrouter",
+    name: "WorldRouter",
+    env: "WORLDROUTER_API_KEY",
+    category: "Gateway",
+    docsUrl: "https://www.worldrouter.ai/dashboard/api-keys",
+    chat: true,
+  },
+  {
     id: "litellm",
     name: "LiteLLM Proxy",
     env: "LITELLM_API_KEY",
