@@ -13,6 +13,21 @@
 
 /** Best-first preferred coding models per provider. Also the offline fallback. */
 const PREFERRED: Record<string, string[]> = {
+  bedrock: [
+    "openai.gpt-oss-120b-1:0",
+    "openai.gpt-oss-20b-1:0",
+    "chat/us.openai.gpt-5.4",
+    "invoke/us.anthropic.claude-haiku-4-5-20251001-v1:0",
+    "converse/us.amazon.nova-lite-v1:0",
+    "messages/us.anthropic.claude-haiku-4-5-20251001-v1:0",
+    "responses/us.openai.gpt-5.4",
+    "mantle/openai.gpt-oss-120b",
+    "mantle/openai.gpt-oss-20b",
+    "mantle/chat/openai.gpt-5.4",
+    "mantle/responses/openai.gpt-5.4",
+    "mantle/messages/anthropic.claude-haiku-4-5",
+    "mantle/responses/openai.gpt-oss-20b",
+  ],
   minimax: ["MiniMax-M3.1-Flash", "MiniMax-M3"],
   "minimax-cn": ["MiniMax-M3.1-Flash", "MiniMax-M3"],
   anthropic: ["claude-opus-4-8", "claude-sonnet-4-6", "claude-opus-4-1", "claude-sonnet-4-5"],
@@ -147,6 +162,7 @@ export function defaultModelFor(
   if (
     savedModel &&
     (curated.includes(savedModel) ||
+      provider === "bedrock" ||
       provider === "minimax" ||
       provider === "minimax-cn" ||
       (provider === "openrouter" && savedModel.startsWith("minimax/")))

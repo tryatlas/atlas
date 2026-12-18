@@ -59,6 +59,7 @@ use super::shell_profile::{self, ShellKind};
 /// `DEEPINFRA_API_TOKEN`, ElevenLabs historically `XI_API_KEY`) — a user who
 /// exported ANY recognised spelling gets their key imported.
 const ENV_KEY_VARS: &[(&str, &[&str])] = &[
+    ("bedrock", &["AWS_BEARER_TOKEN_BEDROCK"]),
     ("minimax", &["MINIMAX_API_KEY"]),
     ("minimax-cn", &["MINIMAX_CN_API_KEY"]),
     ("anthropic", &["ANTHROPIC_API_KEY", "CLAUDE_API_KEY"]),
@@ -288,8 +289,31 @@ fn shell_env_values() -> BTreeMap<String, String> {
     let vars: Vec<&str> = ENV_KEY_VARS
         .iter()
         .flat_map(|(_, vs)| vs.iter().copied())
+        .chain([
+            "AWS_REGION",
+            "AWS_DEFAULT_REGION",
+            "AWS_PROFILE",
+            "ATLAS_BEDROCK_USE_AWS_CREDENTIALS",
+            "ATLAS_BEDROCK_STREAM",
+        ])
         .collect();
     probe_shell_vars(&vars)
+}
+
+/// Non-secret Bedrock options share the existing shell probe. They are not
+/// provider keys and must never appear in the key editor or agent key map.
+pub(super) fn bedrock_option(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| env_state().read().by_var.get(name).cloned())
+}
+
+pub(super) fn bedrock_iam_enabled() -> bool {
+    matches!(
+        bedrock_option("ATLAS_BEDROCK_USE_AWS_CREDENTIALS").as_deref(),
+        Some("1" | "true")
+    )
 }
 
 /// Non-secret view of an env-imported key for the settings UI.
@@ -307,7 +331,7 @@ pub struct EnvKeyMeta {
 #[tauri::command]
 pub fn byok_env_list(app: AppHandle) -> Vec<EnvKeyMeta> {
     ensure_shell_probe(&app);
-    env_keys()
+    let mut providers: Vec<_> = env_keys()
         .values()
         .map(|k| EnvKeyMeta {
             provider: k.provider.clone(),
@@ -322,7 +346,15 @@ pub fn byok_env_list(app: AppHandle) -> Vec<EnvKeyMeta> {
                 .rev()
                 .collect(),
         })
-        .collect()
+        .collect();
+    if bedrock_iam_enabled() && !providers.iter().any(|p| p.provider == "bedrock") {
+        providers.push(EnvKeyMeta {
+            provider: "bedrock".into(),
+            env_var: "ATLAS_BEDROCK_USE_AWS_CREDENTIALS".into(),
+            last4: String::new(),
+        });
+    }
+    providers
 }
 
 /// Map the env-sourced keys onto the variable spellings the installed agent
@@ -942,6 +974,16 @@ mod tests {
         );
         assert!(!state.missed.contains_key("A_VAR"));
         assert!(state.missed.contains_key("B_VAR"));
+    }
+
+    #[test]
+    fn bedrock_only_imports_the_service_bearer_key() {
+        assert_eq!(
+            env_vars_for_provider("bedrock"),
+            &["AWS_BEARER_TOKEN_BEDROCK"]
+        );
+        assert!(!is_provider_var("AWS_SECRET_ACCESS_KEY"));
+        assert!(!is_provider_var("AWS_REGION"));
     }
 
     #[test]

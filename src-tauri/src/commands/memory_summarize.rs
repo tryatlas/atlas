@@ -19,8 +19,7 @@ use rig_core::operation::Completion;
 use rig_core::streaming::{Item, StreamEvent, Streamed};
 use tauri::AppHandle;
 
-use super::byok;
-use super::modelchat::{build_model, provider_endpoint, start_stream};
+use super::modelchat::{configured_model, start_stream};
 
 /// Hard cap on a single summarization call. Belt-and-suspenders: the caller in
 /// `agents_send` also wraps the whole build+summarize path in its own budget.
@@ -71,14 +70,8 @@ pub(crate) async fn run_completion(
     provider: &str,
     model: &str,
 ) -> Result<String, String> {
-    let (api, base) =
-        provider_endpoint(provider).ok_or_else(|| format!("{provider} does not support chat"))?;
-    // Synchronous file read — done before any await, never held across one.
-    let key = byok::byok_get(app.clone(), provider.to_string())?
-        .ok_or_else(|| format!("No API key configured for {provider}"))?;
     let prompt = RigMessage::user(prompt_text);
-
-    let model = build_model(api, base, &key, model);
+    let model = configured_model(app, provider, model).await?;
     let stream = start_stream(&model, prompt, Vec::<RigMessage>::new())?;
     collect_text(stream).await
 }

@@ -46,6 +46,7 @@ import type {
 } from "@/features/artifacts/lib/session-chat-api";
 import type { save } from "@tauri-apps/plugin-dialog";
 import type { modelchat, ModelChatEvent } from "@/lib/byok/byok-chat";
+import { preferredModels } from "@/features/settings/lib/model-catalog";
 import type { Project } from "@/features/projects/stores/project-store";
 import type { TypedHandlers, Unit } from "../types";
 import { abs, ALL_PROJECTS, MOCK_PROJECT } from "../project";
@@ -1082,6 +1083,7 @@ function streamAnswer(streamId: string): void {
 
 /** Model ids per provider, matching the ids the pricing fake prices. */
 const MODELS: Record<string, string[]> = {
+  bedrock: preferredModels("bedrock"),
   anthropic: ["claude-opus-4", "claude-sonnet-4", "claude-haiku-4", "claude-3-5-haiku"],
   openai: ["gpt-5", "gpt-5-mini", "gpt-5-nano", "o3", "gpt-4.1"],
   google: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash"],

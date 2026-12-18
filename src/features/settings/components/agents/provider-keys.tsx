@@ -202,6 +202,10 @@ function ProviderKeyRow({
   entry: EnvEntry | undefined;
 }) {
   const pending = useByokStore((s) => s.pending);
+  const iam = useByokStore(
+    (s) =>
+      provider.id === "bedrock" && s.keys.bedrock?.envVar === "ATLAS_BEDROCK_USE_AWS_CREDENTIALS",
+  );
   const { save, remove } = useByokStore((s) => s.actions);
   const [revealed, setRevealed] = useState<string | null>(null);
 
@@ -305,6 +309,19 @@ function ProviderKeyRow({
                 <Icon icon={ArrowUpRight} size="xs" />
               </button>
             </>
+          )}
+          {iam && (
+            <span className="mt-1 block">
+              IAM is enabled. Atlas signs requests with AWS credentials. Adding a Bedrock API key
+              overrides IAM until you remove the key.
+            </span>
+          )}
+          {provider.id === "bedrock" && !entry && !iam && (
+            <span className="mt-1 block">
+              For IAM, leave the key blank and export{" "}
+              <span className="break-all font-mono">ATLAS_BEDROCK_USE_AWS_CREDENTIALS=true</span> in
+              your shell profile. Set AWS_REGION, then restart Atlas.
+            </span>
           )}
         </>
       }

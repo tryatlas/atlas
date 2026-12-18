@@ -7,7 +7,8 @@
 //! OpenAI's Chat-Completions client (with `base_url`) for OpenAI **and** every
 //! OpenAI-compatible provider, plus native Anthropic and native Gemini.
 //!
-//! Model listing stays a plain `/models` fetch (`modelchat_models`).
+//! Bedrock adapts Rig's chat history to the selected AWS API in Rust.
+//! Its model picker uses a curated list since Runtime has no OpenAI Models API.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -31,6 +32,8 @@ use rig_core::DynModel;
 
 use super::byok;
 
+mod bedrock;
+
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +43,7 @@ pub(super) enum ApiKind {
     Google,
 }
 
-/// `(api kind, base url)` for each chat-capable provider. The base url is only
+/// `(api kind, base url)` for providers with a static endpoint. The base url is only
 /// used by the OpenAI-compatible arm. Shared with `memory_summarize` (sibling
 /// module) for the one-shot handoff summarizer.
 pub(super) fn provider_endpoint(provider: &str) -> Option<(ApiKind, &'static str)> {
@@ -384,6 +387,22 @@ pub async fn modelchat_stream(
     }
 }
 
+/// Model Chat, memory summaries and extraction share provider selection.
+pub(super) async fn configured_model(
+    app: &AppHandle,
+    provider: &str,
+    model: &str,
+) -> Result<DynModel<Completion>, String> {
+    let key = byok::byok_get(app.clone(), provider.to_string())?;
+    if provider == "bedrock" {
+        return bedrock::model(model, key).await;
+    }
+    let (api, base) =
+        provider_endpoint(provider).ok_or_else(|| format!("{provider} does not support chat"))?;
+    let key = key.ok_or_else(|| format!("No API key configured for {provider}"))?;
+    Ok(build_model(api, base, &key, model))
+}
+
 async fn run_stream(
     app: &AppHandle,
     stream_id: &str,
@@ -392,13 +411,8 @@ async fn run_stream(
     messages: Vec<ChatMsg>,
     cancel: &Arc<watch::Sender<bool>>,
 ) -> Result<(u64, u64), String> {
-    let (api, base) =
-        provider_endpoint(provider).ok_or_else(|| format!("{provider} does not support chat"))?;
-    let key = byok::byok_get(app.clone(), provider.to_string())?
-        .ok_or_else(|| format!("No API key configured for {provider}"))?;
     let (prompt, history) = split_messages(&messages)?;
-
-    let model = build_model(api, base, &key, model);
+    let model = configured_model(app, provider, model).await?;
     let stream = start_stream(&model, prompt, history)?;
     drain(stream, app, stream_id, cancel).await
 }
@@ -419,6 +433,21 @@ pub struct ModelInfo {
 
 fn fallback_models(provider: &str) -> Vec<&'static str> {
     match provider {
+        "bedrock" => vec![
+            "openai.gpt-oss-120b-1:0",
+            "openai.gpt-oss-20b-1:0",
+            "chat/us.openai.gpt-5.4",
+            "invoke/us.anthropic.claude-haiku-4-5-20251001-v1:0",
+            "converse/us.amazon.nova-lite-v1:0",
+            "messages/us.anthropic.claude-haiku-4-5-20251001-v1:0",
+            "responses/us.openai.gpt-5.4",
+            "mantle/openai.gpt-oss-120b",
+            "mantle/openai.gpt-oss-20b",
+            "mantle/chat/openai.gpt-5.4",
+            "mantle/responses/openai.gpt-5.4",
+            "mantle/messages/anthropic.claude-haiku-4-5",
+            "mantle/responses/openai.gpt-oss-20b",
+        ],
         "minimax" | "minimax-cn" => vec!["MiniMax-M3.1-Flash", "MiniMax-M3"],
         "perplexity" => vec![
             "sonar",
@@ -481,6 +510,13 @@ fn http() -> reqwest::Client {
 
 #[tauri::command]
 pub async fn modelchat_models(app: AppHandle, provider: String) -> Result<Vec<ModelInfo>, String> {
+    // Runtime has no GET /models, and Mantle uses different model IDs.
+    if provider == "bedrock" {
+        return Ok(fallback_models(&provider)
+            .into_iter()
+            .map(|id| ModelInfo { id: id.into() })
+            .collect());
+    }
     let (api, base) =
         provider_endpoint(&provider).ok_or_else(|| format!("{provider} does not support chat"))?;
     let key = byok::byok_get(app, provider.clone())?
@@ -565,6 +601,19 @@ mod tests {
 
     /// Each request the fake server saw: its path and JSON body.
     type SeenRequests = Arc<Mutex<Vec<(String, Value)>>>;
+
+    #[test]
+    fn bedrock_picker_includes_vision_on_both_openai_apis() {
+        let models = fallback_models("bedrock");
+        for id in [
+            "chat/us.openai.gpt-5.4",
+            "responses/us.openai.gpt-5.4",
+            "mantle/chat/openai.gpt-5.4",
+            "mantle/responses/openai.gpt-5.4",
+        ] {
+            assert!(models.contains(&id));
+        }
+    }
 
     #[test]
     fn test_minimax_regions() {

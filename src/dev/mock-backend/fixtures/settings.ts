@@ -121,7 +121,8 @@ let entries: EnvEntry[] = [
 ];
 
 /** `ANTHROPIC_API_KEY` → `anthropic`, the way the Rust scanner derives it. */
-function providerOf(envVar: string): string {
+export function providerOf(envVar: string): string {
+  if (envVar === "AWS_BEARER_TOKEN_BEDROCK") return "bedrock";
   return envVar.replace(/_?API_?KEY$/i, "").toLowerCase() || "custom";
 }
 

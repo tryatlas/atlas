@@ -691,15 +691,21 @@ dependencies = [
  "atlas-terminal",
  "atlas-theme",
  "atlas-thread-metadata",
+ "aws-config",
+ "aws-credential-types",
+ "aws-sigv4",
+ "aws-smithy-eventstream",
  "axum",
  "base64 0.23.1",
  "block2",
+ "bytes",
  "chrono",
  "dashmap",
  "dirs",
  "dunce",
  "futures",
  "gtk",
+ "http",
  "ignore",
  "keyring-core",
  "libc",
@@ -713,6 +719,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-user-notifications",
  "parking_lot",
+ "percent-encoding",
  "posthog-rs",
  "pulldown-cmark",
  "reqwest 0.13.5",
@@ -3784,6 +3791,17 @@ dependencies = [
  "futures-util",
  "pin-project-lite",
  "tokio",
+]
+
+[[package]]
+name = "aws-smithy-eventstream"
+version = "0.61.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14c8a643d0e114cae39e45415e3225793a6396698b7779a0c9e3ede731d8fc71"
+dependencies = [
+ "aws-smithy-types",
+ "bytes",
+ "crc32fast",
 ]
 
 [[package]]
