@@ -69,6 +69,8 @@ skills-lock.json
 # How agents file and label Linear work; CLAUDE.md points every session here.
 !docs/agents/issue-tracker.md
 !docs/agents/linear-reference.md
+# How agents use CONTEXT.md and the ADRs.
+!docs/agents/domain.md
 # Requests to other teams (the server team's gateway changes): the desktop
 # code cites them, so they have to be in the repo it lives in.
 !docs/requests/*.md

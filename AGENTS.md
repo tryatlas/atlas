@@ -203,8 +203,8 @@ independent `catch_unwind` guards depend on it.
 `CONTRIBUTING.md` list what may never be sent, and a pipeline change updates
 `TELEMETRY.md` in the same PR.
 
-**`.gitignore` ignores `*.md` except an allowlist** (read the block around line 38).
-Anything outside it — including most of `docs/agents/` — shows as
+**`.gitignore` ignores `*.md` except an allowlist** (the `!` entries below its `*.md` line).
+Anything outside it — including any `docs/agents/` file not listed there — shows as
 `!!` ignored rather than `??` untracked, so new markdown that should ship needs
 `git add -f` plus a `.gitignore` exception or it silently drops out of the commit.
 
@@ -274,7 +274,6 @@ restart.
 
 ## The agent runtime
 
-The thing most worth un-learning: **there is no ladder of selectable built-in agents.**
 Atlas ships one native agent — the engine, driven from `crates/atlas-native-agent` —
 plus whatever ACP agents the user has installed, and per ADR-0002 no agent gets special
 treatment: capability is discovered over the wire, never hardcoded by agent id. The seam
@@ -294,8 +293,7 @@ is ordinary work, done in the same change as its consumers plus
 regenerates the TypeScript the frontend reads it through.
 Renaming or removing a variant/field, or changing a field's meaning, is a breaking
 change: update every consumer (chat store / UI, capture recorder, analytics /
-transcript / memory) in the same change. The contract tests are the authority;
-`docs/agents/delta-wire-contract.md` does not exist in the repo.
+transcript / memory) in the same change. The contract tests are the authority.
 
 **Linux-only paths cannot be answered from macOS.** The engine sandboxes commands
 through an `atlas-engine-linux-sandbox` helper, backed by bubblewrap; macOS seatbelt
