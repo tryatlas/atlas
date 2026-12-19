@@ -115,7 +115,7 @@ const ENV_KEY_VARS: &[(&str, &[&str])] = &[
     ("runcrate", &["RUNCRATE_API_KEY"]),
     ("opper", &["OPPER_API_KEY"]),
     ("standardcompute", &["STANDARDCOMPUTE_API_KEY"]),
-    ("uberllm", &["UBERLLM_API_KEY"]),
+    ("uberllm", &["MARTLLM_API_KEY", "UBERLLM_API_KEY"]),
     ("trustedrouter", &["TRUSTEDROUTER_API_KEY"]),
 ];
 
@@ -1021,7 +1021,7 @@ mod tests {
             .find(|(provider, _)| *provider == "uberllm");
         assert!(entry.is_some(), "uberllm must be in ENV_KEY_VARS");
         let (_, vars) = entry.unwrap();
-        assert_eq!(vars, &["UBERLLM_API_KEY"]);
+        assert_eq!(vars, &["MARTLLM_API_KEY", "UBERLLM_API_KEY"]);
     }
 
     #[test]

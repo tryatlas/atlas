@@ -236,11 +236,12 @@ export const PROVIDERS: ProviderDef[] = [
     chat: true,
   },
   {
+    // Formerly UberLLM. The id stays "uberllm" so saved keys and model picks keep working.
     id: "uberllm",
-    name: "UberLLM",
-    env: "UBERLLM_API_KEY",
+    name: "MartLLM",
+    env: "MARTLLM_API_KEY",
     category: "Gateway",
-    docsUrl: "https://uberllm.dev/signup",
+    docsUrl: "https://martllm.com/signup?ref=agent:atlas",
     placeholder: "ull_...",
     chat: true,
   },
