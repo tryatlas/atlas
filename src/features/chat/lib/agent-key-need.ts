@@ -109,6 +109,13 @@ const NEEDS: ProviderNeed[] = [
     phrases: ["trustedrouter api key"],
   },
   {
+    provider: "nodecode",
+    label: "Nodecode",
+    consoleHint: "nodecode.ai/account/keys",
+    envVars: ["NODECODE_API_KEY"],
+    phrases: ["nodecode api key"],
+  },
+  {
     provider: "xai",
     label: "xAI",
     consoleHint: "console.x.ai",

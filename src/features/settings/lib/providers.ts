@@ -190,6 +190,15 @@ export const PROVIDERS: ProviderDef[] = [
     placeholder: "rc_live_...",
     chat: true,
   },
+  {
+    id: "nodecode",
+    name: "Nodecode",
+    env: "NODECODE_API_KEY",
+    category: "Inference",
+    docsUrl: "https://nodecode.ai/docs/cyber",
+    placeholder: "sk-nc-...",
+    chat: true,
+  },
 
   // ── Gateways / proxies ───────────────────────────────────────────
   {
