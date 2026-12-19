@@ -69,6 +69,7 @@ pub(super) fn provider_endpoint(provider: &str) -> Option<(ApiKind, &'static str
         "standardcompute" => (ApiKind::OpenAi, "https://api.stdcmpt.com/v1"),
         "uberllm" => (ApiKind::OpenAi, "https://api.uberllm.dev/v1"),
         "trustedrouter" => (ApiKind::OpenAi, "https://api.trustedrouter.com/v1"),
+        "fluence" => (ApiKind::OpenAi, "https://api.fluence.cloud/v1"),
         _ => return None,
     })
 }
@@ -462,6 +463,11 @@ fn fallback_models(provider: &str) -> Vec<&'static str> {
             "anthropic/claude-sonnet-4.6",
             "openai/gpt-5.5",
         ],
+        "fluence" => vec![
+            "deepseek/deepseek-v4.1-flash",
+            "z-ai/glm-5.3",
+            "openai/gpt-oss-120b",
+        ],
         _ => vec![],
     }
 }
@@ -814,6 +820,26 @@ mod tests {
                 "deepseek/deepseek-v4-flash",
                 "anthropic/claude-sonnet-4.6",
                 "openai/gpt-5.5",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_fluence_endpoint() {
+        let (kind, url) = provider_endpoint("fluence").expect("fluence endpoint must exist");
+        assert_eq!(kind, ApiKind::OpenAi);
+        assert_eq!(url, "https://api.fluence.cloud/v1");
+    }
+
+    #[test]
+    fn test_fluence_fallback_models() {
+        let models = fallback_models("fluence");
+        assert_eq!(
+            models,
+            vec![
+                "deepseek/deepseek-v4.1-flash",
+                "z-ai/glm-5.3",
+                "openai/gpt-oss-120b",
             ]
         );
     }

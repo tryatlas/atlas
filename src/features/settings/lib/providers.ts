@@ -190,6 +190,15 @@ export const PROVIDERS: ProviderDef[] = [
     placeholder: "rc_live_...",
     chat: true,
   },
+  {
+    id: "fluence",
+    name: "Fluence",
+    env: "FLUENCE_API_KEY",
+    category: "Inference",
+    docsUrl: "https://inference.fluence.cloud/",
+    placeholder: "Fluence API key",
+    chat: true,
+  },
 
   // ── Gateways / proxies ───────────────────────────────────────────
   {

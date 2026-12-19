@@ -56,6 +56,7 @@ describe("detectKeyNeed", () => {
       ["OPPER_API_KEY missing", "opper"],
       ["STANDARDCOMPUTE_API_KEY missing", "standardcompute"],
       ["UBERLLM_API_KEY missing", "uberllm"],
+      ["FLUENCE_API_KEY missing", "fluence"],
       ["TRUSTEDROUTER_API_KEY missing", "trustedrouter"],
       ["needs XAI_API_KEY", "xai"],
       ["MISTRAL_API_KEY not set", "mistral"],
