@@ -3,10 +3,27 @@
 // exception: a file chip that reads as a base name copies the path it stood
 // for (`data-file-text`), and inline code keeps its backticks in the GFM form.
 
+/** Wrap literal code in a delimiter longer than every backtick run and add
+ *  padding when CommonMark would otherwise trim boundary spaces or confuse
+ *  the delimiter with a leading/trailing backtick. */
+export function codeSpan(value: string): string {
+  const runs = value.match(/`+/g) ?? [];
+  const delimiter = "`".repeat(Math.max(0, ...runs.map((run) => run.length)) + 1);
+  const boundarySpace = value.startsWith("`") || value.endsWith("`")
+    || (value.startsWith(" ") && value.endsWith(" ") && /[^ ]/.test(value));
+  const padding = boundarySpace ? " " : "";
+  return `${delimiter}${padding}${value}${padding}${delimiter}`;
+}
+
 /** A cell's text as markdown: inline code in backticks, a chip as the path
  *  written, links as `[text](href)`, on one line, pipes escaped. */
 function cellMarkdown(cell: Element): string {
   const parts: string[] = [];
+  const codeValues: string[] = [];
+  const codePlaceholder = (value: string) => {
+    const index = codeValues.push(value) - 1;
+    return `\0${index}\0`;
+  };
   const walk = (node: Node) => {
     if (node.nodeType === 3) {
       parts.push(node.textContent ?? "");
@@ -18,11 +35,11 @@ function cellMarkdown(cell: Element): string {
         node.getAttribute("data-file-text") ??
         node.querySelector(".atlas-mention-chip__label")?.textContent ??
         "";
-      parts.push(`\`${written}\``);
+      parts.push(codePlaceholder(written));
       return;
     }
     if (node.tagName === "CODE") {
-      parts.push(`\`${node.textContent ?? ""}\``);
+      parts.push(codePlaceholder(node.textContent ?? ""));
       return;
     }
     if (node.tagName === "A") {
@@ -38,7 +55,9 @@ function cellMarkdown(cell: Element): string {
     for (const child of node.childNodes) walk(child);
   };
   for (const child of cell.childNodes) walk(child);
-  return parts.join("").replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
+  const prose = parts.join("").replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
+  return prose.replace(/\0(\d+)\0/g, (_, index: string) =>
+    codeSpan(codeValues[Number(index)]).replaceAll("|", "\\|"));
 }
 
 /** A cell's text as the reader sees it, a chip as the path written. */
