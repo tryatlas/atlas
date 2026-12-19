@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { curateModels, defaultModelFor } from "./model-catalog";
 import { CHAT_PROVIDERS, providerById } from "./providers";
 
-const currentModels = ["MiniMax-M3.1-Flash", "MiniMax-M3"];
+const currentModels = ["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"];
 
 describe.each([
   ["minimax", "MINIMAX_API_KEY"],
@@ -18,6 +18,7 @@ describe.each([
   it.each([
     { liveIds: [] },
     { liveIds: ["MiniMax-M2.7"] },
+    { liveIds: ["MiniMax-M4"] },
     { liveIds: [...currentModels].reverse() },
     { liveIds: ["speech-2.8-hd"] },
   ])("offers Flash first regardless of stale or unavailable discovery: $liveIds", ({ liveIds }) => {
