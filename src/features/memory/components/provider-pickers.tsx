@@ -4,6 +4,7 @@ import { Popover } from "@base-ui/react/popover";
 import { Loader2, ChevronDown, Search, Check } from "lucide-react";
 import { ProviderLogo } from "@/components/brand-marks";
 import { providerById } from "@/features/settings/lib/providers";
+import { customBedrockModel } from "@/features/settings/lib/model-catalog";
 import { modelchat } from "@/lib/byok/byok-chat";
 import { cn } from "@/lib/utils";
 
@@ -68,11 +69,13 @@ function PickerDropdown({
 }
 
 function ModelCombo({
+  provider,
   models,
   value,
   loading,
   onSelect,
 }: {
+  provider: string;
   models: string[];
   value: string;
   loading: boolean;
@@ -80,6 +83,7 @@ function ModelCombo({
 }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
+  const custom = customBedrockModel(provider, q);
   const filtered = useMemo(() => {
     const s = q.trim().toLowerCase();
     return s ? models.filter((m) => m.toLowerCase().includes(s)) : models;
@@ -113,13 +117,29 @@ function ModelCombo({
                 autoFocus
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
-                placeholder="Search models…"
+                placeholder={
+                  provider === "bedrock" ? "Search models or enter ID or ARN" : "Search models…"
+                }
                 spellCheck={false}
                 className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
               />
             </div>
             <div className="hide-scrollbar max-h-[300px] overflow-y-auto p-1">
-              {filtered.length === 0 ? (
+              {custom && !models.includes(custom) && (
+                <button
+                  type="button"
+                  title={custom}
+                  onClick={() => {
+                    onSelect(custom);
+                    setOpen(false);
+                    setQ("");
+                  }}
+                  className="w-full cursor-pointer break-all rounded-md px-2.5 py-1 text-left font-mono text-xs hover:bg-element-hover"
+                >
+                  Use {custom}
+                </button>
+              )}
+              {!custom && filtered.length === 0 ? (
                 <div className="px-2.5 py-2 text-xs text-muted-foreground">
                   {loading ? "Loading…" : "No models"}
                 </div>
@@ -210,7 +230,14 @@ export function ProviderModelSelector({
           </DropdownMenu.Item>
         ))}
       </PickerDropdown>
-      <ModelCombo models={models} value={model} loading={loading} onSelect={onModel} />
+      <ModelCombo
+        key={provider}
+        provider={provider}
+        models={models}
+        value={model}
+        loading={loading}
+        onSelect={onModel}
+      />
     </>
   );
 }

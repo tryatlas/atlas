@@ -231,6 +231,14 @@ pulldown-cmark = { version = "0.13", default-features = false, features = ["html
 # the agent runtime moved to the separate `rig-agent` crate, which Atlas does not
 # use — modelchat / memory_summarize drive `Model::stream` directly.
 rig-core = { version = "0.45.0", features = ["reqwest"] }
+# Reuse the workspace's AWS SDK versions without linking the vendored engine.
+http.workspace = true
+bytes.workspace = true
+aws-smithy-eventstream = "0.61"
+percent-encoding = "2"
+aws-config.workspace = true
+aws-credential-types.workspace = true
+aws-sigv4.workspace = true
 # Semver comparison for the auto-updater's version gate (PostHog `version`
 # remote-config value vs the running `CARGO_PKG_VERSION`). See
 # `crate::commands::updater`.

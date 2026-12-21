@@ -39,6 +39,28 @@ function setup(over: Partial<ProviderModelPillsViewProps> = {}) {
 }
 
 describe("ProviderModelPillsView", () => {
+  it("commits the entire custom Bedrock profile only on selection", () => {
+    const id =
+      "converse/arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123def456";
+    const props = setup({
+      viewProvider: "bedrock",
+      query: "  " + id + " ",
+      models: { pinned: [], rest: [] },
+    });
+    expect(props.onPick).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Use " + id }));
+    expect(props.onPick).toHaveBeenCalledWith(id);
+  });
+
+  it.each([
+    ["openai", "custom-id"],
+    ["bedrock", "mantle/"],
+    ["bedrock", "https://example.org"],
+    ["bedrock", "responses/openai.gpt-oss-20b-1:0"],
+  ])("keeps invalid custom rows out of %s for %s", (viewProvider, query) => {
+    setup({ viewProvider, query, models: { pinned: [], rest: [] } });
+    expect(screen.queryByRole("button", { name: "Use " + query })).toBeNull();
+  });
   it("a rail click browses and never picks", () => {
     const props = setup();
     // The rail is the first column of buttons inside the popover.

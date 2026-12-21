@@ -1,7 +1,5 @@
-// Provider catalog for BYOK (bring-your-own-key). Single-API-key providers
-// supported by the Vercel AI SDK and/or LiteLLM. Multi-credential providers
-// (AWS Bedrock, Google Vertex) are intentionally omitted — they need more than
-// one field and don't fit the single masked-key UX.
+// The BYOK catalog uses one masked key per provider. Bedrock can also
+// opt into the AWS credential chain in Rust.
 //
 // `id` is the provider identity used across Atlas (see Rust `byok.rs`) and must stay
 // stable. `env` is the conventional environment variable a consumer injects.
@@ -114,6 +112,14 @@ export const PROVIDERS: ProviderDef[] = [
   },
 
   // ── Inference / hosting ──────────────────────────────────────────
+  {
+    id: "bedrock",
+    name: "Amazon Bedrock",
+    env: "AWS_BEARER_TOKEN_BEDROCK",
+    category: "Inference",
+    docsUrl: "https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html",
+    chat: true,
+  },
   {
     id: "groq",
     name: "Groq",

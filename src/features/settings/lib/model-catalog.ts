@@ -11,8 +11,43 @@
 // model id chosen for one provider can never leak into a request to another
 // (e.g. an Anthropic id sent to Google's endpoint).
 
+/** A search is only committed by picking the explicit custom row. Rust
+ * validates the selected operation again before looking up AWS credentials. */
+export function customBedrockModel(provider: string, query: string): string | null {
+  const id = query.trim();
+  if (provider !== "bedrock" || !/^[a-zA-Z0-9:._/-]+$/.test(id)) return null;
+  const mantle = /^mantle(?:-openai)?\//.test(id);
+  const route = id.replace(/^mantle(?:-openai)?\//, "");
+  const model = route.replace(/^(?:invoke|converse|chat|messages|responses)\//, "");
+  if (!model || model.split("/").some((s) => !s || s === "." || s === "..")) return null;
+  if (mantle && /^(?:invoke|converse)\//.test(route)) return null;
+  const family = model
+    .replace(/^arn:[^/]+:(?:inference-profile|foundation-model)\//, "")
+    .replace(/^(?:us|eu|apac|global|jp|au|ca)\./, "");
+  if (!mantle && route.startsWith("responses/") && family.startsWith("openai.gpt-oss-"))
+    return null;
+  if (route.startsWith("invoke/") && !/^(?:anthropic\.claude-|amazon\.nova-)/.test(family))
+    return null;
+  return id;
+}
+
 /** Best-first preferred coding models per provider. Also the offline fallback. */
 const PREFERRED: Record<string, string[]> = {
+  bedrock: [
+    "openai.gpt-oss-120b-1:0",
+    "openai.gpt-oss-20b-1:0",
+    "chat/us.openai.gpt-5.4",
+    "invoke/us.anthropic.claude-haiku-4-5-20251001-v1:0",
+    "converse/us.amazon.nova-lite-v1:0",
+    "messages/us.anthropic.claude-haiku-4-5-20251001-v1:0",
+    "responses/us.openai.gpt-5.4",
+    "mantle/openai.gpt-oss-120b",
+    "mantle/openai.gpt-oss-20b",
+    "mantle/chat/openai.gpt-5.4",
+    "mantle/responses/openai.gpt-5.4",
+    "mantle/messages/anthropic.claude-haiku-4-5",
+    "mantle/responses/openai.gpt-oss-20b",
+  ],
   minimax: ["MiniMax-M3.1-Flash", "MiniMax-M3"],
   "minimax-cn": ["MiniMax-M3.1-Flash", "MiniMax-M3"],
   anthropic: ["claude-opus-4-8", "claude-sonnet-4-6", "claude-opus-4-1", "claude-sonnet-4-5"],
@@ -147,6 +182,7 @@ export function defaultModelFor(
   if (
     savedModel &&
     (curated.includes(savedModel) ||
+      provider === "bedrock" ||
       provider === "minimax" ||
       provider === "minimax-cn" ||
       (provider === "openrouter" && savedModel.startsWith("minimax/")))

@@ -17,6 +17,7 @@ import { iconButtonVariants } from "@tryatlas/design/variants";
 import { ProviderLogo } from "@/components/brand-marks";
 import { cn } from "@/lib/utils";
 import { composerPillClass } from "../../lib/composer-pill-class";
+import { customBedrockModel } from "@/features/settings/lib/model-catalog";
 
 /**
  * The BYOK provider + model combo, drawn from props: a pill showing the
@@ -67,6 +68,7 @@ export function ProviderModelPillsView({
   pricing,
 }: ProviderModelPillsViewProps) {
   const { pinned, rest } = models;
+  const custom = customBedrockModel(viewProvider, query);
   const viewName = providers.find((p) => p.id === viewProvider)?.name ?? viewProvider;
 
   const row = (id: string, starred: boolean) => (
@@ -147,7 +149,11 @@ export function ProviderModelPillsView({
                       autoFocus
                       value={query}
                       onChange={(e) => onQuery(e.target.value)}
-                      placeholder="Search models…"
+                      placeholder={
+                        viewProvider === "bedrock"
+                          ? "Search models or enter ID or ARN"
+                          : "Search models…"
+                      }
                       spellCheck={false}
                     />
                     <InputGroupAddon align="inline-end">
@@ -167,7 +173,17 @@ export function ProviderModelPillsView({
                 {/* Model list (name + $/1M) — fills the column height so the
                     popover has no dead "footer" gap below it. */}
                 <div className="hide-scrollbar min-h-0 flex-1 overflow-y-auto py-1">
-                  {pinned.length === 0 && rest.length === 0 ? (
+                  {custom && !pinned.includes(custom) && !rest.includes(custom) && (
+                    <button
+                      type="button"
+                      title={custom}
+                      onClick={() => onPick(custom)}
+                      className="w-full cursor-pointer break-all rounded-md px-2.5 py-1 text-left font-mono text-xs hover:bg-element-hover"
+                    >
+                      Use {custom}
+                    </button>
+                  )}
+                  {!custom && pinned.length === 0 && rest.length === 0 ? (
                     <div className="px-2.5 py-2 text-xs text-muted-foreground">
                       {loadingModels ? "Loading…" : "No models"}
                     </div>

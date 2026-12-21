@@ -77,6 +77,7 @@ import { sessionLifecycleHandlers } from "../session-lifecycle";
 import { sessionPullRequestHandlers } from "../session-pull-requests";
 import { RESTING_LIFECYCLE } from "@/features/chat/lib/session-lifecycle";
 import { NORTHWIND_FILES } from "../fixtures/northwind-repo";
+import { providerOf } from "../fixtures/settings";
 import { applyAgentConfig } from "../fixtures/skills";
 import { CONTENT } from "./northwind-content";
 import { transcriptOf } from "./northwind-agent";
@@ -1644,8 +1645,15 @@ export const northwindMiscCommands: Partial<TypedHandlers<MockResponses>> = {
   },
 
   // ── settings ───────────────────────────────────────────────────────────
-  byok_env_list: (): EnvKeyMeta[] =>
-    envEntries.map(({ provider, envVar, last4 }) => ({ provider, envVar, last4 })),
+  byok_env_list: (): EnvKeyMeta[] => {
+    const list = envEntries.map(({ provider, envVar, last4 }) => ({ provider, envVar, last4 }));
+    // Northwind opts into IAM. As in Rust, this makes Model Chat available
+    // without adding a secret to the editor. A saved bearer key wins.
+    if (!list.some((key) => key.provider === "bedrock")) {
+      list.push({ provider: "bedrock", envVar: "ATLAS_BEDROCK_USE_AWS_CREDENTIALS", last4: "" });
+    }
+    return list;
+  },
   byok_env_entries: (): EnvEntry[] => envEntries.map((entry) => ({ ...entry })),
   byok_profile_info: (): ProfileInfo => ({
     shell: "zsh",
@@ -1668,7 +1676,7 @@ export const northwindMiscCommands: Partial<TypedHandlers<MockResponses>> = {
       envEntries = [
         ...envEntries,
         {
-          provider: name.replace(/_?API_?KEY$/i, "").toLowerCase() || "custom",
+          provider: providerOf(name),
           envVar: name,
           last4: secret.slice(-4),
           file: ZSHRC,

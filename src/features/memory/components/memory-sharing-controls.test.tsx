@@ -12,7 +12,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { MemorySharingControls } from "./memory-sharing-controls";
 import { useMemorySharingStore } from "../stores/memory-sharing-store";
-import { useByokStore } from "@/features/settings/stores/byok-store";
+import { useByokStore } from "../../settings/stores/byok-store";
 import {
   EXTERNAL_SESSIONS_LABEL,
   EXTERNAL_SESSIONS_NEEDS_SHARING,
@@ -57,6 +57,29 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("the handoff mode row", () => {
+  it("saves a custom Bedrock model and restores it on reload", async () => {
+    let saved = { mode: "provider", provider: "bedrock", model: "openai.gpt-oss-20b-1:0" };
+    invoke.mockImplementation(async (cmd: string, args: { pref: typeof saved }) => {
+      if (cmd === "memory_summarizer_get") return saved;
+      if (cmd === "memory_summarizer_set") saved = args.pref;
+      if (cmd === "modelchat_models") return [{ id: "openai.gpt-oss-20b-1:0" }];
+      return true;
+    });
+    useByokStore.setState({ loaded: true, keys: { bedrock: { provider: "bedrock" } as never } });
+    await openPopover();
+    await userEvent.click(await screen.findByText(saved.model));
+    const id = "mantle-openai/responses/openai.gpt-5.4";
+    await userEvent.type(await screen.findByPlaceholderText(/Search models/), id);
+    await userEvent.click(await screen.findByRole("button", { name: "Use " + id }));
+    expect(saved.model).toBe(id);
+    cleanup();
+    useMemorySharingStore.setState({
+      loaded: false,
+      pref: { mode: "raw", provider: "", model: "" },
+    });
+    await openPopover();
+    expect(await screen.findByText(id)).toBeTruthy();
+  });
   it("is one Tab stop, and the arrows choose among the modes that can be chosen", async () => {
     backend({ sharing: true, external: false });
     useByokStore.setState({

@@ -5,6 +5,36 @@ import { CHAT_PROVIDERS, providerById } from "./providers";
 
 const currentModels = ["MiniMax-M3.1-Flash", "MiniMax-M3"];
 
+describe("Amazon Bedrock BYOK", () => {
+  it("offers an image-capable GPT model on both services and both OpenAI APIs", () => {
+    const models = curateModels("bedrock", []);
+    for (const api of ["chat", "responses"]) {
+      expect(models).toContain(`${api}/us.openai.gpt-5.4`);
+      expect(models).toContain(`mantle/${api}/openai.gpt-5.4`);
+    }
+  });
+
+  it("offers Runtime and Mantle without an OpenAI model listing", () => {
+    const provider = providerById("bedrock");
+    expect(provider).toMatchObject({ env: "AWS_BEARER_TOKEN_BEDROCK", chat: true });
+    expect(CHAT_PROVIDERS).toContain(provider);
+    const ids = curateModels("bedrock", []);
+    expect(defaultModelFor("bedrock", ids)).toBe("openai.gpt-oss-120b-1:0");
+    expect(ids).toContain("mantle/openai.gpt-oss-20b");
+    for (const prefix of [
+      "invoke/",
+      "converse/",
+      "messages/",
+      "responses/",
+      "mantle/messages/",
+      "mantle/responses/",
+    ]) {
+      expect(ids.some((id) => id.startsWith(prefix))).toBe(true);
+    }
+    expect(defaultModelFor("bedrock", ids, "my-profile")).toBe("my-profile");
+  });
+});
+
 describe.each([
   ["minimax", "MINIMAX_API_KEY"],
   ["minimax-cn", "MINIMAX_CN_API_KEY"],

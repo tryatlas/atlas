@@ -449,6 +449,80 @@ alpha and keeps no migration paths. A key an older build wrote and this one
 doesn't know shows up under unknown keys in Settings › Privacy › Settings
 file, and can be deleted.
 
+## Amazon Bedrock in Model Chat
+
+Select **Amazon Bedrock** in Model Chat or the memory summarizer. Set
+`AWS_REGION` in the launching process or login shell. Atlas also reads
+`AWS_DEFAULT_REGION` and falls back to `us-east-1`. Restart Atlas after changing
+your shell's AWS configuration.
+
+- For API-key access, enter a Bedrock API key under provider keys or export
+  `AWS_BEARER_TOKEN_BEDROCK`. As with other BYOK providers, Atlas also makes
+  this variable available to newly launched agent processes.
+- For IAM, omit the bearer key and export `ATLAS_BEDROCK_USE_AWS_CREDENTIALS=true`.
+  Rust uses the AWS SDK credential chain to sign requests. Set `AWS_PROFILE`
+  to select a named profile. The provider row shows when IAM is enabled.
+  IAM secrets stay outside the key editor. A Bedrock API key takes
+  precedence until you remove it.
+
+Choose a model with access in your region. Model Chat and the memory
+summarizer offer examples for all eight Bedrock APIs. To use a different
+model, paste its ID or inference profile ARN into the Bedrock search box
+and select **Use** followed by the full ID. Searching alone leaves your
+selection unchanged. Chat remembers the selection across sessions. Memory
+stores it with the project's summarizer preference. Chat telemetry labels
+custom selections as `custom`.
+
+Use `converse/` followed by your full application inference profile ARN for
+an opaque profile. Atlas preserves the entire ARN and escapes it once in
+the request path. Invoke requires an identifiable Claude or Nova model.
+Atlas checks the route locally. Your first send verifies model access and
+may incur charges.
+
+| Service | API | Model field |
+| --- | --- | --- |
+| Runtime | InvokeModel or InvokeModelWithResponseStream | `invoke/us.anthropic.claude-haiku-4-5-20251001-v1:0` |
+| Runtime | Converse or ConverseStream | `converse/us.amazon.nova-lite-v1:0` |
+| Runtime | Chat Completions | `chat/openai.gpt-oss-20b-1:0` |
+| Runtime | Responses | `responses/us.openai.gpt-5.4` |
+| Runtime | Messages | `messages/us.anthropic.claude-haiku-4-5-20251001-v1:0` |
+| Mantle | Chat Completions | `mantle/chat/openai.gpt-oss-20b` |
+| Mantle | Responses | `mantle/responses/openai.gpt-oss-20b` |
+| Mantle | Messages | `mantle/messages/anthropic.claude-haiku-4-5` |
+
+For image input on Chat Completions or Responses, try `us.openai.gpt-5.4`
+on Runtime or `openai.gpt-5.4` on Mantle. Keep the API prefix. Both
+`mantle/` and `mantle-openai/` use `/openai/v1` for hosted GPT-5 and GPT-6
+and `/v1` for GPT-OSS. Messages has its own fixed path. GPT-OSS accepts
+text only. For GPT-OSS Responses, select Mantle.
+
+A bare OpenAI model ID uses Chat Completions. Invoke uses Claude or Nova
+payloads. Other Runtime families default to Converse. Check the model card
+for tool and image support. Responses requests set `store=false`. For
+Runtime GPT-OSS, Atlas removes consecutive leading `<reasoning>` blocks
+before displaying the answer or extracting memories. This also works when
+a streaming response splits a tag across events. Tags in the answer itself
+are preserved. A token limit, incomplete private block, filtered generation
+or truncated stream reports an error. This lets the summarizer use the raw
+handoff and keeps failed extraction passes eligible for retry.
+
+The desktop uses text replies. The transport checks tool IDs, arguments
+and stop reasons before returning a batch. Tool continuation keeps signed
+blocks and opaque reasoning items in the same model instance, outside the
+visible chat transcript. Responses preserves inline tool images on models
+that accept them. Responses limits below 16 tokens and blank Converse
+tool results are rejected locally. Reported prompt totals include separate
+Bedrock cache reads and writes.
+
+The desktop receives incremental output by default. Set
+`ATLAS_BEDROCK_STREAM=0` to use regular API calls that deliver the complete
+answer to the UI in one event. To test the actual model transport, export
+`ATLAS_BEDROCK_TEST_MODEL` with one of the IDs above and run
+`cargo test -p atlas --lib live_bedrock_stream -- --ignored` with a key in
+the environment or IAM enabled. This sends one billable request. The optional
+`BEDROCK_TEST_MODE=image` uses a small synthetic image. Set
+`BEDROCK_TEST_MODE=tool` to check function arguments without running a tool.
+
 ## What's explicitly NOT in this file
 
 - **API keys / credentials.** Atlas doesn't store these itself at all — see

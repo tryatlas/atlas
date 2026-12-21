@@ -329,7 +329,7 @@ BYOK chat use by provider and model, with its token counts. **Sent when:** A dir
 | Property        | Type    | What it holds                                                                         |
 | --------------- | ------- | ------------------------------------------------------------------------------------- |
 | `provider`      | string  | The provider id from Atlas's own provider list (openai, anthropic, gemini and so on). |
-| `model`         | string  | The model id the provider was asked for.                                              |
+| `model`         | string  | The model id, or `custom` for Bedrock selections outside the built-in list.           |
 | `input_tokens`  | integer | Input tokens the provider reported.                                                   |
 | `output_tokens` | integer | Output tokens the provider reported.                                                  |
 

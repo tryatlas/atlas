@@ -647,7 +647,7 @@ description = "The provider id from Atlas's own provider list (openai, anthropic
 event = "model_chat_sent"
 name = "model"
 type = "string"
-description = "The model id the provider was asked for."
+description = "The model id, or `custom` for Bedrock selections outside the built-in list."
 
 [[property]]
 event = "model_chat_sent"
