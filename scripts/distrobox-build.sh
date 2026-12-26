@@ -45,7 +45,7 @@ if [ "${1:-}" = "--inside" ]; then
     build-essential ca-certificates curl git file dpkg-dev binutils \
     pkg-config libssl-dev libwebkit2gtk-4.1-dev libgtk-3-dev \
     libayatana-appindicator3-dev librsvg2-dev patchelf libglib2.0-dev \
-    bubblewrap rpm squashfs-tools meson ninja-build libcap-dev
+    rpm squashfs-tools
 
   # Rust, Bun and Node at the pinned versions. ~/.rustup, ~/.cargo and
   # ~/.local/share/mise are the host's (distrobox shares $HOME), so the
@@ -62,10 +62,6 @@ if [ "${1:-}" = "--inside" ]; then
   mise install
   eval "$(mise activate bash --shims)"
   bun install --frozen-lockfile
-
-  # The bubblewrap the AppImage carries. Built here, not on the host, for the
-  # same reason as the binary: it is a C program and inherits the glibc floor.
-  ./scripts/linux/build-bwrap.sh src-tauri/binaries "$TRIPLE"
 
   # numkong, a C dependency, cannot be built for aarch64 by GCC 12 or older.
   # release-linux.yml's "Use Clang 18 for native dependencies on aarch64" step
@@ -91,7 +87,7 @@ if [ "${1:-}" = "--inside" ]; then
   export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}"   # override with CARGO_BUILD_JOBS=N
   # appimagetool needs FUSE to run itself; containers have none.
   export APPIMAGE_EXTRACT_AND_RUN=1
-  bun run build:app:linux -- --bundles appimage --config src-tauri/binaries/tauri.bwrap.conf.json
+  bun run build:app:linux -- --bundles appimage
 
   # package-linux.sh prints the binary's glibc and libstdc++ floors.
   ATLAS_BIN="$CARGO_TARGET_DIR/release/atlas" ./scripts/package-linux.sh "$ARCH"

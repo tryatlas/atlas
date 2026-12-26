@@ -7,8 +7,8 @@ import { fileURLToPath } from "node:url";
  * Keeps the Linux packages agreeing with each other and with the binary.
  *
  * Every failure here is silent everywhere else. A package's dependency list
- * is a string nothing compiles: a deb that forgets `bubblewrap` installs and
- * launches fine, and the native agent then cannot run a single command. A
+ * is a string nothing compiles: a deb that forgets a library installs fine
+ * and the app then does not start. A
  * second copy of the list, edited in one place and not the other, ships two
  * packages that disagree about what Atlas needs. A binary that links a
  * library under one distro family's soname starts on Ubuntu and not on
@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
  * What it pins:
  *  - one list of runtime dependencies (scripts/linux/runtime-deps.sh), read
  *    by every package builder, with no second copy anywhere;
- *  - that list naming the sandbox and WebKitGTK 4.1 for every family;
+ *  - that list naming WebKitGTK 4.1 for every family;
  *  - no dead deb/rpm config in tauri.linux.conf.json (Tauri builds neither,
  *    and the copy there drifted unnoticed while package-linux.sh shipped);
  *  - the dpkg-shlibdeps check in package-linux.sh: every library the binary
@@ -27,7 +27,6 @@ import { fileURLToPath } from "node:url";
  *    line, which names the build host's packages, never reaches the control
  *    file (docs/research/deb-dependencies-cargo-deb.md);
  *  - bzip2 compiled in on Linux, for the soname reason in its manifest;
- *  - the bundled bubblewrap pinned to one version and one checksum;
  *  - the packages staged under target/, where the packager and the release
  *    workflow name the same directory. Staging under dist/ shipped once: the
  *    frontend sync (scripts/build-frontend.mjs) deletes everything in dist/
@@ -64,13 +63,6 @@ describe("Linux runtime dependencies", () => {
     expect(FAMILIES.arch.length).toBe(FAMILIES.deb.length);
   });
 
-  it.each(Object.entries(FAMILIES))(
-    "%s names bubblewrap, which the agent execs and no library scan can find",
-    (_family, deps) => {
-      expect(deps).toContain("bubblewrap");
-    },
-  );
-
   it("names WebKitGTK 4.1 for every family, the ABI Tauri 2 links", () => {
     expect(FAMILIES.deb).toContain("libwebkit2gtk-4.1-0");
     expect(FAMILIES.rpm).toContain("webkit2gtk4.1");
@@ -103,15 +95,6 @@ describe("the Linux binary's portability", () => {
     )[1];
     expect(linuxTable, "atlas-agent-store has no Linux-only dependency table").toBeDefined();
     expect(linuxTable.split(/^\[/m)[0]).toMatch(/^bzip2 = \{[^}]*features = \["static"\]/m);
-  });
-
-  it("pins the bundled bubblewrap to one release and its checksum", () => {
-    const src = read("scripts/linux/build-bwrap.sh");
-    const version = src.match(/^BWRAP_VERSION="([0-9.]+)"$/m)?.[1];
-    const sha = src.match(/^BWRAP_SHA256="([0-9a-f]+)"$/m)?.[1];
-    expect(version).toBeDefined();
-    expect(sha).toMatch(/^[0-9a-f]{64}$/);
-    expect(src).toMatch(/sha256sum -c/);
   });
 });
 
@@ -148,7 +131,6 @@ describe("the deb's linked-library check", () => {
     // GCC one it warns about. Both are linked by every build.
     expect(linkedVia).toContain("libc6");
     expect(linkedVia).toContain("libstdc++6");
-    expect(linkedVia).not.toContain("bubblewrap");
     for (const name of linkedVia) expect(FAMILIES.deb).not.toContain(name);
   });
 
