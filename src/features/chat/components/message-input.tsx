@@ -157,8 +157,11 @@ export function MessageInput({
   // it; away from the composer, the input alone as a capsule, the tray slid
   // up behind it and the composer's height closed up after it. Anything in
   // the composer — text, a staged image, a queued message, an open picker or
-  // menu — keeps it open, so nothing is hidden mid-task.
+  // menu — keeps it open, so nothing is hidden mid-task. So does having no
+  // agent: the tray is where one is picked, and a fold on the press would move
+  // the suggested agents above it out from under the pointer.
   const collapsible =
+    !disabled &&
     !hasText &&
     stagedImages.length === 0 &&
     queue.length === 0 &&

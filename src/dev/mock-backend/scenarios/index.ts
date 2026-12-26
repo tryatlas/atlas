@@ -64,6 +64,7 @@ import {
   memoryPopulated,
   memorySetup,
 } from "./memory-setup";
+import { noAgents } from "./no-agents";
 import { northwind } from "./northwind";
 import {
   commsConnecting,
@@ -121,6 +122,7 @@ const all: Scenario[] = [
   chatSidePanels,
   chatSlashCommands,
   agentSignin,
+  noAgents,
   chatComments,
   chatCommentsSelection,
   chatCommentsOrphan,
