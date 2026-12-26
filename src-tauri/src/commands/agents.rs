@@ -355,14 +355,9 @@ impl AnalyticsMiddleware {
             .unwrap_or_else(|| "unknown".to_string())
     }
 
-    /// Coarse bucket for funnels that don't care which ACP agent it was.
-    fn family(plugin_id: &str) -> &'static str {
-        if plugin_id == atlas_native_agent::ATLAS_AGENT_ID {
-            "native"
-        } else {
-            "acp"
-        }
-    }
+    /// The bucket the turn events carry as `agent_family`. Every agent is an ACP
+    /// agent (ADR-0032); the property stays so the funnels built on it hold.
+    const FAMILY: &'static str = "acp";
 
     /// Flush the finished turn as one event. `outcome` discriminates rather than
     /// splitting into separate events, so a completion-rate funnel is one query.
@@ -373,10 +368,7 @@ impl AnalyticsMiddleware {
         };
         let plugin_id = self.plugin_id(envelope);
         if let (Some(map), Some(more)) = (props.as_object_mut(), extra.as_object()) {
-            map.insert(
-                "agent_family".into(),
-                serde_json::json!(Self::family(&plugin_id)),
-            );
+            map.insert("agent_family".into(), serde_json::json!(Self::FAMILY));
             map.insert("plugin_id".into(), serde_json::json!(plugin_id));
             map.insert(
                 "session_ref".into(),
@@ -408,7 +400,7 @@ impl OutboundMiddleware<SessionDeltaEnvelope> for AnalyticsMiddleware {
                         .capture(
                             "agent_turn_started",
                             serde_json::json!({
-                                "agent_family": Self::family(&plugin_id),
+                                "agent_family": Self::FAMILY,
                                 "plugin_id": plugin_id,
                                 "session_ref": st.session_ref(sid),
                                 "turn_seq": turn_seq,
@@ -1697,54 +1689,6 @@ pub fn install_manager(app: &AppHandle) {
             emit_catalog_changed(&app, "discovery");
         });
     }
-
-    // The D10 token provider (#51): the native agent authenticates with the
-    // user's Atlas account, minting a short-TTL access JWT per request.
-    //
-    // Registered rather than passed in — these types are behind a cargo
-    // feature, and a constructor parameter would `cfg`-gate `AgentHost::new`'s
-    // signature and every caller of it — and read at *connect*
-    // time rather than construction — `AgentHost` is built before the auth
-    // state exists, so a source resolved in its constructor would always be
-    // absent and every turn would go out with no credential.
-    //
-    // No cfg gate. This block used to sit behind `ported-engine`, and when #54
-    // deleted that feature the gate did not fail the build — a cfg on a feature
-    // that no longer exists silently compiles to NOTHING, so the registration
-    // vanished and the first live turn went out with no Authorization header at
-    // all ("Missing bearer token", straight from the gateway). Cargo does warn
-    // (`unexpected_cfgs`), but only as a warning.
-    //
-    // The handle is captured and the auth state resolved **per mint**, not
-    // here: `install_manager` runs at line ~176 of setup and `AuthState` is
-    // managed at ~193, so an eager `app.state::<AuthState>()` panics the app
-    // at launch — `state() called before manage()`. The old feature gate hid
-    // exactly this ordering bug by never letting the line run.
-    atlas_native_agent::engine::auth::register_token_source(Arc::new(AccountTokenSource {
-        app: app.clone(),
-    }));
-
-    // The paying org, on every gateway request. Resolved from the live auth
-    // snapshot per request rather than captured once: the user can switch org
-    // mid-session, and the next message must bill — and be admitted by — the
-    // org they switched to. Without this header the gateway attributes every
-    // request to the caller *personally*, and an account whose AI grant lives
-    // on its organisation is refused `403 no_entitlement` while that org sits
-    // fully entitled.
-    {
-        let app_for_org = app.clone();
-        atlas_native_agent::engine::set_org_source(Arc::new(move || {
-            // `try_state`, lazily: this closure can in principle run before
-            // `AuthState` is managed (same launch-ordering hazard as the token
-            // source above), and "no org yet" is the honest answer then —
-            // personal attribution, never a panic.
-            let state = app_for_org.try_state::<crate::commands::auth::AuthState>()?;
-            match state.core().snapshot() {
-                crate::auth::AuthSnapshot::SignedIn { active_org_id, .. } => active_org_id,
-                _ => None,
-            }
-        }));
-    }
 }
 
 // ── Commands ────────────────────────────────────────────────────────────────
@@ -2937,15 +2881,6 @@ pub async fn agents_set_model(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub fn agents_set_effort(
-    key: SessionKey,
-    effort: String,
-    host: State<'_, Arc<AgentHost>>,
-) -> Result<(), String> {
-    host.set_effort(&key, effort).map_err(|e| e.to_string())
-}
-
 // `agents_set_compress` is gone (#54). Tool-output compression was a knob on
 // the old native runtime's RTK compressor and the engine has no counterpart — a
 // named casualty (D8). Removed rather than stubbed, so the toggle disappears
@@ -3391,60 +3326,6 @@ mod auth_url_tests {
             first_url("https://first.example.com and https://second.example.com").as_deref(),
             Some("https://first.example.com")
         );
-    }
-}
-
-/// The native agent's credential: an Atlas access JWT from the signed-in
-/// account (#51, spec D10/D14).
-///
-/// A thin adapter and deliberately so — the caching, the proactive re-mint at
-/// `exp − 60s` and the refresh-once-on-401 all live in the seam's
-/// `AtlasExternalAuth`, which is where the engine can drive them. This only has
-/// to answer "mint me one now".
-///
-/// `mint_access_token` is a bare `GET /token` with no cache of its own, which
-/// is *correct* for its other callers: they mint at the point of use, so their
-/// token is never near expiry. It is the engine's long-lived session, holding a
-/// credential across a multi-minute turn, that needs the caching layer above.
-struct AccountTokenSource {
-    /// The app handle, not the auth core: this source is registered during
-    /// setup, *before* `AuthState` is managed, so the core cannot be captured
-    /// at construction. It is resolved per mint — by which time a turn is in
-    /// flight and the state has long existed.
-    app: AppHandle,
-}
-
-impl atlas_native_agent::engine::auth::AtlasTokenSource for AccountTokenSource {
-    fn mint(&self) -> atlas_native_agent::engine::auth::ExternalAuthFuture<'_, String> {
-        Box::pin(async move {
-            let Some(state) = self.app.try_state::<crate::commands::auth::AuthState>() else {
-                return Err(std::io::Error::other(
-                    "Atlas auth state is not ready yet — try again in a moment",
-                ));
-            };
-            state.core().mint_access_token().await.map_err(|err| {
-                // The engine's trait speaks `io::Error`, so the reason has to
-                // survive as text or the user is told only that auth failed.
-                // Each verdict gets its own words: "not signed in" and "the
-                // network is down" call for different actions, and the
-                // Indeterminate one used to surface as a Debug dump
-                // (`Indeterminate { retry_after: None, reason: "error sending
-                // request" }`) — which is what a user with no DNS at launch
-                // read on 2026-09-14, behind a toast about the engine runtime.
-                use crate::auth::AuthFailure;
-                let text = match err {
-                    AuthFailure::NoCredential => "not signed in to Atlas".to_string(),
-                    AuthFailure::Rejected => {
-                        "the Atlas sign-in was rejected — sign in again".to_string()
-                    }
-                    AuthFailure::Denied => "the Atlas account may not use Atlas Agent".to_string(),
-                    AuthFailure::Indeterminate { reason, .. } => {
-                        format!("Atlas can't be reached ({reason})")
-                    }
-                };
-                std::io::Error::other(text)
-            })
-        })
     }
 }
 

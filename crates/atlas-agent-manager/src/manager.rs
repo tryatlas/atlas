@@ -65,20 +65,24 @@ impl Default for Deadlines {
     }
 }
 
-/// Which agent a connection is to.
+/// Which agent a connection is to: an ACP agent the user installed, by its id.
 ///
-/// The native agent is a
-/// variant rather than an id because it is always present: it is the one agent
-/// a fresh install has, and no installed map can remove it (research §D12-3).
+/// There is no built-in agent (ADR-0032), so every key names an entry of the
+/// installed map.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Agent {
-    Native,
     Custom { id: AgentId },
 }
 
 impl Agent {
-    pub fn is_native(&self) -> bool {
-        matches!(self, Self::Native)
+    pub fn custom(id: impl Into<AgentId>) -> Self {
+        Self::Custom { id: id.into() }
+    }
+
+    pub fn id(&self) -> &AgentId {
+        match self {
+            Self::Custom { id } => id,
+        }
     }
 }
 
@@ -223,7 +227,10 @@ type Entry = Arc<Mutex<AgentConnectionEntry>>;
 
 pub struct AgentManager {
     catalog: Arc<dyn AgentCatalog>,
-    native: Arc<dyn AgentServer>,
+    /// Servers that stand in for an installed agent's process, by agent id.
+    /// Empty in the app: it is how a test runs a scripted agent in-process
+    /// where the real one would be spawned ([`Self::stand_in`]).
+    stand_ins: Mutex<HashMap<AgentId, Arc<dyn AgentServer>>>,
     options: ConnectOptions,
     entries: Mutex<HashMap<Agent, Entry>>,
     /// Keyed by the agent as well as the id, because the id is the agent's to
@@ -243,15 +250,11 @@ pub struct AgentManager {
 impl AgentManager {
     /// Must be built inside a tokio runtime: it starts the task that watches the
     /// installed map.
-    pub fn new(
-        catalog: Arc<dyn AgentCatalog>,
-        native: Arc<dyn AgentServer>,
-        options: ConnectOptions,
-    ) -> Arc<Self> {
+    pub fn new(catalog: Arc<dyn AgentCatalog>, options: ConnectOptions) -> Arc<Self> {
         let (events, _) = tokio::sync::broadcast::channel(EVENT_BUFFER);
         let this = Arc::new(Self {
             catalog,
-            native,
+            stand_ins: Mutex::new(HashMap::new()),
             options,
             entries: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
@@ -352,8 +355,7 @@ impl AgentManager {
     ///
     /// By id rather than by key, for the callers that only have one: a
     /// connection-level event names the agent that raised it and nothing else.
-    /// A scan, because the id is not the key — the native agent's key carries
-    /// no id at all.
+    /// A scan: the id a connection reports is the agent's own, not the key.
     pub fn connection_by_agent_id(&self, agent_id: &AgentId) -> Option<Arc<dyn AgentConnection>> {
         self.connections()
             .into_iter()
@@ -551,16 +553,41 @@ impl AgentManager {
         }
     }
 
+    /// Run `server` in place of the installed agent `id`, in-process.
+    ///
+    /// A test seam: the app never calls it. A stand-in needs no entry in the
+    /// installed map, and an uninstall does not close it.
+    pub fn stand_in(&self, id: impl Into<AgentId>, server: Arc<dyn AgentServer>) {
+        self.stand_ins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id.into(), server);
+    }
+
+    /// Whether `id` is served by a [stand-in](Self::stand_in).
+    pub fn is_stand_in(&self, id: &AgentId) -> bool {
+        self.stand_in_for(id).is_some()
+    }
+
+    fn stand_in_for(&self, id: &AgentId) -> Option<Arc<dyn AgentServer>> {
+        self.stand_ins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .cloned()
+    }
+
     /// Which server backs this key.
     ///
-    /// The native agent is always available; an external one exists only if the
-    /// installed map has an entry for it. There is no fallback, no PATH lookup
-    /// and no auto-acquire — an agent nobody installed simply is not there
-    /// (research §D12-3, LOCKED).
+    /// An agent exists only if the installed map has an entry for it. There is
+    /// no fallback, no PATH lookup and no auto-acquire — an agent nobody
+    /// installed simply is not there (research §D12-3, LOCKED).
     pub fn server_for(&self, key: &Agent) -> Result<Arc<dyn AgentServer>, LoadError> {
         match key {
-            Agent::Native => Ok(self.native.clone()),
             Agent::Custom { id } => {
+                if let Some(server) = self.stand_in_for(id) {
+                    return Ok(server);
+                }
                 if self.catalog.agent_server(id).is_none() {
                     return Err(LoadError::Unsupported {
                         message: format!("`{id}` is not installed").into(),
@@ -583,14 +610,18 @@ impl AgentManager {
         server: Arc<dyn AgentServer>,
     ) -> (ConnectFuture, ConnectHandle) {
         let delegate = match key {
-            Agent::Native => Some(AgentServerDelegate::native()),
-            Agent::Custom { id } => self.catalog.agent_server(id).map(AgentServerDelegate::new),
+            Agent::Custom { id } => match self.catalog.agent_server(id) {
+                Some(server) => Some(AgentServerDelegate::new(server)),
+                None => self
+                    .stand_in_for(id)
+                    .map(|_| AgentServerDelegate::in_process()),
+            },
         };
         let options = self.options.clone();
         let connect = match delegate {
             Some(delegate) => server.connect(delegate, options),
-            // Uninstalled between `server_for` and here. Falling through to the
-            // native delegate used to report "no command resolver for agent
+            // Uninstalled between `server_for` and here. Falling through to an
+            // in-process delegate used to report "no command resolver for agent
             // `x`" — a description of Atlas's own plumbing rather than of what
             // happened to the user (ATL-230 finding 2).
             None => {
@@ -627,12 +658,10 @@ impl AgentManager {
                 Ok(Err(err)) => Err(match err.downcast::<LoadError>() {
                     Ok(load_error) => load_error,
                     // `{:#}`, not `to_string()`: an `anyhow` chain displays
-                    // only its outermost context by default, so a native
-                    // engine start that failed because the account token
-                    // could not be minted reached the user as the bare
-                    // "starting the in-process app-server runtime" — the
-                    // cause ("Atlas can't be reached") was the link that
-                    // got dropped (2026-09-14).
+                    // only its outermost context by default, so a start
+                    // that failed deep in a chain reached the user as its
+                    // outermost context alone, with the cause dropped
+                    // (2026-09-14).
                     Err(err) => LoadError::Other(format!("{err:#}").into()),
                 }),
                 Err(join) if join.is_cancelled() => Err(LoadError::Other(
@@ -752,10 +781,7 @@ impl AgentManager {
     /// drops the connection (`AgentHost::apply_agent_update`). One bump per
     /// entry: the restart replaces the entry, and its successor watches anew.
     fn watch_new_version(self: &Arc<Self>, key: Agent, entry: &Entry) {
-        let Agent::Custom { id } = &key else {
-            // Nothing versions the in-process agent but the app itself.
-            return;
-        };
+        let Agent::Custom { id } = &key;
         let Some(mut versions) = self.catalog.watch_new_version(id) else {
             return;
         };
@@ -791,9 +817,7 @@ impl AgentManager {
         &self,
         key: &Agent,
     ) -> Option<tokio::sync::watch::Receiver<Option<String>>> {
-        let Agent::Custom { id } = key else {
-            return None;
-        };
+        let Agent::Custom { id } = key;
         self.catalog.watch_loading_status(id)
     }
 
@@ -837,9 +861,8 @@ impl AgentManager {
         });
     }
 
-    /// The native agent always survives; an external one survives only while the
-    /// installed map still lists it, which is how an uninstall closes its
-    /// connection.
+    /// An agent survives only while the installed map still lists it, which is
+    /// how an uninstall closes its connection.
     fn handle_agent_servers_updated(&self) {
         let installed = self.catalog.external_agents();
         let removed: Vec<(Agent, Entry)> = {
@@ -847,8 +870,9 @@ impl AgentManager {
             let mut removed = Vec::new();
             entries.retain(|key, entry| {
                 let installed = match key {
-                    Agent::Native => true,
-                    Agent::Custom { id } => installed.contains(id),
+                    Agent::Custom { id } => {
+                        installed.contains(id) || self.stand_in_for(id).is_some()
+                    }
                 };
                 if !installed {
                     removed.push((key.clone(), entry.clone()));
@@ -1476,9 +1500,7 @@ fn take_settled_failure(entry: &Entry) -> Option<LoadError> {
 /// an HTTP MCP server" from the log of any real run.
 ///
 /// `agent` is the stable id Atlas knows the agent by; `agent_name` is what the
-/// agent called itself at `initialize`. The native agent reports
-/// `http_mcp=true`: its engine takes StreamableHttp MCP servers through each
-/// thread's config.
+/// agent called itself at `initialize`.
 fn log_session_start(connection: &Arc<dyn AgentConnection>, session_id: &acp::SessionId) {
     tracing::info!(
         agent = %connection.agent_id(),
@@ -1492,7 +1514,6 @@ fn log_session_start(connection: &Arc<dyn AgentConnection>, session_id: &acp::Se
 /// How an agent names itself in an error a user reads.
 fn agent_label(key: &Agent) -> String {
     match key {
-        Agent::Native => "the built-in agent".to_string(),
         Agent::Custom { id } => id.to_string(),
     }
 }

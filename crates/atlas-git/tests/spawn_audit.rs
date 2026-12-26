@@ -21,10 +21,8 @@
 //! `ALLOWED` lists the files where that literal is not a spawn. The test
 //! fails on a new site, and on an entry that no longer matches anything.
 //!
-//! Out of scope: `vendor/atlas-engine`, whose git runs are the agent's own
-//! tooling inside its sandbox, through `atlas-engine-git-utils`; and a shell
-//! command line that happens to say `git`, which no source scan can tell
-//! from prose.
+//! Out of scope: a shell command line that happens to say `git`, which no
+//! source scan can tell from prose.
 
 use std::fs;
 use std::path::{Path, PathBuf};

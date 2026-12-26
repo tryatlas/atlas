@@ -16,8 +16,6 @@
 //!
 //! What is left is small and still shared widely:
 //!
-//! - [`TranscriptKind`] — whether an agent keeps a record Atlas can read, which
-//!   is what decides whether Atlas records its own copy.
 //! - [`encode_cwd`] — the cwd→folder-name slug the agent CLIs use. Still needed
 //!   by the checkpoint importer and the memory corpus, whose contract
 //!   (touchpoint #11) explicitly preserves their reads.
@@ -29,24 +27,6 @@
 //! Nothing here names a protocol version, and nothing here should.
 
 pub mod discovery;
-
-use serde::{Deserialize, Serialize};
-
-/// Where an agent keeps its own record of a conversation, if anywhere.
-///
-/// This is what decides whether Atlas records a second copy: an agent with a
-/// readable store of its own would otherwise put two rows in the sidebar for
-/// one conversation, with two competing titles.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case", tag = "kind")]
-pub enum TranscriptKind {
-    /// No on-disk transcript — sessions are in-memory only and die with the
-    /// process. These are the ones Atlas records itself.
-    None,
-    /// Native agent — JSON transcript under the app config dir, replayed
-    /// by the native agent itself rather than through this module.
-    Native,
-}
 
 /// Claude Code encodes the project cwd as a folder name by replacing every
 /// character that isn't ASCII alphanumeric with `-` (so `/`, spaces, `.`, `_`

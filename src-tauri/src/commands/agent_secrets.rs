@@ -16,10 +16,60 @@ mod chunked;
 
 static TRANSACTION: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
+/// Install the platform credential store as keyring-core's process-wide
+/// default, if no store is installed yet. Idempotent and cheap once installed.
+///
+/// keyring-core has no store until one is set, and every `Entry::new` before
+/// that fails with `NoDefaultStore`. Every entry Atlas makes goes through here
+/// first, so there is no start-up ordering to get wrong. A store a caller
+/// already installed (the tests install mocks) is left alone. A failure to
+/// build the store is returned, not cached: the next call tries again.
+///
+/// Each platform's store reads and writes the OS items keyring 3 did:
+///
+/// - macOS: the login keychain, a generic password.
+/// - Windows: a Credential Manager generic credential, target `user.service`.
+/// - Linux: Secret Service items with attributes `service` and `username`, in
+///   the default collection.
+fn ensure_credential_store() -> keyring_core::Result<()> {
+    static INSTALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if keyring_core::get_default_store().is_some() {
+        return Ok(());
+    }
+    let _guard = INSTALL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if keyring_core::get_default_store().is_some() {
+        return Ok(());
+    }
+    keyring_core::set_default_store(platform_store()?);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn platform_store() -> keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> {
+    Ok(apple_native_keyring_store::keychain::Store::new()?)
+}
+
+#[cfg(target_os = "windows")]
+fn platform_store() -> keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> {
+    Ok(windows_native_keyring_store::Store::new()?)
+}
+
+#[cfg(target_os = "linux")]
+fn platform_store() -> keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> {
+    Ok(zbus_secret_service_keyring_store::Store::new()?)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+fn platform_store() -> keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> {
+    Err(keyring_core::Error::NotSupportedByStore(
+        "no credential store for this platform".to_string(),
+    ))
+}
+
 fn entry(agent: &str, name: &str) -> keyring_core::Result<keyring_core::Entry> {
-    // keyring-core has no store until one is installed; this is the same idempotent
-    // installer the engine's keychain access calls, so both see one default store.
-    atlas_native_agent::ensure_credential_store()?;
+    ensure_credential_store()?;
     keyring_core::Entry::new(SERVICE, &format!("{agent}/{name}"))
 }
 
@@ -89,7 +139,7 @@ struct WindowsChunks;
 #[cfg(windows)]
 impl WindowsChunks {
     fn entry(account: &str) -> keyring_core::Result<keyring_core::Entry> {
-        atlas_native_agent::ensure_credential_store()?;
+        ensure_credential_store()?;
         keyring_core::Entry::new("Atlas agent variables chunks v1", account)
     }
 }

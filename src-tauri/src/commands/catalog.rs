@@ -13,10 +13,10 @@
 //! being a second opinion about it. That ladder is gone (ADR-0002), and
 //! with it `auto-acquire`, `managed-binary`, the `builtin` kind, and the
 //! `optional`/`disabled` pair that let a first-party agent be switched off.
-//! An agent is now in exactly one of three states: it is the native agent, it
-//! is in the installed map, or it is not runnable.
+//! An agent is now in exactly one of two states: it is in the installed map,
+//! or it is not runnable. There is no built-in agent (ADR-0032).
 //!
-//! `source` is now one of `in-process`, `installed`, `npx`, `detected` (an
+//! `source` is now one of `installed`, `npx`, `detected` (an
 //! install *affordance*, not a spawn rung — see below), and `unavailable`.
 //! `system-path`, `managed-binary`, `auto-acquire` and `uvx` are gone with the
 //! ladder and are never emitted.
@@ -32,15 +32,12 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use atlas_agent_store::ExternalAgentSource;
-use atlas_agent_transcript::TranscriptKind;
 
-use super::agent_config::{load_native_prefs, AgentLaunch};
+use super::agent_config::AgentLaunch;
 use super::agent_host::AgentHost;
 
 /// How a spawn of this agent would launch it right now.
 mod source {
-    /// The native in-process agent — no subprocess at all.
-    pub const IN_PROCESS: &str = "in-process";
     /// Installed: the installed map has an entry, so it is runnable.
     pub const INSTALLED: &str = "installed";
     /// Installed and launched through `npx` — npm fetches it on first run.
@@ -77,8 +74,8 @@ pub struct AgentCatalogEntry {
     pub name: String,
     pub description: Option<String>,
     pub version: Option<String>,
-    /// "native" (Atlas Agent) | "external" (everything else). The old "builtin"
-    /// value is never emitted: Atlas ships no first-party external agents.
+    /// Always "external": every agent is one the user installed. The old
+    /// "builtin" and "native" values are never emitted (ADR-0002, ADR-0032).
     pub kind: String,
     /// See the [`source`] module.
     pub source: String,
@@ -90,8 +87,6 @@ pub struct AgentCatalogEntry {
     pub installed: bool,
     pub supports_modes: bool,
     pub supports_models: bool,
-    /// "none" | "claude_jsonl" | "native".
-    pub transcript: String,
     pub login: Option<LoginSpec>,
     /// Auth-method kinds this agent advertised at `initialize` — `"agent"`,
     /// `"env_var"`, `"terminal"`. **Empty before the agent has ever been
@@ -124,17 +119,17 @@ pub struct AgentCatalogEntry {
     pub unverified: bool,
     pub unsupported_reason: Option<String>,
     /// Off in Settings → Agents: installed, but never started. Always true
-    /// for the native agent and for a detection.
+    /// for a detection.
     pub enabled: bool,
     /// The user's name for it, shown in place of `name`.
     pub display_name: Option<String>,
-    /// How it launches, as the user set it. `None` for the native agent.
+    /// How it launches, as the user set it. `None` for a detection.
     pub launch: Option<AgentLaunch>,
     /// Model ids the user hid from the model picker.
     pub hidden_models: Vec<String>,
     /// The order the user put its models in; others follow in the agent's.
     pub model_order: Vec<String>,
-    /// Models the user added by id. Always empty for the native agent.
+    /// Models the user added by id.
     pub custom_models: Vec<atlas_agent_store::CustomModel>,
     /// Running with settings older than the saved ones — a launch or
     /// credential change it has not restarted for. Settings → Agents offers
@@ -172,7 +167,6 @@ pub fn entry_for(host: &AgentHost, id: &str) -> Option<AgentCatalogEntry> {
 fn build(host: &AgentHost) -> AgentCatalog {
     let registry_agents = host.registry().agents();
     let installed_map = host.store().settings();
-    let native_prefs = load_native_prefs(host.config_dir());
     let market = |id: &str| {
         registry_agents
             .iter()
@@ -180,28 +174,24 @@ fn build(host: &AgentHost) -> AgentCatalog {
             .cloned()
     };
 
-    let mut entries: Vec<AgentCatalogEntry> = host
-        .list_plugins()
-        .into_iter()
-        .map(|plugin| {
-            let id = plugin.plugin_id;
-            let is_native = plugin.transcript == TranscriptKind::Native && !plugin.external;
-            let market = market(&id);
-            let capabilities = host.capabilities(&id);
-            let agent_id = atlas_acp_thread::AgentId::new(id.as_str());
-            let entry = host.store().entry(&agent_id);
-            let distribution_kind = market
-                .as_ref()
-                .map(|agent| match agent {
-                    atlas_agent_store::RegistryAgent::Binary(_) => "binary".to_string(),
-                    atlas_agent_store::RegistryAgent::Npx(_) => "npx".to_string(),
-                })
-                .unwrap_or_default();
+    let mut entries: Vec<AgentCatalogEntry> =
+        host.list_plugins()
+            .into_iter()
+            .map(|plugin| {
+                let id = plugin.plugin_id;
+                let market = market(&id);
+                let capabilities = host.capabilities(&id);
+                let agent_id = atlas_acp_thread::AgentId::new(id.as_str());
+                let entry = host.store().entry(&agent_id);
+                let distribution_kind = market
+                    .as_ref()
+                    .map(|agent| match agent {
+                        atlas_agent_store::RegistryAgent::Binary(_) => "binary".to_string(),
+                        atlas_agent_store::RegistryAgent::Npx(_) => "npx".to_string(),
+                    })
+                    .unwrap_or_default();
 
-            let (source, resolved_path) = if is_native {
-                (source::IN_PROCESS, None)
-            } else {
-                match host.store().agent_source(&agent_id) {
+                let (source, resolved_path) = match host.store().agent_source(&agent_id) {
                     // An npx-distributed registry agent is installed but has no
                     // resolved binary until npm fetches it; the frontend shows
                     // that differently, so it keeps its own token.
@@ -210,108 +200,91 @@ fn build(host: &AgentHost) -> AgentCatalog {
                     }
                     Some(_) => (source::INSTALLED, None),
                     None => (source::UNAVAILABLE, None),
-                }
-            };
+                };
 
-            AgentCatalogEntry {
-                agent_type: agent_type_for(&id),
-                name: plugin.display_name,
-                description: market
-                    .as_ref()
-                    .map(|agent| agent.description().to_string())
-                    .filter(|d| !d.is_empty()),
-                version: entry
-                    .as_ref()
-                    .and_then(|entry| entry.version.as_ref().map(std::string::ToString::to_string))
-                    .or_else(|| market.as_ref().map(|agent| agent.version().to_string()))
-                    .filter(|v| !v.is_empty()),
-                kind: if is_native { "native" } else { "external" }.to_string(),
-                source: source.to_string(),
-                resolved_path,
-                installed: !is_native,
-                supports_modes: plugin.supports_modes,
-                supports_models: plugin.supports_models,
-                transcript: transcript_token(plugin.transcript).to_string(),
-                // Filled from the agent's own advertisement, in Stage 4's auth
-                // work. There is no table to guess from any more.
-                login: None,
-                auth_kinds: capabilities.auth_kinds,
-                supports_logout: capabilities.supports_logout,
-                supports_load_session: capabilities.supports_load_session,
-                supports_session_list: capabilities.supports_session_list,
-                supports_fork: capabilities.supports_fork,
-                supports_rewind: capabilities.supports_rewind,
-                icon_data_url: market.as_ref().and_then(super::agent_host::icon_data_url),
-                help_url: market.as_ref().and_then(|agent| {
-                    agent
-                        .repository()
-                        .or_else(|| agent.website())
-                        .map(str::to_string)
-                }),
-                repository: market
-                    .as_ref()
-                    .and_then(|a| a.repository().map(str::to_string)),
-                website: market
-                    .as_ref()
-                    .and_then(|a| a.website().map(str::to_string)),
-                platform_supported: is_native
-                    || market
+                AgentCatalogEntry {
+                    agent_type: agent_type_for(&id),
+                    name: plugin.display_name,
+                    description: market
+                        .as_ref()
+                        .map(|agent| agent.description().to_string())
+                        .filter(|d| !d.is_empty()),
+                    version: entry
+                        .as_ref()
+                        .and_then(|entry| {
+                            entry.version.as_ref().map(std::string::ToString::to_string)
+                        })
+                        .or_else(|| market.as_ref().map(|agent| agent.version().to_string()))
+                        .filter(|v| !v.is_empty()),
+                    kind: "external".to_string(),
+                    source: source.to_string(),
+                    resolved_path,
+                    installed: true,
+                    supports_modes: plugin.supports_modes,
+                    supports_models: plugin.supports_models,
+                    // Filled from the agent's own advertisement, in Stage 4's auth
+                    // work. There is no table to guess from any more.
+                    login: None,
+                    auth_kinds: capabilities.auth_kinds,
+                    supports_logout: capabilities.supports_logout,
+                    supports_load_session: capabilities.supports_load_session,
+                    supports_session_list: capabilities.supports_session_list,
+                    supports_fork: capabilities.supports_fork,
+                    supports_rewind: capabilities.supports_rewind,
+                    icon_data_url: market.as_ref().and_then(super::agent_host::icon_data_url),
+                    help_url: market.as_ref().and_then(|agent| {
+                        agent
+                            .repository()
+                            .or_else(|| agent.website())
+                            .map(str::to_string)
+                    }),
+                    repository: market
+                        .as_ref()
+                        .and_then(|a| a.repository().map(str::to_string)),
+                    website: market
+                        .as_ref()
+                        .and_then(|a| a.website().map(str::to_string)),
+                    platform_supported: market
                         .as_ref()
                         .map(atlas_agent_store::RegistryAgent::supports_current_platform)
                         .unwrap_or(true),
-                distribution_kind,
-                unverified: matches!(
-                    market.as_ref(),
-                    Some(atlas_agent_store::RegistryAgent::Binary(binary))
-                        if binary.targets.values().any(|target| target.sha256.is_none())
-                ),
-                unsupported_reason: None,
-                enabled: is_native
-                    || installed_map
+                    distribution_kind,
+                    unverified: matches!(
+                        market.as_ref(),
+                        Some(atlas_agent_store::RegistryAgent::Binary(binary))
+                            if binary.targets.values().any(|target| target.sha256.is_none())
+                    ),
+                    unsupported_reason: None,
+                    enabled: installed_map
                         .get(&id)
                         .is_none_or(atlas_agent_store::AgentServerSettings::enabled),
-                display_name: if is_native {
-                    native_prefs.display_name.clone()
-                } else {
-                    installed_map
+                    display_name: installed_map
                         .get(&id)
-                        .and_then(|e| e.display_name().map(str::to_string))
-                },
-                launch: (!is_native).then(|| {
-                    installed_map
-                        .get(&id)
-                        .map(AgentLaunch::of)
-                        .unwrap_or(AgentLaunch {
+                        .and_then(|e| e.display_name().map(str::to_string)),
+                    launch: Some(installed_map.get(&id).map(AgentLaunch::of).unwrap_or(
+                        AgentLaunch {
                             command: None,
                             args: Vec::new(),
                             variables: Vec::new(),
-                        })
-                }),
-                hidden_models: if is_native {
-                    native_prefs.hidden_models.clone()
-                } else {
-                    installed_map
+                        },
+                    )),
+                    hidden_models: installed_map
                         .get(&id)
                         .map(|e| e.hidden_models().to_vec())
-                        .unwrap_or_default()
-                },
-                model_order: if is_native {
-                    native_prefs.model_order.clone()
-                } else {
-                    installed_map
+                        .unwrap_or_default(),
+                    model_order: installed_map
                         .get(&id)
                         .map(|e| e.model_order().to_vec())
-                        .unwrap_or_default()
-                },
-                custom_models: installed_map
-                    .get(&id)
-                    .map(|e| e.custom_models().to_vec())
-                    .unwrap_or_default(),
-                restart_to_apply: !is_native && super::agent_config::restart_to_apply(host, &id),
-                id,
-            }
-        })
-        .collect();
+                        .unwrap_or_default(),
+                    custom_models: installed_map
+                        .get(&id)
+                        .map(|e| e.custom_models().to_vec())
+                        .unwrap_or_default(),
+                    restart_to_apply: super::agent_config::restart_to_apply(host, &id),
+                    id,
+                }
+            })
+            .collect();
 
     // Agents the user already has on `PATH` but has not installed. These are
     // OFFERS, never spawn candidates: `installed: false` and a `system-path`
@@ -336,8 +309,6 @@ fn build(host: &AgentHost) -> AgentCatalog {
             installed: false,
             supports_modes: false,
             supports_models: false,
-            transcript: transcript_token(super::agent_host::transcript_kind_for(&found.id))
-                .to_string(),
             login: None,
             auth_kinds: Vec::new(),
             supports_logout: false,
@@ -394,13 +365,6 @@ fn agent_type_for(plugin_id: &str) -> String {
     }
 }
 
-fn transcript_token(kind: TranscriptKind) -> &'static str {
-    match kind {
-        TranscriptKind::None => "none",
-        TranscriptKind::Native => "native",
-    }
-}
-
 /// The catalog, served from memory. Safe to call before any refresh or
 /// detection pass has completed — entries just describe the pre-detection
 /// state and are corrected by `atlas:agent-catalog:changed`.
@@ -448,21 +412,17 @@ mod tests {
             .unwrap_or_else(|| panic!("{id} is in the catalog"))
     }
 
-    /// The acceptance criterion, end to end: a fresh profile offers exactly one
-    /// agent, an install makes a second one appear as runnable, and an uninstall
-    /// takes it away again.
+    /// The acceptance criterion, end to end: a fresh profile offers no agent,
+    /// an install makes one appear as runnable, and an uninstall takes it away
+    /// again.
     #[tokio::test]
     async fn install_then_uninstall_moves_an_agent_in_and_out_of_the_catalog() {
         let (host, dir) = fresh_host();
 
-        // Fresh profile: the native agent, and nothing else. No builtin table,
-        // no auto-acquire, nothing pre-seeded (ADR-0002).
+        // Fresh profile: nothing. No builtin table, no auto-acquire, nothing
+        // pre-seeded (ADR-0002), and no built-in agent (ADR-0032).
         let fresh = build(&host);
-        assert_eq!(ids(&fresh), [atlas_native_agent::ATLAS_AGENT_ID]);
-        let native = entry(&fresh, atlas_native_agent::ATLAS_AGENT_ID);
-        assert_eq!(native.kind, "native");
-        assert_eq!(native.source, source::IN_PROCESS);
-        assert_eq!(native.transcript, "native");
+        assert!(ids(&fresh).is_empty(), "{:?}", ids(&fresh));
 
         // Installing is writing one map entry.
         let mut settings = AllAgentServersSettings::default();
@@ -493,7 +453,7 @@ mod tests {
         host.store()
             .set_settings(AllAgentServersSettings::default())
             .await;
-        assert_eq!(ids(&build(&host)), [atlas_native_agent::ATLAS_AGENT_ID]);
+        assert!(ids(&build(&host)).is_empty());
         assert!(host.agent_for("some-agent").is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -534,10 +494,6 @@ mod tests {
         assert_eq!(launch.args, ["acp"]);
         assert_eq!(launch.variables[0].name, "REGION");
         assert_eq!(launch.variables[0].value.as_deref(), Some("eu"));
-
-        let native = entry(&catalog, atlas_native_agent::ATLAS_AGENT_ID);
-        assert!(native.enabled);
-        assert!(native.launch.is_none());
 
         let refused = host
             .agent_for("some-agent")

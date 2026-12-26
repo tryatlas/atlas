@@ -168,7 +168,6 @@ async fn capabilities_are_what_the_builder_advertised() {
         .supports_load()
         .supports_close()
         .supports_fork("s-forked")
-        .supports_effort()
         .supports_session_list()
         .supports_session_delete()
         .build();
@@ -179,11 +178,6 @@ async fn capabilities_are_what_the_builder_advertised() {
     assert!(connection.supports_fork());
     let forked = connection.fork(&session_id).unwrap().run().await.unwrap();
     assert_eq!(forked.to_string(), "s-forked");
-    connection
-        .session_effort(&session_id)
-        .unwrap()
-        .set_effort(Some("high".into()))
-        .unwrap();
     let list = connection.session_list().unwrap();
     assert!(list.supports_delete());
     list.delete_session(&session_id).await.unwrap();
@@ -195,8 +189,7 @@ async fn capabilities_are_what_the_builder_advertised() {
 
     assert_eq!(
         fake.call_names(),
-        vec!["fork", "set_effort", "delete_session", "close_session"]
+        vec!["fork", "delete_session", "close_session"]
     );
-    assert_eq!(fake.efforts(), vec![Some("high".to_string())]);
     assert_eq!(fake.closes(), vec!["s-1"]);
 }

@@ -150,7 +150,7 @@ pub(crate) static EVENTS: &[EventDef] = &[
             PropertyDef {
                 name: "agent_family",
                 ty: PropertyType::String,
-                values: &["acp", "native"],
+                values: &["acp"],
                 optional: false,
             },
             PropertyDef {
@@ -180,7 +180,7 @@ pub(crate) static EVENTS: &[EventDef] = &[
             PropertyDef {
                 name: "agent_family",
                 ty: PropertyType::String,
-                values: &["acp", "native"],
+                values: &["acp"],
                 optional: false,
             },
             PropertyDef {

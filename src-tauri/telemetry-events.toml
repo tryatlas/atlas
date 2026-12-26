@@ -255,14 +255,14 @@ persisted.
 event = "agent_turn_started"
 name = "agent_family"
 type = "string"
-values = ["acp", "native"]
-description = "Whether the turn ran on an ACP agent or the native agent."
+values = ["acp"]
+description = "Always acp: every agent is an ACP agent."
 
 [[property]]
 event = "agent_turn_started"
 name = "plugin_id"
 type = "string"
-description = "The real agent: claude-code-ts, codex, atlas-agent, or another registry id."
+description = "The real agent: claude-code-ts, codex, or another registry id."
 
 [[property]]
 event = "agent_turn_started"
@@ -293,7 +293,7 @@ amount: a cost an agent reports in another currency is left out, not converted.
 event = "agent_turn_completed"
 name = "agent_family"
 type = "string"
-values = ["acp", "native"]
+values = ["acp"]
 description = "As on agent_turn_started."
 
 [[property]]

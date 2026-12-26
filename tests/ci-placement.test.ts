@@ -9,7 +9,7 @@ import { linuxMode, placement, type PlacedJob } from "../scripts/ci-placement.mj
  * runs each job: this machine, the Linux container, or nowhere.
  *
  * It used to decide from whether `docker info` answered. The same command on
- * the same branch then ran the sandbox crate in a container on one day and on
+ * the same branch then ran a crate in a container on one day and on
  * the Mac the next, depending on whether an unrelated app was open, and the
  * container's images and volumes piled up (19 GB on one machine) on machines
  * whose owners never chose it. Nothing failed; the cost showed up only as
@@ -21,16 +21,10 @@ import { linuxMode, placement, type PlacedJob } from "../scripts/ci-placement.mj
  * runtime before placing jobs.
  */
 
-const sandboxCrate: PlacedJob = {
-  id: "crates",
-  os: "linux",
-  flags: { sandbox: true },
-};
 const plainCrate: PlacedJob = { id: "crates", os: "linux", flags: {} };
 const appLinux: PlacedJob = { id: "app-linux", os: "linux" };
 const appWindows: PlacedJob = { id: "app-windows", os: "windows" };
 const appMac: PlacedJob = { id: "app", os: "macos" };
-const engine: PlacedJob = { id: "engine-dialect", os: "linux" };
 
 describe("linuxMode", () => {
   it("defaults to native", () => {
@@ -59,8 +53,6 @@ describe("linuxMode", () => {
 
 describe("placement on a Mac", () => {
   it("native: every Linux job runs here, the OS-bound ones are skipped", () => {
-    expect(placement(sandboxCrate, "macos", "native")).toBe("native");
-    expect(placement(engine, "macos", "native")).toBe("native");
     expect(placement(plainCrate, "macos", "native")).toBe("native");
     expect(placement(appLinux, "macos", "native")).toBe("skip");
     expect(placement(appWindows, "macos", "native")).toBe("skip");
@@ -68,8 +60,6 @@ describe("placement on a Mac", () => {
   });
 
   it("needed: only the jobs Linux alone can judge go to the container", () => {
-    expect(placement(sandboxCrate, "macos", "needed")).toBe("container");
-    expect(placement(engine, "macos", "needed")).toBe("container");
     expect(placement(appLinux, "macos", "needed")).toBe("container");
     expect(placement(plainCrate, "macos", "needed")).toBe("native");
     expect(placement(appMac, "macos", "needed")).toBe("native");
@@ -77,15 +67,12 @@ describe("placement on a Mac", () => {
 
   it("all: every Linux job goes to the container", () => {
     expect(placement(plainCrate, "macos", "all")).toBe("container");
-    expect(placement(sandboxCrate, "macos", "all")).toBe("container");
     expect(placement(appWindows, "macos", "all")).toBe("skip");
   });
 });
 
 describe("placement on Linux", () => {
   it("runs Linux jobs here unless every one is asked for in the container", () => {
-    expect(placement(sandboxCrate, "linux", "needed")).toBe("native");
-    expect(placement(engine, "linux", "needed")).toBe("native");
     expect(placement(appLinux, "linux", "native")).toBe("native");
     expect(placement(plainCrate, "linux", "all")).toBe("container");
     expect(placement(appMac, "linux", "native")).toBe("skip");

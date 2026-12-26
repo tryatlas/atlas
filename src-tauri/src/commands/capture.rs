@@ -3431,15 +3431,11 @@ fn open_reader_raw(project_path: &str) -> Result<Option<Store>, atlas_checkpoint
 
 /// Which capture path a session came from.
 ///
-/// The distinction matters downstream: the native agent reports a real
-/// input/output token split where ACP agents only surface a context gauge, and
-/// the importer needs to tell an in-app Session from one it read off disk.
-fn source_for(plugin_id: &str) -> Source {
-    if plugin_id == atlas_native_agent::ATLAS_AGENT_ID {
-        Source::Native
-    } else {
-        Source::Acp
-    }
+/// Every live session is an ACP agent's now (ADR-0032). `Source::Native`
+/// stays in the store's vocabulary for sessions captured before that, and the
+/// importer still needs to tell an in-app Session from one it read off disk.
+fn source_for(_plugin_id: &str) -> Source {
+    Source::Acp
 }
 
 /// Has capture ever been enabled here?

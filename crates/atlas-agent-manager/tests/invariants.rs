@@ -20,7 +20,7 @@ use agent_client_protocol::schema::v1 as acp;
 use atlas_acp_thread::LoadError;
 use atlas_agent_manager::{Agent, AgentConnectionStatus, AgentManagerEvent};
 use support::{
-    custom, manager, settle, settle_tasks, wait_for, ConnectBehaviour, Gate, TestCatalog,
+    custom, manager, settle, settle_tasks, stand_in, wait_for, ConnectBehaviour, Gate, TestCatalog,
     TestServer,
 };
 
@@ -48,11 +48,11 @@ async fn concurrent_requests_for_one_agent_start_exactly_one_connection() {
         let catalog = TestCatalog::new(&[]);
         let server = TestServer::new("atlas-agent");
         let manager = manager(catalog, server.clone());
-        // The native agent, because `connect_to` resolves the server itself and
-        // a custom one resolves to a `CustomAgentServer` that spawns a real
+        // The stand-in, because `connect_to` resolves the server itself and
+        // an installed one resolves to a `CustomAgentServer` that spawns a real
         // process. The window under test is the same either way: it is in the
         // entries map, not in which server backs the key.
-        let key = Agent::Native;
+        let key = stand_in();
 
         let callers: Vec<_> = (0..CALLERS)
             .map(|_| {
@@ -437,7 +437,7 @@ async fn a_superseded_turns_late_reply_does_not_close_the_turn_that_superseded_i
     let manager = manager(catalog, server.clone());
 
     let thread = manager
-        .new_session(Agent::Native, vec![PathBuf::from("/tmp")])
+        .new_session(stand_in(), vec![PathBuf::from("/tmp")])
         .await
         .expect("a session opens");
     let session_id = thread.lock().unwrap().session_id().clone();
@@ -501,7 +501,7 @@ async fn a_superseded_turns_failure_does_not_mark_the_live_turn_as_errored() {
     let manager = manager(catalog, server.clone());
 
     let thread = manager
-        .new_session(Agent::Native, vec![PathBuf::from("/tmp")])
+        .new_session(stand_in(), vec![PathBuf::from("/tmp")])
         .await
         .expect("a session opens");
     let session_id = thread.lock().unwrap().session_id().clone();
@@ -560,7 +560,7 @@ async fn a_cancelled_turn_still_closes_itself() {
     let manager = manager(catalog, server.clone());
 
     let thread = manager
-        .new_session(Agent::Native, vec![PathBuf::from("/tmp")])
+        .new_session(stand_in(), vec![PathBuf::from("/tmp")])
         .await
         .expect("a session opens");
     let session_id = thread.lock().unwrap().session_id().clone();
@@ -653,7 +653,7 @@ async fn an_unsuperseded_turn_closes_itself() {
     let manager = manager(catalog, server.clone());
 
     let thread = manager
-        .new_session(Agent::Native, vec![PathBuf::from("/tmp")])
+        .new_session(stand_in(), vec![PathBuf::from("/tmp")])
         .await
         .expect("a session opens");
     let session_id = thread.lock().unwrap().session_id().clone();
@@ -833,7 +833,7 @@ async fn a_failed_entry_records_the_error_for_whoever_was_waiting() {
 
 /// A connect that fails with an `anyhow` chain keeps its cause.
 ///
-/// The native engine's start wraps its failures in a context string, and the
+/// A start may wrap its failures in a context string, and the
 /// manager used to flatten the chain with `to_string()` — which prints only
 /// the outermost link. A launch with no DNS therefore told the user "starting
 /// the in-process app-server runtime" and nothing about the account token it
@@ -1092,7 +1092,7 @@ async fn a_stop_the_agent_never_answers_closes_after_the_grace() {
     short_grace(&manager, Duration::from_millis(100));
 
     let thread = manager
-        .new_session(Agent::Native, vec![PathBuf::from("/tmp")])
+        .new_session(stand_in(), vec![PathBuf::from("/tmp")])
         .await
         .expect("a session opens");
     let session_id = thread.lock().unwrap().session_id().clone();
@@ -1127,7 +1127,7 @@ async fn a_stop_while_a_send_waits_aborts_the_send() {
     let manager = manager(catalog, server.clone());
 
     let thread = manager
-        .new_session(Agent::Native, vec![PathBuf::from("/tmp")])
+        .new_session(stand_in(), vec![PathBuf::from("/tmp")])
         .await
         .expect("a session opens");
     let session_id = thread.lock().unwrap().session_id().clone();
@@ -1169,7 +1169,7 @@ async fn a_send_strips_blocks_the_agent_did_not_advertise() {
     let manager = manager(catalog, server.clone());
 
     let thread = manager
-        .new_session(Agent::Native, vec![PathBuf::from("/tmp")])
+        .new_session(stand_in(), vec![PathBuf::from("/tmp")])
         .await
         .expect("a session opens");
     let session_id = thread.lock().unwrap().session_id().clone();

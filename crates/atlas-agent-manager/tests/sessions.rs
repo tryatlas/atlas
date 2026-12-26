@@ -44,7 +44,7 @@ struct Fixture {
 const AGENT: &str = "agent-a";
 
 fn fixture_on(server: Arc<TestServer>) -> Fixture {
-    let manager = manager(TestCatalog::new(&[AGENT]), TestServer::new("native"));
+    let manager = manager(TestCatalog::new(&[AGENT]), TestServer::new(STAND_IN));
     let agent = custom(AGENT);
     manager.request_connection(agent.clone(), server.clone());
     Fixture {
@@ -297,7 +297,7 @@ async fn stopping_an_agent_ends_every_session_on_it_and_drops_the_connection() {
     let f = fixture();
     let first = f.open().await;
     let second = f.open().await;
-    let elsewhere = f.open_on(&Agent::Native).await;
+    let elsewhere = f.open_on(&stand_in()).await;
     f.registry.hold(&first, "a");
 
     let mut gone = f
@@ -389,7 +389,7 @@ async fn a_parked_queue_outlives_the_agent_and_nothing_outlives_a_close() {
 async fn quitting_ends_everything() {
     let f = fixture();
     let first = f.open().await;
-    let second = f.open_on(&Agent::Native).await;
+    let second = f.open_on(&stand_in()).await;
     f.registry.hold(&first, "a");
     f.registry.with_extra(&first, |extra| extra.0 = 5);
     let in_flight = f.registry.begin_bind(&f.agent, None);
@@ -586,7 +586,7 @@ async fn an_end_that_does_not_cover_a_bind_leaves_it_alone() {
     let ticket = f.registry.begin_bind(&f.agent, Some("s-mine"));
 
     ended(f.registry.close(&other));
-    f.registry.end_agent(&Agent::Native, AgentEnd::stopping());
+    f.registry.end_agent(&stand_in(), AgentEnd::stopping());
 
     f.registry
         .bind(ticket, &f.thread_named("s-mine"), meta(&f.agent))
@@ -648,7 +648,7 @@ async fn a_session_is_looked_up_with_what_it_was_bound_with() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn binding_and_ending_from_many_tasks_at_once_neither_deadlocks_nor_tears() {
     let f = Arc::new(fixture());
-    let agents = [f.agent.clone(), Agent::Native];
+    let agents = [f.agent.clone(), stand_in()];
 
     let mut tasks = Vec::new();
     for worker in 0..8usize {
@@ -723,7 +723,7 @@ async fn binding_and_ending_from_many_tasks_at_once_neither_deadlocks_nor_tears(
 async fn two_agents_with_the_same_session_id_stay_separate() {
     let manager = manager(
         TestCatalog::new(&["agent-a", "agent-b"]),
-        TestServer::new("native"),
+        TestServer::new(STAND_IN),
     );
     let (a, b) = (custom("agent-a"), custom("agent-b"));
     manager.request_connection(a.clone(), TestServer::with_fixed_session_id("agent-a", "1"));

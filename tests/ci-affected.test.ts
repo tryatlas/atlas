@@ -10,7 +10,6 @@ import {
   REPO_ROOT,
   affectedPackages,
   crateGroups,
-  dialectPackages,
   forDraft,
   loadWorkspace,
   matches,
@@ -50,8 +49,7 @@ import { expectFloor } from "./support/floor";
 const workspace = loadWorkspace(REPO_ROOT);
 const crates = readCrateMatrix(REPO_ROOT);
 const ciYml = readFileSync(path.join(REPO_ROOT, ".github", "workflows", "ci.yml"), "utf8");
-const dialect = dialectPackages(ciYml);
-const ctx = { workspace, crates, dialect };
+const ctx = { workspace, crates };
 const names = new Set(workspace.packages.map((p) => p.name));
 
 const rel = (p: string) => path.relative(REPO_ROOT, p).split(path.sep).join("/");
@@ -117,7 +115,7 @@ describe("the CI planner sees every input", () => {
   it("finds the workspace and the out-of-tree reads it already knows about", () => {
     // Floor guards: an empty workspace or a scan that matches nothing would
     // make every assertion below pass vacuously.
-    expectFloor("packages in the cargo workspace", workspace.packages.length, 120);
+    expectFloor("packages in the cargo workspace", workspace.packages.length, 25);
     const sites = escapes().map((e) => e.pkg);
     expect(sites).toEqual(expect.arrayContaining(["atlas", "atlas-theme", "atlas-process"]));
   });
@@ -140,7 +138,7 @@ describe("the CI planner sees every input", () => {
     const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: REPO_ROOT, encoding: "utf8" })
       .split("\0")
       .filter(Boolean);
-    expectFloor("files git tracks", tracked.length, 7000);
+    expectFloor("files git tracks", tracked.length, 3000);
     const unclassified = tracked.filter((f) => {
       const { all } = affectedPackages([f], workspace);
       return all !== null && !GLOBAL_INPUTS.some((g) => matches(g, f));
@@ -159,9 +157,8 @@ describe("the CI planner sees every input", () => {
 describe("the CI plan", () => {
   it("runs no Rust job for a frontend-only change", () => {
     const p = run(["src/features/chat/components/chat-panel.tsx", "docs/adr/0001-x.md"]);
-    expect({ app: p.app, dialect: p.engineDialect, crates: p.crates }).toEqual({
+    expect({ app: p.app, crates: p.crates }).toEqual({
       app: false,
-      dialect: false,
       crates: [],
     });
   });
@@ -179,14 +176,14 @@ describe("the CI plan", () => {
         "atlas-process",
         "atlas-terminal",
         "atlas-git",
-        "atlas-native-agent",
+        "atlas-agent-servers",
       ]),
     );
     expect(hit).not.toContain("atlas-theme");
     expect(run(["crates/atlas-process/src/lib.rs"]).app).toBe(true);
   });
 
-  it("leaves the engine out of a change to a crate the engine does not depend on", () => {
+  it("runs only a crate's dependents, plus the audits that read every source", () => {
     const p = run(["crates/atlas-redact/src/lib.rs"]);
     // Its dependents, plus atlas-process, atlas-git and atlas-fs alone: each
     // has a source audit that reads every crate, but only their own tests do,
@@ -201,16 +198,6 @@ describe("the CI plan", () => {
       "atlas-remote-control",
       "atlas-security",
     ]);
-    expect(p.engineDialect).toBe(false);
-  });
-
-  it("runs the engine dialect, the native agent and the spawn audit for an engine change", () => {
-    const p = run(["vendor/atlas-engine/atlas-engine-api/src/lib.rs"]);
-    expect(p.engineDialect).toBe(true);
-    expect(p.app).toBe(true);
-    expect(p.crates.map((c) => c.crate)).toEqual(
-      expect.arrayContaining(["atlas-native-agent", "atlas-process"]),
-    );
   });
 
   it("runs atlas-kb-server, and the app that compiles it, for a kb-server change", () => {
@@ -248,11 +235,6 @@ describe("the CI plan", () => {
     // A run that plans everything runs it too.
     expect(run(["Cargo.lock"]).e2e).toBe(true);
   });
-
-  it("reads the engine dialect's packages out of ci.yml", () => {
-    expect(dialect).toContain("atlas-engine-api");
-    expect(dialect.filter((d) => !names.has(d))).toEqual([]);
-  });
 });
 
 describe("the crates job's groups", () => {
@@ -266,21 +248,9 @@ describe("the crates job's groups", () => {
   });
 
   it("keeps a full run's group count well under the 20 jobs a run may have going", () => {
-    // Plus plan, frontend, e2e, the three app jobs, the engine dialect and ci-ok.
-    expect(groups.length + 8).toBeLessThanOrEqual(15);
+    // Plus plan, frontend, e2e, the three app jobs and ci-ok.
+    expect(groups.length + 7).toBeLessThanOrEqual(15);
     for (const g of groups) expect(g.crates.length).toBeLessThanOrEqual(CRATES_PER_GROUP);
-  });
-
-  it("gives the sandbox crate a job of its own, the only one that installs bubblewrap", () => {
-    const sandboxed = matrix.filter((c) => c.sandbox).map((c) => c.crate);
-    expect(sandboxed.length).toBeGreaterThan(0);
-    for (const g of groups) {
-      expect({ group: g.group, sandbox: g.sandbox }).toEqual({
-        group: g.group,
-        sandbox: g.crates.some((c) => sandboxed.includes(c)),
-      });
-      if (g.sandbox) expect(g.crates).toHaveLength(1);
-    }
   });
 
   it("caches a crate the workspace excludes from its own directory, alone", () => {
@@ -294,7 +264,7 @@ describe("the crates job's groups", () => {
   it("makes one plainly named group for a small change, and none for none", () => {
     const two = matrix.filter((c) => ["atlas-git", "atlas-fs"].includes(c.crate));
     expect(crateGroups(two, workspace)).toEqual([
-      { group: "crates", crates: ["atlas-fs", "atlas-git"], sandbox: false, workspace: "." },
+      { group: "crates", crates: ["atlas-fs", "atlas-git"], workspace: "." },
     ]);
     expect(crateGroups([], workspace)).toEqual([]);
   });
@@ -305,10 +275,9 @@ describe("a draft pull request", () => {
     const full = plan(null, {
       workspace: loadWorkspace(),
       crates: readCrateMatrix(),
-      dialect: dialectPackages(ciYml),
     });
     const draft = forDraft(full);
-    expect(draft).toMatchObject({ app: false, engineDialect: false, crates: [], e2e: false });
+    expect(draft).toMatchObject({ app: false, crates: [], e2e: false });
     expect(draft.reason).toContain("draft");
   });
 
@@ -380,9 +349,6 @@ describe("the CI workflow follows the plan", () => {
   it("gates each planned job on the changes job's output", () => {
     expect(block("app")).toMatch(/^ {4}if: needs\.changes\.outputs\.app == 'true'$/m);
     expect(block("app-linux")).toMatch(/^ {4}if: needs\.changes\.outputs\.app == 'true'$/m);
-    expect(block("engine-dialect")).toMatch(
-      /^ {4}if: needs\.changes\.outputs\.engine-dialect == 'true'$/m,
-    );
     expect(block("crates")).toMatch(
       /^ {8}include: \$\{\{ fromJSON\(needs\.changes\.outputs\.crate-groups\) \}\}$/m,
     );
