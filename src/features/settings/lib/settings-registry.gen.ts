@@ -120,17 +120,12 @@ export interface AppSettings {
    */
   gitAutoFetch: boolean;
   /**
-   * Keep the computer awake while an Atlas agent is actively running. Prevents idle system
-   * sleep; display can still turn off. No effect on Windows.
+   * Keep the computer awake while an agent is actively running. Prevents idle system sleep;
+   * display can still turn off. No effect on Windows.
    */
   keepAwakeWhileRunning: boolean;
   /** Check for a newer signed Atlas release on startup and prompt when one is available. */
   autoUpdate: boolean;
-  /**
-   * Let Atlas Agent download the latest curated plugin catalog when it starts — a network
-   * request at every launch. Applies the next time the agent starts.
-   */
-  curatedPluginSync: boolean;
   /**
    * Mirror CLAUDE.md and .claude/rules/ into a marked block of the active project's AGENTS.md,
    * kept current as they change, for any agent that reads AGENTS.md. Writes into the
@@ -149,16 +144,17 @@ export interface AppSettings {
    */
   enterToSend: boolean;
   /**
-   * Let Atlas Agent act on the window: open files at a line, switch tabs and panels, fill in a
+   * Let an agent act on the window: open files at a line, switch tabs and panels, fill in a
    * chat message, type a command for you to run. It never switches projects, sends for you or
-   * presses Enter. Off: its UI tools are withdrawn and every call is refused.
+   * presses Enter. Off: its UI tools are withdrawn and every call is refused. No agent is
+   * offered these tools today.
    */
   agentUiNavigation: boolean;
   /**
-   * Let Atlas Agent act in your organization, as you: read the recorded sessions, comments,
-   * members and conversations of the organization a cloud-bound Project belongs to. Anything
-   * that reaches another person asks you first. Off: its organization tools are withdrawn and
-   * every call is refused.
+   * Let an agent act in your organization, as you: read the recorded sessions, comments,
+   * members and conversations of the organization a cloud-bound Project belongs to. Off: its
+   * organization tools are withdrawn and every call is refused. No agent is offered these tools
+   * today.
    */
   agentOrgAccess: boolean;
   /**
@@ -263,9 +259,8 @@ export interface AppSettings {
    */
   newSessionUsesLastAgent: boolean;
   /**
-   * The agent a new session starts with: "atlas-agent" for Atlas Agent, or the id of an
-   * installed ACP agent, such as "claude-code". An agent that isn't installed falls back to
-   * Atlas Agent.
+   * The agent a new session starts with: the id of an installed agent, such as "claude-code".
+   * Empty, or an agent that isn't installed, uses the first installed agent by name.
    */
   defaultAgent: string;
   /**
@@ -416,9 +411,8 @@ export interface AppSettings {
    */
   pullRequestGuideEnabled: boolean;
   /**
-   * The agent that writes review guides: "atlas-agent" or an installed ACP agent's id, such as
-   * "claude-code". Empty uses defaultAgent. An agent that isn't installed falls back to Atlas
-   * Agent.
+   * The agent that writes review guides: an installed agent's id, such as "claude-code". Empty,
+   * or an agent that isn't installed, uses defaultAgent.
    */
   pullRequestGuideAgent: string;
   /**
@@ -445,10 +439,9 @@ export interface AppSettings {
    * Per-model input, output, cacheRead and cacheWrite prices in USD per million tokens.
    * Replaces models.dev prices, including for models absent from its catalog. Names match
    * exactly, then without a provider prefix, then without an eight-digit date suffix. All four
-   * rates are required; zero is allowed. Atlas Agent turns are billed against the account cap;
-   * an override changes only the estimate shown for them. Example: modelPriceOverrides = {
-   * "my-model" = { input = 1.0, output = 2.0, cacheRead = 0.1, cacheWrite = 0.2 } }. An empty
-   * table uses models.dev prices.
+   * rates are required; zero is allowed. Example: modelPriceOverrides = { "my-model" = { input
+   * = 1.0, output = 2.0, cacheRead = 0.1, cacheWrite = 0.2 } }. An empty table uses models.dev
+   * prices.
    */
   modelPriceOverrides: ModelPriceOverrides;
 }
@@ -479,7 +472,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   gitAutoFetch: true,
   keepAwakeWhileRunning: false,
   autoUpdate: true,
-  curatedPluginSync: false,
   instructionSync: false,
   updaterIgnoredVersion: null,
   enterToSend: true,
@@ -507,7 +499,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   confirmQuitWhileRunning: true,
   continueSessionsAfterRestart: true,
   newSessionUsesLastAgent: true,
-  defaultAgent: "atlas-agent",
+  defaultAgent: "",
   chatWidth: "normal",
   wordWrap: true,
   sidebarSort: "recent",
@@ -577,8 +569,7 @@ export const SETTINGS_PAGES = [
   {
     id: "agents",
     title: "Agents",
-    description:
-      "Atlas Agent, and the ACP agents you add from the registry or already have on your PATH.",
+    description: "The agents you add from the registry or already have on your PATH.",
   },
   {
     id: "memory",
@@ -609,7 +600,7 @@ export const SETTINGS_PAGES = [
   {
     id: "updates",
     title: "Updates",
-    description: "Atlas releases and Atlas Agent's plugin catalog.",
+    description: "Atlas releases.",
   },
 ] as const;
 
@@ -862,16 +853,6 @@ export const SETTINGS_REGISTRY: readonly SettingMeta[] = [
     summary: "Check for a newer signed release on startup and prompt when one is available.",
   },
   {
-    key: "curatedPluginSync",
-    type: "boolean",
-    status: "live",
-    page: "updates",
-    section: "Atlas Agent",
-    title: "Keep Atlas Agent's plugin catalog up to date",
-    summary: "Download the latest curated plugin catalog when Atlas Agent starts.",
-    applies: "the next time Atlas Agent starts",
-  },
-  {
     key: "instructionSync",
     type: "boolean",
     status: "live",
@@ -902,23 +883,21 @@ export const SETTINGS_REGISTRY: readonly SettingMeta[] = [
   {
     key: "agentUiNavigation",
     type: "boolean",
-    status: "live",
+    status: "internal",
     page: "agents",
-    section: "Atlas Agent permissions",
-    title: "Let Atlas Agent navigate the app",
+    section: "All agents",
+    title: "Let agents navigate the app",
     summary:
       "Open files at a line, switch tabs and panels, and fill in a message or command for you.",
-    project: "tighten",
   },
   {
     key: "agentOrgAccess",
     type: "boolean",
-    status: "live",
+    status: "internal",
     page: "agents",
-    section: "Atlas Agent permissions",
-    title: "Let Atlas Agent act in your organization",
+    section: "All agents",
+    title: "Let agents act in your organization",
     summary: "Read your organization's sessions, comments and conversations, and act there as you.",
-    project: "tighten",
   },
   {
     key: "agentCodeTools",
@@ -1141,7 +1120,7 @@ export const SETTINGS_REGISTRY: readonly SettingMeta[] = [
     page: "chat",
     section: "New sessions",
     title: "Default agent",
-    summary: "The agent a new session starts with.",
+    summary: "The agent a new session starts with. Empty uses the first one installed.",
     project: true,
   },
   {

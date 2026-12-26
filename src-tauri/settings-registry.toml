@@ -82,7 +82,7 @@ description = "New sessions, the composer, layout, and switching agents."
 [[page]]
 id = "agents"
 title = "Agents"
-description = "Atlas Agent, and the ACP agents you add from the registry or already have on your PATH."
+description = "The agents you add from the registry or already have on your PATH."
 
 [[page]]
 id = "memory"
@@ -112,7 +112,7 @@ description = "Usage data, Atlas's own logs, and the settings file itself."
 [[page]]
 id = "updates"
 title = "Updates"
-description = "Atlas releases and Atlas Agent's plugin catalog."
+description = "Atlas releases."
 
 [[setting]]
 key = "autoAddAtlasGitignore"
@@ -461,7 +461,7 @@ section = "System"
 title = "Keep awake while an agent is working"
 summary = "Prevent idle system sleep while an agent is running. The display can still turn off."
 doc = """
-Keep the computer awake while an Atlas agent is actively running. Prevents
+Keep the computer awake while an agent is actively running. Prevents
 idle system sleep; display can still turn off. No effect on Windows.
 """
 validation = "no effect on Windows"
@@ -478,22 +478,6 @@ summary = "Check for a newer signed release on startup and prompt when one is av
 doc = """
 Check for a newer signed Atlas release on startup and prompt when one is
 available.
-"""
-validation = "—"
-
-[[setting]]
-key = "curatedPluginSync"
-type = "boolean"
-default = false
-status = "live"
-applies = "the next time Atlas Agent starts"
-page = "updates"
-section = "Atlas Agent"
-title = "Keep Atlas Agent's plugin catalog up to date"
-summary = "Download the latest curated plugin catalog when Atlas Agent starts."
-doc = """
-Let Atlas Agent download the latest curated plugin catalog when it starts — a
-network request at every launch. Applies the next time the agent starts.
 """
 validation = "—"
 
@@ -548,17 +532,16 @@ validation = "—"
 key = "agentUiNavigation"
 type = "boolean"
 default = true
-status = "live"
-project = "tighten"
+status = "internal"
 page = "agents"
-section = "Atlas Agent permissions"
-title = "Let Atlas Agent navigate the app"
+section = "All agents"
+title = "Let agents navigate the app"
 summary = "Open files at a line, switch tabs and panels, and fill in a message or command for you."
 doc = """
-Let Atlas Agent act on the window: open files at a line, switch tabs and
+Let an agent act on the window: open files at a line, switch tabs and
 panels, fill in a chat message, type a command for you to run. It never
 switches projects, sends for you or presses Enter. Off: its UI tools are
-withdrawn and every call is refused.
+withdrawn and every call is refused. No agent is offered these tools today.
 """
 validation = "—"
 
@@ -566,17 +549,16 @@ validation = "—"
 key = "agentOrgAccess"
 type = "boolean"
 default = true
-status = "live"
-project = "tighten"
+status = "internal"
 page = "agents"
-section = "Atlas Agent permissions"
-title = "Let Atlas Agent act in your organization"
+section = "All agents"
+title = "Let agents act in your organization"
 summary = "Read your organization's sessions, comments and conversations, and act there as you."
 doc = """
-Let Atlas Agent act in your organization, as you: read the recorded sessions,
+Let an agent act in your organization, as you: read the recorded sessions,
 comments, members and conversations of the organization a cloud-bound Project
-belongs to. Anything that reaches another person asks you first. Off: its
-organization tools are withdrawn and every call is refused.
+belongs to. Off: its organization tools are withdrawn and every call is refused.
+No agent is offered these tools today.
 """
 validation = "—"
 
@@ -921,19 +903,19 @@ validation = "—"
 [[setting]]
 key = "defaultAgent"
 type = "string"
-default = "atlas-agent"
+default = ""
 status = "live"
 project = true
 page = "chat"
 section = "New sessions"
 title = "Default agent"
-summary = "The agent a new session starts with."
+summary = "The agent a new session starts with. Empty uses the first one installed."
 doc = """
-The agent a new session starts with: "atlas-agent" for Atlas Agent, or the id of
-an installed ACP agent, such as "claude-code". An agent that isn't installed
-falls back to Atlas Agent.
+The agent a new session starts with: the id of an installed agent, such as
+"claude-code". Empty, or an agent that isn't installed, uses the first installed
+agent by name.
 """
-validation = "a non-empty agent id; one that isn't installed falls back to Atlas Agent"
+validation = "an agent id; empty, or one that isn't installed, uses the first installed agent"
 
 [[setting]]
 key = "chatWidth"
@@ -1381,9 +1363,8 @@ section = "Review guide"
 title = "Guide agent"
 summary = "The agent that writes review guides. Empty uses the default agent for new sessions."
 doc = """
-The agent that writes review guides: "atlas-agent" or an installed ACP
-agent's id, such as "claude-code". Empty uses defaultAgent. An agent that
-isn't installed falls back to Atlas Agent.
+The agent that writes review guides: an installed agent's id, such as
+"claude-code". Empty, or an agent that isn't installed, uses defaultAgent.
 """
 validation = "an agent id (letters, digits, `-`, `_`, `.`), at most 64 characters; empty uses the default agent"
 
@@ -1457,8 +1438,6 @@ Per-model input, output, cacheRead and cacheWrite prices in USD per million
 tokens. Replaces models.dev prices, including for models absent from its
 catalog. Names match exactly, then without a provider prefix, then without
 an eight-digit date suffix. All four rates are required; zero is allowed.
-Atlas Agent turns are billed against the account cap; an override changes
-only the estimate shown for them.
 Example: modelPriceOverrides = { "my-model" = { input = 1.0, output = 2.0,
 cacheRead = 0.1, cacheWrite = 0.2 } }. An empty table uses models.dev prices.
 """

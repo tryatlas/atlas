@@ -91,15 +91,11 @@ const SETTINGS_DOCS: &[(&str, &str)] = &[
     ),
     (
         "keepAwakeWhileRunning",
-        "# Keep the computer awake while an Atlas agent is actively running. Prevents\n# idle system sleep; display can still turn off. No effect on Windows.\n# (default: false)",
+        "# Keep the computer awake while an agent is actively running. Prevents idle\n# system sleep; display can still turn off. No effect on Windows. (default:\n# false)",
     ),
     (
         "autoUpdate",
         "# Check for a newer signed Atlas release on startup and prompt when one is\n# available. (default: true)",
-    ),
-    (
-        "curatedPluginSync",
-        "# Let Atlas Agent download the latest curated plugin catalog when it starts —\n# a network request at every launch. Applies the next time the agent starts.\n# (default: false)",
     ),
     (
         "instructionSync",
@@ -115,11 +111,11 @@ const SETTINGS_DOCS: &[(&str, &str)] = &[
     ),
     (
         "agentUiNavigation",
-        "# Let Atlas Agent act on the window: open files at a line, switch tabs and\n# panels, fill in a chat message, type a command for you to run. It never\n# switches projects, sends for you or presses Enter. Off: its UI tools are\n# withdrawn and every call is refused. (default: true) A project can turn it\n# off, never on, in its own .atlas/config.toml.",
+        "# Let an agent act on the window: open files at a line, switch tabs and\n# panels, fill in a chat message, type a command for you to run. It never\n# switches projects, sends for you or presses Enter. Off: its UI tools are\n# withdrawn and every call is refused. No agent is offered these tools today.\n# (default: true)",
     ),
     (
         "agentOrgAccess",
-        "# Let Atlas Agent act in your organization, as you: read the recorded\n# sessions, comments, members and conversations of the organization a\n# cloud-bound Project belongs to. Anything that reaches another person asks\n# you first. Off: its organization tools are withdrawn and every call is\n# refused. (default: true) A project can turn it off, never on, in its own\n# .atlas/config.toml.",
+        "# Let an agent act in your organization, as you: read the recorded sessions,\n# comments, members and conversations of the organization a cloud-bound\n# Project belongs to. Off: its organization tools are withdrawn and every call\n# is refused. No agent is offered these tools today. (default: true)",
     ),
     (
         "agentCodeTools",
@@ -211,7 +207,7 @@ const SETTINGS_DOCS: &[(&str, &str)] = &[
     ),
     (
         "defaultAgent",
-        "# The agent a new session starts with: \"atlas-agent\" for Atlas Agent, or the\n# id of an installed ACP agent, such as \"claude-code\". An agent that isn't\n# installed falls back to Atlas Agent. (default: \"atlas-agent\") A project can\n# override it in its own .atlas/config.toml.",
+        "# The agent a new session starts with: the id of an installed agent, such as\n# \"claude-code\". Empty, or an agent that isn't installed, uses the first\n# installed agent by name. (default: \"\") A project can override it in its own\n# .atlas/config.toml.",
     ),
     (
         "chatWidth",
@@ -319,7 +315,7 @@ const SETTINGS_DOCS: &[(&str, &str)] = &[
     ),
     (
         "pullRequestGuideAgent",
-        "# The agent that writes review guides: \"atlas-agent\" or an installed ACP\n# agent's id, such as \"claude-code\". Empty uses defaultAgent. An agent that\n# isn't installed falls back to Atlas Agent. (default: \"\") A project can\n# override it in its own .atlas/config.toml.",
+        "# The agent that writes review guides: an installed agent's id, such as\n# \"claude-code\". Empty, or an agent that isn't installed, uses defaultAgent.\n# (default: \"\") A project can override it in its own .atlas/config.toml.",
     ),
     (
         "pullRequestGuideModel",
@@ -335,7 +331,7 @@ const SETTINGS_DOCS: &[(&str, &str)] = &[
     ),
     (
         "modelPriceOverrides",
-        "# modelPriceOverrides: Per-model input, output, cacheRead and cacheWrite\n# prices in USD per million tokens. Replaces models.dev prices, including for\n# models absent from its catalog. Names match exactly, then without a provider\n# prefix, then without an eight-digit date suffix. All four rates are\n# required; zero is allowed. Atlas Agent turns are billed against the account\n# cap; an override changes only the estimate shown for them. Example:\n# modelPriceOverrides = { \"my-model\" = { input = 1.0, output = 2.0, cacheRead\n# = 0.1, cacheWrite = 0.2 } }. An empty table uses models.dev prices.",
+        "# modelPriceOverrides: Per-model input, output, cacheRead and cacheWrite\n# prices in USD per million tokens. Replaces models.dev prices, including for\n# models absent from its catalog. Names match exactly, then without a provider\n# prefix, then without an eight-digit date suffix. All four rates are\n# required; zero is allowed. Example: modelPriceOverrides = { \"my-model\" = {\n# input = 1.0, output = 2.0, cacheRead = 0.1, cacheWrite = 0.2 } }. An empty\n# table uses models.dev prices.",
     ),
 ];
 
@@ -344,8 +340,6 @@ const SETTINGS_DOCS: &[(&str, &str)] = &[
 pub const PROJECT_SETTING_KEYS: &[&str] = &[
     "gitBlameInline",
     "gitAutoFetch",
-    "agentUiNavigation",
-    "agentOrgAccess",
     "agentCodeTools",
     "memoryDreams",
     "memoryRepoMirror",
@@ -363,8 +357,6 @@ pub const PROJECT_SETTING_KEYS: &[&str] = &[
 /// switched off.
 pub const PROJECT_TIGHTEN_ONLY_KEYS: &[&str] = &[
     "gitAutoFetch",
-    "agentUiNavigation",
-    "agentOrgAccess",
     "agentCodeTools",
     "memoryDreams",
     "memoryRepoMirror",

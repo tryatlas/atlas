@@ -175,12 +175,11 @@ bookkeeping).
 | `gitAutoFetch` | boolean | `true` | Source Control › Repositories › Auto-fetch from remote (a project can turn it off) | — |
 | `keepAwakeWhileRunning` | boolean | `false` | General › System › Keep awake while an agent is working | no effect on Windows |
 | `autoUpdate` | boolean | `true` | Updates › Atlas › Automatic updates | — |
-| `curatedPluginSync` | boolean | `false` | Updates › Atlas Agent › Keep Atlas Agent's plugin catalog up to date | — |
 | `instructionSync` | boolean | `false` | Memory › Instructions › Mirror CLAUDE.md and .claude/rules into AGENTS.md | — . See [Mirrored instructions](#mirrored-instructions-instructionsync) |
 | `updaterIgnoredVersion` | string, or absent | absent | managed by Atlas | — |
 | `enterToSend` | boolean | `true` | Sessions › Composer › Enter to send | — |
-| `agentUiNavigation` | boolean | `true` | Agents › Atlas Agent permissions › Let Atlas Agent navigate the app (a project can turn it off) | — |
-| `agentOrgAccess` | boolean | `true` | Agents › Atlas Agent permissions › Let Atlas Agent act in your organization (a project can turn it off) | — |
+| `agentUiNavigation` | boolean | `true` | managed by Atlas | — |
+| `agentOrgAccess` | boolean | `true` | managed by Atlas | — |
 | `agentCodeTools` | boolean | `true` | Agents › All agents › Let agents search code with Atlas (a project can turn it off) | — |
 | `memoryDreams` | boolean | `false` | Memory › Shared memory › Nightly memory review (a project can turn it off) | — |
 | `memoryRepoMirror` | boolean | `false` | Memory › Shared memory › Mirror memory as an Agent Memory Repo (a project can turn it off) | — |
@@ -203,7 +202,7 @@ bookkeeping).
 | `confirmQuitWhileRunning` | boolean | `true` | General › Confirmations › Confirm before quitting while an agent is running | — |
 | `continueSessionsAfterRestart` | boolean | `true` | Sessions › Running sessions › Continue sessions after a restart | — |
 | `newSessionUsesLastAgent` | boolean | `true` | Sessions › New sessions › Start with the last agent you picked | — |
-| `defaultAgent` | string | `"atlas-agent"` | Sessions › New sessions › Default agent (per project too) | a non-empty agent id; one that isn't installed falls back to Atlas Agent |
+| `defaultAgent` | string | `""` | Sessions › New sessions › Default agent (per project too) | an agent id; empty, or one that isn't installed, uses the first installed agent |
 | `chatWidth` | `"normal"` \| `"wide"` \| `"full"` | `"normal"` | Appearance › Interface › Session width | exactly one of these three strings |
 | `wordWrap` | boolean | `true` | Appearance › Interface › Word wrap | — |
 | `sidebarSort` | `"recent"` \| `"created"` | `"recent"` | Sessions › Layout › Sort sessions by | exactly one of these two strings |

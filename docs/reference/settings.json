@@ -19,7 +19,7 @@
     {
       "id": "agents",
       "title": "Agents",
-      "description": "Atlas Agent, and the ACP agents you add from the registry or already have on your PATH."
+      "description": "The agents you add from the registry or already have on your PATH."
     },
     {
       "id": "memory",
@@ -49,7 +49,7 @@
     {
       "id": "updates",
       "title": "Updates",
-      "description": "Atlas releases and Atlas Agent's plugin catalog."
+      "description": "Atlas releases."
     }
   ],
   "settings": [
@@ -343,7 +343,7 @@
         "linux"
       ],
       "default": "false",
-      "doc": "Keep the computer awake while an Atlas agent is actively running. Prevents idle system sleep; display can still turn off. No effect on Windows.",
+      "doc": "Keep the computer awake while an agent is actively running. Prevents idle system sleep; display can still turn off. No effect on Windows.",
       "validation": "no effect on Windows"
     },
     {
@@ -356,19 +356,6 @@
       "summary": "Check for a newer signed release on startup and prompt when one is available.",
       "default": "true",
       "doc": "Check for a newer signed Atlas release on startup and prompt when one is available.",
-      "validation": "—"
-    },
-    {
-      "key": "curatedPluginSync",
-      "type": "boolean",
-      "status": "live",
-      "page": "updates",
-      "section": "Atlas Agent",
-      "title": "Keep Atlas Agent's plugin catalog up to date",
-      "summary": "Download the latest curated plugin catalog when Atlas Agent starts.",
-      "applies": "the next time Atlas Agent starts",
-      "default": "false",
-      "doc": "Let Atlas Agent download the latest curated plugin catalog when it starts — a network request at every launch. Applies the next time the agent starts.",
       "validation": "—"
     },
     {
@@ -410,27 +397,25 @@
     {
       "key": "agentUiNavigation",
       "type": "boolean",
-      "status": "live",
+      "status": "internal",
       "page": "agents",
-      "section": "Atlas Agent permissions",
-      "title": "Let Atlas Agent navigate the app",
+      "section": "All agents",
+      "title": "Let agents navigate the app",
       "summary": "Open files at a line, switch tabs and panels, and fill in a message or command for you.",
-      "project": "tighten",
       "default": "true",
-      "doc": "Let Atlas Agent act on the window: open files at a line, switch tabs and panels, fill in a chat message, type a command for you to run. It never switches projects, sends for you or presses Enter. Off: its UI tools are withdrawn and every call is refused.",
+      "doc": "Let an agent act on the window: open files at a line, switch tabs and panels, fill in a chat message, type a command for you to run. It never switches projects, sends for you or presses Enter. Off: its UI tools are withdrawn and every call is refused. No agent is offered these tools today.",
       "validation": "—"
     },
     {
       "key": "agentOrgAccess",
       "type": "boolean",
-      "status": "live",
+      "status": "internal",
       "page": "agents",
-      "section": "Atlas Agent permissions",
-      "title": "Let Atlas Agent act in your organization",
+      "section": "All agents",
+      "title": "Let agents act in your organization",
       "summary": "Read your organization's sessions, comments and conversations, and act there as you.",
-      "project": "tighten",
       "default": "true",
-      "doc": "Let Atlas Agent act in your organization, as you: read the recorded sessions, comments, members and conversations of the organization a cloud-bound Project belongs to. Anything that reaches another person asks you first. Off: its organization tools are withdrawn and every call is refused.",
+      "doc": "Let an agent act in your organization, as you: read the recorded sessions, comments, members and conversations of the organization a cloud-bound Project belongs to. Off: its organization tools are withdrawn and every call is refused. No agent is offered these tools today.",
       "validation": "—"
     },
     {
@@ -712,11 +697,11 @@
       "page": "chat",
       "section": "New sessions",
       "title": "Default agent",
-      "summary": "The agent a new session starts with.",
+      "summary": "The agent a new session starts with. Empty uses the first one installed.",
       "project": true,
-      "default": "\"atlas-agent\"",
-      "doc": "The agent a new session starts with: \"atlas-agent\" for Atlas Agent, or the id of an installed ACP agent, such as \"claude-code\". An agent that isn't installed falls back to Atlas Agent.",
-      "validation": "a non-empty agent id; one that isn't installed falls back to Atlas Agent"
+      "default": "\"\"",
+      "doc": "The agent a new session starts with: the id of an installed agent, such as \"claude-code\". Empty, or an agent that isn't installed, uses the first installed agent by name.",
+      "validation": "an agent id; empty, or one that isn't installed, uses the first installed agent"
     },
     {
       "key": "chatWidth",
@@ -1088,7 +1073,7 @@
       "summary": "The agent that writes review guides. Empty uses the default agent for new sessions.",
       "project": true,
       "default": "\"\"",
-      "doc": "The agent that writes review guides: \"atlas-agent\" or an installed ACP agent's id, such as \"claude-code\". Empty uses defaultAgent. An agent that isn't installed falls back to Atlas Agent.",
+      "doc": "The agent that writes review guides: an installed agent's id, such as \"claude-code\". Empty, or an agent that isn't installed, uses defaultAgent.",
       "validation": "an agent id (letters, digits, `-`, `_`, `.`), at most 64 characters; empty uses the default agent"
     },
     {
@@ -1138,7 +1123,7 @@
       "title": "Model price overrides",
       "summary": "Your own per-model prices for cost estimates, in USD per million tokens.",
       "default": null,
-      "doc": "Per-model input, output, cacheRead and cacheWrite prices in USD per million tokens. Replaces models.dev prices, including for models absent from its catalog. Names match exactly, then without a provider prefix, then without an eight-digit date suffix. All four rates are required; zero is allowed. Atlas Agent turns are billed against the account cap; an override changes only the estimate shown for them. Example: modelPriceOverrides = { \"my-model\" = { input = 1.0, output = 2.0, cacheRead = 0.1, cacheWrite = 0.2 } }. An empty table uses models.dev prices.",
+      "doc": "Per-model input, output, cacheRead and cacheWrite prices in USD per million tokens. Replaces models.dev prices, including for models absent from its catalog. Names match exactly, then without a provider prefix, then without an eight-digit date suffix. All four rates are required; zero is allowed. Example: modelPriceOverrides = { \"my-model\" = { input = 1.0, output = 2.0, cacheRead = 0.1, cacheWrite = 0.2 } }. An empty table uses models.dev prices.",
       "validation": "nonempty model names without surrounding whitespace; four finite, nonnegative rates"
     }
   ]

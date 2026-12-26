@@ -115,19 +115,14 @@ gitBlameInline = true
 # off, never on, in its own .atlas/config.toml.
 gitAutoFetch = true
 
-# Keep the computer awake while an Atlas agent is actively running. Prevents
-# idle system sleep; display can still turn off. No effect on Windows.
-# (default: false)
+# Keep the computer awake while an agent is actively running. Prevents idle
+# system sleep; display can still turn off. No effect on Windows. (default:
+# false)
 keepAwakeWhileRunning = false
 
 # Check for a newer signed Atlas release on startup and prompt when one is
 # available. (default: true)
 autoUpdate = true
-
-# Let Atlas Agent download the latest curated plugin catalog when it starts —
-# a network request at every launch. Applies the next time the agent starts.
-# (default: false)
-curatedPluginSync = false
 
 # Mirror CLAUDE.md and .claude/rules/ into a marked block of the active
 # project's AGENTS.md, kept current as they change, for any agent that reads
@@ -143,19 +138,17 @@ instructionSync = false
 # (default: true)
 enterToSend = true
 
-# Let Atlas Agent act on the window: open files at a line, switch tabs and
+# Let an agent act on the window: open files at a line, switch tabs and
 # panels, fill in a chat message, type a command for you to run. It never
 # switches projects, sends for you or presses Enter. Off: its UI tools are
-# withdrawn and every call is refused. (default: true) A project can turn it
-# off, never on, in its own .atlas/config.toml.
+# withdrawn and every call is refused. No agent is offered these tools today.
+# (default: true)
 agentUiNavigation = true
 
-# Let Atlas Agent act in your organization, as you: read the recorded
-# sessions, comments, members and conversations of the organization a
-# cloud-bound Project belongs to. Anything that reaches another person asks
-# you first. Off: its organization tools are withdrawn and every call is
-# refused. (default: true) A project can turn it off, never on, in its own
-# .atlas/config.toml.
+# Let an agent act in your organization, as you: read the recorded sessions,
+# comments, members and conversations of the organization a cloud-bound
+# Project belongs to. Off: its organization tools are withdrawn and every call
+# is refused. No agent is offered these tools today. (default: true)
 agentOrgAccess = true
 
 # Let agents search this project's code through Atlas: grep for text and find
@@ -262,11 +255,11 @@ continueSessionsAfterRestart = true
 # true)
 newSessionUsesLastAgent = true
 
-# The agent a new session starts with: "atlas-agent" for Atlas Agent, or the
-# id of an installed ACP agent, such as "claude-code". An agent that isn't
-# installed falls back to Atlas Agent. (default: "atlas-agent") A project can
-# override it in its own .atlas/config.toml.
-defaultAgent = "atlas-agent"
+# The agent a new session starts with: the id of an installed agent, such as
+# "claude-code". Empty, or an agent that isn't installed, uses the first
+# installed agent by name. (default: "") A project can override it in its own
+# .atlas/config.toml.
+defaultAgent = ""
 
 # How wide the conversation and the composer may grow: "normal" (760 pixels),
 # "wide" (1080 pixels) or "full" (the whole panel). (default: "normal")
@@ -408,10 +401,9 @@ removeAgentCreditsOnMerge = false
 # true) A project can override it in its own .atlas/config.toml.
 pullRequestGuideEnabled = true
 
-# The agent that writes review guides: "atlas-agent" or an installed ACP
-# agent's id, such as "claude-code". Empty uses defaultAgent. An agent that
-# isn't installed falls back to Atlas Agent. (default: "") A project can
-# override it in its own .atlas/config.toml.
+# The agent that writes review guides: an installed agent's id, such as
+# "claude-code". Empty, or an agent that isn't installed, uses defaultAgent.
+# (default: "") A project can override it in its own .atlas/config.toml.
 pullRequestGuideAgent = ""
 
 # The model the guide's agent runs on, as that agent names it (the id after
@@ -439,8 +431,7 @@ securityScan = false
 # prices in USD per million tokens. Replaces models.dev prices, including for
 # models absent from its catalog. Names match exactly, then without a provider
 # prefix, then without an eight-digit date suffix. All four rates are
-# required; zero is allowed. Atlas Agent turns are billed against the account
-# cap; an override changes only the estimate shown for them. Example:
-# modelPriceOverrides = { "my-model" = { input = 1.0, output = 2.0, cacheRead
-# = 0.1, cacheWrite = 0.2 } }. An empty table uses models.dev prices.
+# required; zero is allowed. Example: modelPriceOverrides = { "my-model" = {
+# input = 1.0, output = 2.0, cacheRead = 0.1, cacheWrite = 0.2 } }. An empty
+# table uses models.dev prices.
 modelPriceOverrides = {}

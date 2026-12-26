@@ -56,9 +56,6 @@ pub enum Effect {
     TelemetryGate(bool),
     /// `linkTelemetryToAccount`: whether events carry the signed-in account.
     TelemetryIdentity { link_to_account: bool },
-    /// `curatedPluginSync`: the engine's plugin-catalogue sync gate, carried
-    /// as process environment.
-    CuratedPluginSync(bool),
     /// `themeLight`, `themeDark`, `themeMode`: the native window background.
     WindowBackground {
         light: String,
@@ -105,10 +102,6 @@ const WIRING: &[Wiring] = &[
             "every auth transition, the launch restore included, reads the setting itself \
              (`commands::auth::broadcast`), so only a change with no transition needs this",
         ),
-    },
-    Wiring {
-        decide: |s| Effect::CuratedPluginSync(s.curated_plugin_sync),
-        paths: Paths::Both,
     },
     Wiring {
         decide: |s| Effect::WindowBackground {
@@ -233,7 +226,7 @@ fn perform<R: Runtime>(app: &AppHandle<R>, effect: Effect, when: When) {
             }
         }
         // Process-wide: applied above.
-        Effect::CuratedPluginSync(_) | Effect::AtlasOnlyMemory(_) => {}
+        Effect::AtlasOnlyMemory(_) => {}
     }
 }
 
@@ -254,31 +247,13 @@ fn target<T: Send + Sync + 'static, R: Runtime>(app: &AppHandle<R>) -> Option<ta
 
 impl Effect {
     /// Apply this effect if its target is process-wide and so needs no app:
-    /// an environment variable, a static. Returns whether it was one.
+    /// a static. Returns whether it was one.
     pub fn apply_process_wide(&self) -> bool {
         match self {
-            Effect::CuratedPluginSync(on) => set_curated_plugin_sync_gate(*on),
             Effect::AtlasOnlyMemory(on) => atlas_agent_servers::set_atlas_only_memory(*on),
             _ => return false,
         }
         true
-    }
-}
-
-/// The variable the engine's curated-plugin sync
-/// (`atlas-engine-core-plugins`, `start_curated_repo_sync`) is gated on: a
-/// `git fetch` of github.com/openai/plugins at every launch, opt-in from
-/// Atlas via `curatedPluginSync`. The engine runs in this process and reads
-/// the variable itself when the sync would start (its first connect), so the
-/// setting is carried as process environment rather than threaded through the
-/// engine's config, and has to be current before that connect.
-const CURATED_PLUGIN_SYNC_VAR: &str = "ATLAS_CURATED_PLUGIN_SYNC";
-
-fn set_curated_plugin_sync_gate(enabled: bool) {
-    if enabled {
-        std::env::set_var(CURATED_PLUGIN_SYNC_VAR, "1");
-    } else {
-        std::env::remove_var(CURATED_PLUGIN_SYNC_VAR);
     }
 }
 
@@ -312,16 +287,6 @@ mod tests {
         let mut settings = AppSettings::default();
         settings.share_telemetry = !settings.share_telemetry;
         on_both_paths(&settings, &Effect::TelemetryGate(settings.share_telemetry));
-    }
-
-    #[test]
-    fn curated_plugin_sync_sets_the_engine_gate() {
-        let mut settings = AppSettings::default();
-        settings.curated_plugin_sync = !settings.curated_plugin_sync;
-        on_both_paths(
-            &settings,
-            &Effect::CuratedPluginSync(settings.curated_plugin_sync),
-        );
     }
 
     #[test]
@@ -442,15 +407,14 @@ mod tests {
             match effect {
                 Effect::TelemetryGate(_) => 0,
                 Effect::TelemetryIdentity { .. } => 1,
-                Effect::CuratedPluginSync(_) => 2,
-                Effect::WindowBackground { .. } => 3,
-                Effect::AppIcon(_) => 4,
-                Effect::InstructionSync(_) => 5,
-                Effect::AtlasOnlyMemory(_) => 6,
-                Effect::KeepAwake(_) => 7,
+                Effect::WindowBackground { .. } => 2,
+                Effect::AppIcon(_) => 3,
+                Effect::InstructionSync(_) => 4,
+                Effect::AtlasOnlyMemory(_) => 5,
+                Effect::KeepAwake(_) => 6,
             }
         }
-        const SLOTS: usize = 8;
+        const SLOTS: usize = 7;
         let settings = AppSettings::default();
         let mut rows = [0usize; SLOTS];
         for wiring in WIRING {
@@ -459,37 +423,30 @@ mod tests {
         assert_eq!(rows, [1; SLOTS], "each effect has exactly one row");
     }
 
-    /// The two effects whose target is process-wide, observed for real: the
-    /// environment variable the engine reads, and the flag an agent launch
-    /// reads. One test, because both targets are shared by the whole test
-    /// process; each is put back afterwards. The command-seam tests commit
-    /// settings through a real app and so write both too: the lock keeps the
-    /// two apart.
+    /// The effect whose target is process-wide, observed for real: the flag an
+    /// agent launch reads. It is shared by the whole test process, so it is put
+    /// back afterwards. The command-seam tests commit settings through a real
+    /// app and so write it too: the lock keeps the two apart.
     #[test]
-    fn process_wide_effects_reach_their_targets_on_both_paths() {
+    fn a_process_wide_effect_reaches_its_target_on_both_paths() {
         let _env = crate::command_seam::process_env();
-        let gate = || std::env::var(CURATED_PLUGIN_SYNC_VAR).ok();
-        let gate_before = gate();
         let memory_before = atlas_agent_servers::atlas_only_memory();
 
         for when in [BOOT, CHANGED] {
             for on in [true, false, true] {
                 let settings = AppSettings {
-                    curated_plugin_sync: on,
-                    atlas_only_memory: !on,
+                    atlas_only_memory: on,
                     ..AppSettings::default()
                 };
                 let applied = effects(&settings, when)
                     .iter()
                     .filter(|effect| effect.apply_process_wide())
                     .count();
-                assert_eq!(applied, 2, "at {when:?}");
-                assert_eq!(gate().as_deref(), on.then_some("1"), "at {when:?}");
-                assert_eq!(atlas_agent_servers::atlas_only_memory(), !on);
+                assert_eq!(applied, 1, "at {when:?}");
+                assert_eq!(atlas_agent_servers::atlas_only_memory(), on, "at {when:?}");
             }
         }
 
-        set_curated_plugin_sync_gate(gate_before.is_some());
         atlas_agent_servers::set_atlas_only_memory(memory_before);
     }
 }

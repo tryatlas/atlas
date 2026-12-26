@@ -70,7 +70,7 @@ describe("cardState", () => {
   });
 
   it("offers Install for everything else", () => {
-    // The catalog only carries the native agent, installs and detections, so a
+    // The catalog only carries installs and detections, so a
     // plain not-installed registry entry has NO catalog entry at all.
     expect(cardState(listed(), undefined)).toBe("install");
     expect(cardState(listed(), catalog("npx"))).toBe("install");
@@ -134,15 +134,6 @@ describe("marketplaceCards", () => {
     expect(marketplaceCards([], catalogById)).toHaveLength(1);
     const asListed = [listed({ id: "claude-code-ts" })];
     expect(marketplaceCards(asListed, catalogById).map((c) => c.id)).toEqual(["claude-code-ts"]);
-  });
-
-  it("leaves the native agent out — it is not a marketplace agent", () => {
-    // The native agent is in-process. There is nothing to install and nothing to remove.
-    const cards = marketplaceCards(
-      [],
-      index([{ id: "atlas-agent", kind: "native", source: "in-process" }]),
-    );
-    expect(cards).toEqual([]);
   });
 });
 

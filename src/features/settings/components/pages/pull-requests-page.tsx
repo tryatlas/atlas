@@ -7,7 +7,6 @@
  * what reads them (the watch, the link handler) acts across projects.
  */
 
-import { NATIVE_AGENT_ID } from "@/types/agent";
 import { useAgentRegistryStore } from "@/features/agents/stores/agent-registry-store";
 import { useSettingsStore } from "../../stores/settings-store";
 import { useScopedSetting } from "../../lib/use-scoped-setting";
@@ -137,7 +136,7 @@ export function PullRequestsPage() {
 function useGuideAgentId(): string {
   const own = useScopedSetting("pullRequestGuideAgent").value.trim();
   const fallback = useScopedSetting("defaultAgent").value.trim();
-  return own || fallback || NATIVE_AGENT_ID;
+  return own || fallback;
 }
 
 function GuideAgentSelect() {
@@ -147,15 +146,11 @@ function GuideAgentSelect() {
   // The primitive signature, not the arrays: see the store's header.
   useAgentRegistryStore((s) => s.signature);
   const catalog = useAgentRegistryStore.getState().catalog;
-  const name = (id: string) =>
-    id === NATIVE_AGENT_ID
-      ? "Atlas Agent"
-      : (catalog.find((entry) => entry.agentType === id)?.name ?? id);
+  const name = (id: string) => catalog.find((entry) => entry.agentType === id)?.name ?? id;
   const options = [
-    { value: "", label: `Default agent (${name(defaultAgent || NATIVE_AGENT_ID)})` },
-    { value: NATIVE_AGENT_ID, label: "Atlas Agent" },
+    { value: "", label: defaultAgent ? `Default agent (${name(defaultAgent)})` : "Default agent" },
     ...catalog
-      .filter((entry) => entry.installed && entry.agentType !== NATIVE_AGENT_ID)
+      .filter((entry) => entry.installed)
       .map((entry) => ({ value: entry.agentType, label: entry.name })),
   ];
   if (!options.some((option) => option.value === scoped.value)) {

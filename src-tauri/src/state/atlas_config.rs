@@ -433,13 +433,6 @@ pub struct AppSettings {
     /// Auto-update master switch. See `crate::commands::updater`.
     #[serde(default = "default_true")]
     pub auto_update: bool,
-    /// Let the Atlas Agent's engine sync OpenAI's curated plugin catalogue
-    /// (github.com/openai/plugins) from GitHub when it starts. Off by default:
-    /// it is a network fetch at every launch, and it was failing with HTTP
-    /// 429. Reaches the in-process engine as `ATLAS_CURATED_PLUGIN_SYNC` —
-    /// see `commands::atlas_config::apply_curated_plugin_sync_gate`.
-    #[serde(default)]
-    pub curated_plugin_sync: bool,
     /// Mirror the active project's convention files (`CLAUDE.md`,
     /// `.claude/rules/`) into a marked block of its `AGENTS.md`, kept current
     /// as they change, for any agent that reads `AGENTS.md`. Off by default:
@@ -457,12 +450,12 @@ pub struct AppSettings {
     /// inserts a newline. Cmd/Ctrl+Enter always sends regardless.
     #[serde(default = "default_true")]
     pub enter_to_send: bool,
-    /// Let Atlas Agent act on the window through the UI tool server
+    /// Let an agent act on the window through the UI tool server
     /// (ADR-0012). Off: sessions are not offered the server and every call in
     /// a running one is refused. Default ON.
     #[serde(default = "default_true")]
     pub agent_ui_navigation: bool,
-    /// Let Atlas Agent act in the organisation the session's Project is bound
+    /// Let an agent act in the organisation the session's Project is bound
     /// to, through the organisation tool server (ADR-0014). Off: sessions are
     /// not offered the server and every call in a running one is refused.
     /// Default ON.
@@ -547,9 +540,9 @@ pub struct AppSettings {
     /// frontend keeps it). Default ON; `default_agent` is the fallback.
     #[serde(default = "default_true")]
     pub new_session_uses_last_agent: bool,
-    /// The agent a new chat starts with: `atlas-agent` or an installed ACP
-    /// agent's id. One that isn't installed falls back to Atlas Agent.
-    #[serde(default = "default_agent")]
+    /// The agent a new chat starts with: an installed agent's id. Empty, or
+    /// one that isn't installed, uses the first installed agent.
+    #[serde(default)]
     pub default_agent: String,
     /// Chat column width.
     #[serde(default)]
@@ -706,10 +699,6 @@ pub fn default_embedding_model() -> String {
     "all-MiniLM-L6-v2".to_string()
 }
 
-pub fn default_agent() -> String {
-    "atlas-agent".to_string()
-}
-
 pub const DEFAULT_FONT_SIZE: u32 = 13;
 pub const MIN_FONT_SIZE: u32 = 8;
 pub const MAX_FONT_SIZE: u32 = 32;
@@ -769,7 +758,6 @@ impl Default for AppSettings {
             git_auto_fetch: true,
             keep_awake_while_running: false,
             auto_update: true,
-            curated_plugin_sync: false,
             instruction_sync: false,
             updater_ignored_version: None,
             enter_to_send: true,
@@ -797,7 +785,7 @@ impl Default for AppSettings {
             confirm_quit_while_running: true,
             continue_sessions_after_restart: true,
             new_session_uses_last_agent: true,
-            default_agent: default_agent(),
+            default_agent: String::new(),
             chat_width: ChatWidth::default(),
             word_wrap: true,
             sidebar_sort: SidebarSort::default(),
@@ -1020,12 +1008,6 @@ pub fn validate(settings: &AppSettings) -> Result<(), ValidationIssue> {
                     .to_string(),
             });
         }
-    }
-    if settings.default_agent.trim().is_empty() {
-        return Err(ValidationIssue {
-            key: "defaultAgent",
-            message: "must not be empty; use \"atlas-agent\" for Atlas Agent".to_string(),
-        });
     }
     // An editor id is matched against the detected list, never run; anything
     // but a plain id cannot match one, so it is a typo worth reporting.
@@ -1336,7 +1318,6 @@ pub struct SettingsPatch {
     pub git_auto_fetch: Option<bool>,
     pub keep_awake_while_running: Option<bool>,
     pub auto_update: Option<bool>,
-    pub curated_plugin_sync: Option<bool>,
     pub instruction_sync: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub updater_ignored_version: Option<Option<String>>,
@@ -1472,9 +1453,6 @@ impl SettingsPatch {
         }
         if let Some(v) = self.auto_update {
             settings.auto_update = v;
-        }
-        if let Some(v) = self.curated_plugin_sync {
-            settings.curated_plugin_sync = v;
         }
         if let Some(v) = self.instruction_sync {
             settings.instruction_sync = v;
@@ -1619,7 +1597,6 @@ impl SettingsPatch {
         set_bool!(git_auto_fetch, "gitAutoFetch");
         set_bool!(keep_awake_while_running, "keepAwakeWhileRunning");
         set_bool!(auto_update, "autoUpdate");
-        set_bool!(curated_plugin_sync, "curatedPluginSync");
         set_bool!(instruction_sync, "instructionSync");
         set_bool!(remember_before_switch, "rememberBeforeSwitch");
         set_bool!(enter_to_send, "enterToSend");
@@ -2841,7 +2818,6 @@ someFutureKey = \"left alone\"
             git_auto_fetch: Some(!defaults.git_auto_fetch),
             keep_awake_while_running: Some(!defaults.keep_awake_while_running),
             auto_update: Some(!defaults.auto_update),
-            curated_plugin_sync: Some(!defaults.curated_plugin_sync),
             instruction_sync: Some(!defaults.instruction_sync),
             updater_ignored_version: Some(Some("9.9.9".to_string())),
             enter_to_send: Some(!defaults.enter_to_send),
