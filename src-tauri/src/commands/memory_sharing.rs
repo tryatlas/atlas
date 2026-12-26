@@ -43,8 +43,8 @@ const DEFAULT_FROM_EXTERNAL_SESSIONS: bool = false;
 ///
 /// The same preference picks the extractor's model
 /// (`super::memory_extract::route_for`): `provider` → this BYOK provider and
-/// model; `local` → no extraction (reserved); anything else (`raw`, the
-/// default, or `gateway`) → the Atlas gateway when signed in.
+/// model; anything else (`raw`, the default, or the reserved `local`) → no
+/// extraction: Atlas runs no model of its own (ADR-0032).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SummarizerPref {

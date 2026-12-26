@@ -7,17 +7,17 @@
 //! - **whether it runs** — only while sharing is on for the project;
 //! - **which model** ([`route_for`], from the summariser preference file):
 //!   `provider` → the user's BYOK provider and model; `local` → nothing yet (the
-//!   slot stays reserved); anything else — `gateway`, the default `raw`, a file
-//!   that does not exist — → the Atlas gateway, when the user is signed in. Not
-//!   signed in and no BYOK provider chosen means no pass, silently;
+//!   slot stays reserved); anything else — the default `raw`, a file that does
+//!   not exist — means no pass, silently. Atlas runs no model of its own
+//!   (ADR-0032);
 //! - **where the entries go** — [`SharedMemoryStore::record_extracted`]: source
 //!   `extractor`, the model's confidence, redaction and dedup in the record,
 //!   an event in the log (the Shared tab shows it) and a memory-changed
 //!   announcement. The retrieval index is nudged afterwards by the caller.
 //!
 //! The model is behind [`ExtractionModel`] so tests drive every path with a
-//! fake; [`AppExtractionModel`] is the real one (the gateway over the account
-//! token, or the BYOK one-shot completion the handoff summariser uses).
+//! fake; [`AppExtractionModel`] is the real one (the BYOK one-shot completion
+//! the handoff summariser uses).
 //!
 //! It runs at turn finished (gated) and once at session end. The session's
 //! turns are gone from the host by the time its end is reported, so each
@@ -26,14 +26,13 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use atlas_memory::extract::{self, Trigger};
 use atlas_memory::TranscriptTurn;
 use parking_lot::Mutex;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 use super::memory_sharing::{MemorySharingState, SummarizerPref};
 use super::shared_memory::{SharedMemoryStore, Writer};
@@ -43,44 +42,6 @@ use super::shared_memory::{SharedMemoryStore, Writer};
 /// background queue.
 const EXTRACT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How long background calls stay off the gateway after one was abandoned.
-///
-/// The gateway reserves one of the user's concurrency slots (four) before it
-/// calls the provider, and frees it when the request settles. A non-streamed
-/// request the client stops waiting for does not settle early: the slot stays
-/// held until the provider answers or the reservation's TTL sweeps it — 15
-/// minutes, `RESERVATION_TTL_MS` in the server's `apps/ai/src/gate.ts`. So
-/// every timed-out pass took a slot from the user for up to that long, and
-/// four in a row (a slow model, one pass per finished turn) left the user's
-/// own turns answered `429 Too many requests in flight`. Waiting out the TTL
-/// keeps background work to at most one stranded slot.
-const STRANDED_HOLD: Duration = Duration::from_secs(15 * 60);
-
-/// How long background calls stay off the gateway after it answered `429`:
-/// the slots are in use — by the user's own turns, most likely — and a
-/// memory pass is the one caller that can always wait.
-const REFUSED_HOLD: Duration = Duration::from_secs(2 * 60);
-
-/// The first pause after the gateway failed (a `5xx`, or no connection at all),
-/// doubled for every further failure in a row up to [`FAILED_MAX_HOLD`]. Without
-/// it each finished turn re-sent the same excerpt into an outage: 167 `502`s in
-/// one log, retries under 5 s apart.
-const FAILED_BASE_HOLD: Duration = Duration::from_secs(30);
-const FAILED_MAX_HOLD: Duration = Duration::from_secs(30 * 60);
-
-/// The pause after the `failures`-th consecutive failure (1-based).
-fn failure_hold(failures: u32) -> Duration {
-    let doublings = failures.saturating_sub(1).min(16);
-    FAILED_BASE_HOLD
-        .saturating_mul(1u32 << doublings)
-        .min(FAILED_MAX_HOLD)
-}
-
-/// The start of the error a gateway call returns while background calls are
-/// paused ([`GatewayGate`]). Not a failure: the pass is skipped and its turns
-/// are read by a later one.
-pub const GATEWAY_PAUSED: &str = "background gateway calls are paused";
-
 /// How long after a session's end a turn job from it still counts as that
 /// session's last turn (the two are queued from different threads, so the
 /// end can be handled a moment before its last turn).
@@ -89,24 +50,22 @@ const LATE_TURN_WINDOW: Duration = Duration::from_secs(120);
 /// Which model one pass asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
-    /// The Atlas gateway, over the signed-in account.
-    Gateway,
     /// The user's own provider key (the summariser preference's `provider`).
     Byok { provider: String, model: String },
 }
 
-/// The model a pass asks, from the project's summariser preference and whether
-/// the user is signed in. `None` = no pass.
-pub fn route_for(pref: &SummarizerPref, signed_in: bool) -> Option<Route> {
+/// The model a pass asks, from the project's summariser preference.
+/// `None` = no pass.
+pub fn route_for(pref: &SummarizerPref) -> Option<Route> {
     match pref.mode.as_str() {
         "provider" => (!pref.provider.is_empty() && !pref.model.is_empty()).then(|| Route::Byok {
             provider: pref.provider.clone(),
             model: pref.model.clone(),
         }),
-        // Reserved: an on-device model is a future mode, and choosing it must
-        // not send the transcript anywhere in the meantime.
-        "local" => None,
-        _ => signed_in.then_some(Route::Gateway),
+        // `local` is reserved: an on-device model is a future mode, and
+        // choosing it must not send the transcript anywhere in the meantime.
+        // Everything else names no model, and Atlas has none of its own.
+        _ => None,
     }
 }
 
@@ -115,8 +74,6 @@ pub type Completion<'a> = Pin<Box<dyn Future<Output = Result<String, String>> + 
 
 /// The model the extractor asks. Injected so tests are deterministic.
 pub trait ExtractionModel: Send + Sync {
-    /// Whether an Atlas account is signed in (the gateway is usable).
-    fn signed_in(&self) -> bool;
     /// One completion of `prompt` on `route`.
     fn complete(&self, route: Route, prompt: String) -> Completion<'_>;
 }
@@ -275,7 +232,7 @@ impl Extractor {
         if !sharing.is_enabled(cwd) {
             return None;
         }
-        route_for(&sharing.summarizer_pref(cwd), self.model.signed_in())
+        route_for(&sharing.summarizer_pref(cwd))
     }
 
     async fn run(
@@ -351,15 +308,9 @@ impl Extractor {
         .await;
         let found = match found {
             Ok(found) => found,
-            Err(e) if e.to_string().starts_with(GATEWAY_PAUSED) => {
-                // Skipped, not failed: the counters are untouched, so a later
-                // pass (or the catch-up) reads these turns.
-                tracing::debug!(target: "atlas::shared_memory", "extraction pass skipped: {e}");
-                return (false, 0);
-            }
             Err(e) => {
-                // Warn, not debug: a pass that keeps failing (the gateway
-                // unreachable, no model for the org) is otherwise invisible,
+                // Warn, not debug: a pass that keeps failing (the provider
+                // unreachable, a bad key) is otherwise invisible,
                 // and memory silently stops growing.
                 tracing::warn!(target: "atlas::shared_memory", "extraction pass failed: {e:#}");
                 return (false, 0);
@@ -722,157 +673,20 @@ fn mcp_server(token: &str, dotted: bool) -> Option<&str> {
     (ident(server) && ident(tool) && !tool.bytes().all(|b| b.is_ascii_digit())).then_some(server)
 }
 
-// ── The gateway's share for background calls ─────────────────────────────────
-
-/// Keeps background model calls (extraction, dreams) from using up the
-/// gateway's per-user concurrency slots, which the user's own turns need.
-///
-/// One call at a time, and none for a while after a call was abandoned
-/// ([`STRANDED_HOLD`]) or refused ([`REFUSED_HOLD`]). Process-wide: every
-/// project's passes share one account's slots.
-#[derive(Default)]
-pub struct GatewayGate {
-    busy: AtomicBool,
-    closed_until: Mutex<Option<Instant>>,
-    /// Failures ([`Outcome::Failed`]) in a row; any answer resets it.
-    failures: AtomicU32,
-}
-
-impl GatewayGate {
-    /// A permit for one call, or `None` while a call is in flight or the gate
-    /// is closed.
-    fn enter(self: &Arc<Self>) -> Option<GatewayPermit> {
-        self.enter_at(Instant::now())
-    }
-
-    fn enter_at(self: &Arc<Self>, now: Instant) -> Option<GatewayPermit> {
-        if self.closed_until.lock().is_some_and(|until| now < until) {
-            return None;
-        }
-        if self.busy.swap(true, Ordering::AcqRel) {
-            return None;
-        }
-        Some(GatewayPermit {
-            gate: self.clone(),
-            outcome: None,
-        })
-    }
-
-    /// Closed until `until`, never shortening a longer closure.
-    fn close_until(&self, until: Instant) {
-        let mut closed = self.closed_until.lock();
-        if closed.is_none_or(|current| current < until) {
-            *closed = Some(until);
-        }
-    }
-}
-
-/// How a permitted call ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Outcome {
-    /// The gateway answered, or the request never reached it: no slot held.
-    Settled,
-    /// The gateway answered `429`.
-    Refused,
-    /// The gateway answered `5xx`, or could not be reached: back off,
-    /// exponentially in the run of failures ([`failure_hold`]).
-    Failed,
-}
-
-/// One background call's turn at the gateway. A permit dropped without an
-/// outcome is an abandoned request — its future was dropped by a caller's
-/// timeout, or the HTTP client gave up mid-request — and closes the gate for
-/// [`STRANDED_HOLD`].
-struct GatewayPermit {
-    gate: Arc<GatewayGate>,
-    outcome: Option<Outcome>,
-}
-
-impl GatewayPermit {
-    fn finish(mut self, outcome: Outcome) {
-        self.outcome = Some(outcome);
-    }
-}
-
-impl Drop for GatewayPermit {
-    fn drop(&mut self) {
-        if matches!(self.outcome, Some(Outcome::Settled | Outcome::Refused)) {
-            self.gate.failures.store(0, Ordering::Release);
-        }
-        let (hold, why) = match self.outcome {
-            Some(Outcome::Settled) => (None, ""),
-            Some(Outcome::Refused) => (
-                Some(REFUSED_HOLD),
-                "the gateway is at its concurrency limit",
-            ),
-            Some(Outcome::Failed) => {
-                let failures = self.gate.failures.fetch_add(1, Ordering::AcqRel) + 1;
-                (
-                    Some(failure_hold(failures)),
-                    "the gateway failed; backing off",
-                )
-            }
-            None => (
-                Some(STRANDED_HOLD),
-                "an abandoned call may still hold a gateway slot",
-            ),
-        };
-        if let Some(hold) = hold {
-            tracing::warn!(
-                target: "atlas::shared_memory",
-                "background gateway calls paused for {}s: {why}",
-                hold.as_secs()
-            );
-            self.gate.close_until(Instant::now() + hold);
-        }
-        self.gate.busy.store(false, Ordering::Release);
-    }
-}
-
-/// Why a gateway call failed, as far as its slot is concerned.
-enum GatewayFailure {
-    /// Sent, but no answer arrived: the request may still hold its slot.
-    Abandoned(String),
-    /// `429`: the user's concurrency slots are all in use.
-    Refused(String),
-    /// `5xx`, or the connection itself failed: the gateway is unwell, and
-    /// asking again at once only adds to it.
-    Failed(String),
-    /// Failed before the request went out, or the gateway answered with an
-    /// error. Either way no slot is left held.
-    Other(String),
-}
-
 // ── The real model ───────────────────────────────────────────────────────────
 
-/// The app's models: the Atlas gateway over the signed-in account, or the
-/// user's BYOK provider.
+/// The app's model: the user's BYOK provider.
 pub struct AppExtractionModel {
     app: AppHandle,
-    gate: Arc<GatewayGate>,
 }
 
 impl AppExtractionModel {
     pub fn new(app: AppHandle) -> Self {
-        Self {
-            app,
-            gate: Arc::default(),
-        }
+        Self { app }
     }
 }
 
 impl ExtractionModel for AppExtractionModel {
-    fn signed_in(&self) -> bool {
-        self.app
-            .try_state::<super::auth::AuthState>()
-            .is_some_and(|auth| {
-                matches!(
-                    auth.core().snapshot(),
-                    crate::auth::AuthSnapshot::SignedIn { .. }
-                )
-            })
-    }
-
     fn complete(&self, route: Route, prompt: String) -> Completion<'_> {
         Box::pin(async move {
             match route {
@@ -880,123 +694,9 @@ impl ExtractionModel for AppExtractionModel {
                     super::memory_summarize::run_completion(&self.app, prompt, &provider, &model)
                         .await
                 }
-                Route::Gateway => {
-                    let Some(permit) = self.gate.enter() else {
-                        return Err(format!("{GATEWAY_PAUSED} to leave its slots to your turns"));
-                    };
-                    // A caller's timeout drops this future, and the permit
-                    // with it, before an outcome is set: abandoned.
-                    match gateway_completion(&self.app, prompt).await {
-                        Ok(answer) => {
-                            permit.finish(Outcome::Settled);
-                            Ok(answer)
-                        }
-                        Err(GatewayFailure::Refused(e)) => {
-                            permit.finish(Outcome::Refused);
-                            Err(e)
-                        }
-                        Err(GatewayFailure::Failed(e)) => {
-                            permit.finish(Outcome::Failed);
-                            Err(e)
-                        }
-                        Err(GatewayFailure::Abandoned(e)) => {
-                            drop(permit);
-                            Err(e)
-                        }
-                        Err(GatewayFailure::Other(e)) => {
-                            permit.finish(Outcome::Settled);
-                            Err(e)
-                        }
-                    }
-                }
             }
         })
     }
-}
-
-/// One non-streamed chat completion on the gateway, on the model the gateway
-/// lists first for this account (the native agent's default).
-async fn gateway_completion(app: &AppHandle, prompt: String) -> Result<String, GatewayFailure> {
-    use atlas_native_agent::engine::catalog_cache::{project, resolve};
-    use atlas_native_agent::engine::config::GATEWAY_BASE_URL;
-    use atlas_native_agent::engine::{EngineHome, GatewayCatalogueFetcher, SystemClock};
-    use GatewayFailure::{Abandoned, Failed, Other, Refused};
-
-    let core = app
-        .try_state::<super::auth::AuthState>()
-        .ok_or_else(|| Other("auth is not ready".into()))?
-        .core();
-    let org = match core.snapshot() {
-        crate::auth::AuthSnapshot::SignedIn { active_org_id, .. } => active_org_id,
-        _ => return Err(Other("not signed in".into())),
-    };
-    let token = core
-        .mint_access_token()
-        .await
-        .map_err(|e| Other(format!("no account token: {e:?}")))?;
-
-    let config_dir = app
-        .path()
-        .app_config_dir()
-        .map_err(|e| Other(e.to_string()))?;
-    let home = EngineHome::under_config_dir(&config_dir);
-    let fetcher = GatewayCatalogueFetcher::registered(GATEWAY_BASE_URL);
-    let catalogue = resolve(home.path(), &fetcher, &SystemClock, false)
-        .await
-        .map_err(|e| Other(e.to_string()))?;
-    let model = project(catalogue.cache())
-        .ok_or_else(|| Other("the gateway lists no model this account may use".into()))?
-        .default_model;
-
-    let url = format!(
-        "{}/chat/completions",
-        GATEWAY_BASE_URL.trim_end_matches('/')
-    );
-    let mut request = reqwest::Client::new()
-        .post(&url)
-        .bearer_auth(&token)
-        .timeout(EXTRACT_TIMEOUT)
-        .json(&serde_json::json!({
-            "model": model,
-            "messages": [{ "role": "user", "content": prompt }],
-            "stream": false,
-        }));
-    // Bill the org the user is working in, as every gateway request does.
-    if let Some(org) = org {
-        request = request.header("atlas-org", org);
-    }
-    // A request that was sent and then failed — the timeout above, a reset —
-    // may still hold its slot on the gateway; only one that never connected
-    // certainly does not.
-    let in_transit = |e: reqwest::Error| {
-        if e.is_connect() {
-            Failed(e.to_string())
-        } else {
-            Abandoned(e.to_string())
-        }
-    };
-    let response = request.send().await.map_err(in_transit)?;
-    let status = response.status();
-    let body = response.text().await.map_err(in_transit)?;
-    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        return Err(Refused(format!("the gateway answered {status}")));
-    }
-    if status.is_server_error() {
-        return Err(Failed(format!("the gateway answered {status}")));
-    }
-    if !status.is_success() {
-        return Err(Other(format!("the gateway answered {status}")));
-    }
-    completion_text(&body).ok_or_else(|| Other("the gateway's answer had no message".into()))
-}
-
-/// The assistant text of a chat-completions response body.
-fn completion_text(body: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(body).ok()?;
-    value
-        .pointer("/choices/0/message/content")
-        .and_then(|c| c.as_str())
-        .map(str::to_string)
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
@@ -1015,17 +715,15 @@ mod tests {
         {"kind":"architecture","content":"Server components render the todo list","confidence":0.6}
     ]}"#;
 
-    /// A fake gateway / provider: answers every call with [`CANNED`] and
-    /// records which route each call took.
+    /// A fake provider: answers every call with [`CANNED`] and records which
+    /// route each call took.
     struct FakeModel {
-        signed_in: bool,
         calls: Mutex<Vec<Route>>,
     }
 
     impl FakeModel {
-        fn new(signed_in: bool) -> Arc<Self> {
+        fn new() -> Arc<Self> {
             Arc::new(Self {
-                signed_in,
                 calls: Mutex::new(Vec::new()),
             })
         }
@@ -1035,9 +733,6 @@ mod tests {
     }
 
     impl ExtractionModel for FakeModel {
-        fn signed_in(&self) -> bool {
-            self.signed_in
-        }
         fn complete(&self, route: Route, _prompt: String) -> Completion<'_> {
             self.calls.lock().push(route);
             Box::pin(async { Ok(CANNED.to_string()) })
@@ -1053,7 +748,17 @@ mod tests {
         heard: Arc<Mutex<Vec<MemoryChanged>>>,
     }
 
-    fn harness(label: &str, signed_in: bool) -> Harness {
+    /// The route [`harness`] configures.
+    fn configured_route() -> Route {
+        Route::Byok {
+            provider: "anthropic".into(),
+            model: "claude-haiku".into(),
+        }
+    }
+
+    /// A project with sharing on. `configured` gives it a BYOK provider, as
+    /// the user would in Settings; without one no pass has a model to ask.
+    fn harness(label: &str, configured: bool) -> Harness {
         let dir =
             std::env::temp_dir().join(format!("atlas-extract-{label}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1063,13 +768,17 @@ mod tests {
             let heard = heard.clone();
             Arc::new(move |c: &MemoryChanged| heard.lock().push(c.clone()))
         });
-        let model = FakeModel::new(signed_in);
+        let model = FakeModel::new();
+        let project = dir.to_string_lossy().into_owned();
+        if configured {
+            set_pref(&project, "provider", "anthropic", "claude-haiku");
+        }
         Harness {
             extractor: Extractor::new(memory.clone(), model.clone()),
             memory,
             sharing: MemorySharingState::new(),
             model,
-            project: dir.to_string_lossy().into_owned(),
+            project,
             heard,
         }
     }
@@ -1106,15 +815,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_long_session_without_byok_yields_entries_through_the_gateway() {
-        let h = harness("gateway", true);
+    async fn a_long_session_yields_entries_through_the_configured_provider() {
+        let h = harness("provider", true);
         let recorded = h
             .extractor
             .turn_finished(&h.sharing, &h.project, &writer(), session(26))
             .await;
 
         assert_eq!(recorded, 4);
-        assert_eq!(h.model.calls(), vec![Route::Gateway]);
+        assert_eq!(h.model.calls(), vec![configured_route()]);
         // The Shared tab's state shows them.
         let state = h.memory.get_state(&h.project);
         assert_eq!(state.decisions.len(), 1);
@@ -1217,8 +926,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn not_signed_in_without_byok_extraction_does_not_run() {
-        let h = harness("signed-out", false);
+    async fn without_a_configured_provider_extraction_does_not_run() {
+        let h = harness("unconfigured", false);
         h.extractor
             .turn_finished(&h.sharing, &h.project, &writer(), session(26))
             .await;
@@ -1255,35 +964,25 @@ mod tests {
             provider: provider.into(),
             model: model.into(),
         };
+        assert_eq!(route_for(&SummarizerPref::default()), None);
         assert_eq!(
-            route_for(&SummarizerPref::default(), true),
-            Some(Route::Gateway)
+            route_for(&pref("gateway", "", "")),
+            None,
+            "the retired gateway mode names no model"
         );
         assert_eq!(
-            route_for(&pref("gateway", "", ""), true),
-            Some(Route::Gateway)
-        );
-        assert_eq!(route_for(&SummarizerPref::default(), false), None);
-        assert_eq!(
-            route_for(&pref("provider", "openai", "gpt"), false),
+            route_for(&pref("provider", "openai", "gpt")),
             Some(Route::Byok {
                 provider: "openai".into(),
                 model: "gpt".into()
             })
         );
         assert_eq!(
-            route_for(&pref("provider", "", ""), true),
+            route_for(&pref("provider", "", "")),
             None,
             "provider chosen but not configured"
         );
-        assert_eq!(route_for(&pref("local", "", ""), true), None);
-    }
-
-    #[test]
-    fn the_gateway_answer_is_read_from_the_first_choice() {
-        let body = r#"{"choices":[{"message":{"role":"assistant","content":"{\"entries\":[]}"}}]}"#;
-        assert_eq!(completion_text(body).as_deref(), Some(r#"{"entries":[]}"#));
-        assert_eq!(completion_text("{}"), None);
+        assert_eq!(route_for(&pref("local", "", "")), None);
     }
 
     /// The end of a session can be handled before its last turn's job (they
@@ -1816,129 +1515,5 @@ mod tests {
             None,
             Some("other")
         )));
-    }
-}
-
-#[cfg(test)]
-mod gateway_gate_tests {
-    use super::*;
-
-    #[test]
-    fn one_background_call_at_a_time() {
-        let gate = Arc::new(GatewayGate::default());
-        let first = gate.enter().expect("an idle gate admits a call");
-        assert!(gate.enter().is_none(), "a second call waits for the first");
-        first.finish(Outcome::Settled);
-        assert!(
-            gate.enter().is_some(),
-            "a settled call frees the gate at once"
-        );
-    }
-
-    #[test]
-    fn an_abandoned_call_closes_the_gate_for_the_reservation_ttl() {
-        let gate = Arc::new(GatewayGate::default());
-        let start = Instant::now();
-        drop(gate.enter().unwrap()); // dropped with no outcome: abandoned
-        assert!(gate.enter_at(start + Duration::from_secs(60)).is_none());
-        assert!(gate
-            .enter_at(start + STRANDED_HOLD - Duration::from_secs(1))
-            .is_none());
-        assert!(gate
-            .enter_at(start + STRANDED_HOLD + Duration::from_secs(1))
-            .is_some());
-    }
-
-    #[test]
-    fn a_refusal_backs_off_briefly() {
-        let gate = Arc::new(GatewayGate::default());
-        let start = Instant::now();
-        gate.enter().unwrap().finish(Outcome::Refused);
-        assert!(gate.enter_at(start + Duration::from_secs(30)).is_none());
-        assert!(gate
-            .enter_at(start + REFUSED_HOLD + Duration::from_secs(1))
-            .is_some());
-    }
-
-    /// N5: a `5xx` used to count as settled, so the next turn re-sent the
-    /// same excerpt at once. Failures back off, doubling, and an answer resets.
-    #[test]
-    fn gateway_failures_back_off_exponentially_and_reset_on_an_answer() {
-        let gate = Arc::new(GatewayGate::default());
-        let start = Instant::now();
-        gate.enter().unwrap().finish(Outcome::Failed);
-        assert!(gate.enter_at(start + Duration::from_secs(1)).is_none());
-        let after_first = start + FAILED_BASE_HOLD + Duration::from_secs(1);
-        let second = gate
-            .enter_at(after_first)
-            .expect("open after the first hold");
-        second.finish(Outcome::Failed);
-        // The second failure holds for twice as long.
-        assert!(gate
-            .enter_at(Instant::now() + FAILED_BASE_HOLD + Duration::from_secs(1))
-            .is_none());
-        assert!(gate
-            .enter_at(Instant::now() + FAILED_BASE_HOLD * 2 + Duration::from_secs(1))
-            .is_some_and(|p| {
-                p.finish(Outcome::Settled);
-                true
-            }));
-        assert_eq!(gate.failures.load(Ordering::Acquire), 0, "an answer resets");
-    }
-
-    #[test]
-    fn failure_hold_doubles_and_is_capped() {
-        assert_eq!(failure_hold(1), FAILED_BASE_HOLD);
-        assert_eq!(failure_hold(2), FAILED_BASE_HOLD * 2);
-        assert_eq!(failure_hold(3), FAILED_BASE_HOLD * 4);
-        assert_eq!(failure_hold(40), FAILED_MAX_HOLD);
-    }
-
-    #[test]
-    fn a_refusal_never_shortens_a_stranded_hold() {
-        let gate = Arc::new(GatewayGate::default());
-        let start = Instant::now();
-        gate.close_until(start + STRANDED_HOLD);
-        gate.close_until(start + REFUSED_HOLD);
-        assert!(gate
-            .enter_at(start + REFUSED_HOLD + Duration::from_secs(1))
-            .is_none());
-    }
-
-    /// A model that never answers, behind the real gate — the shape of the
-    /// production incident: a caller's timeout drops the call mid-flight.
-    struct Hanging {
-        gate: Arc<GatewayGate>,
-    }
-
-    impl ExtractionModel for Hanging {
-        fn signed_in(&self) -> bool {
-            true
-        }
-        fn complete(&self, _route: Route, _prompt: String) -> Completion<'_> {
-            Box::pin(async move {
-                let Some(permit) = self.gate.enter() else {
-                    return Err(format!("{GATEWAY_PAUSED} to leave its slots to your turns"));
-                };
-                std::future::pending::<()>().await;
-                permit.finish(Outcome::Settled);
-                Ok(String::new())
-            })
-        }
-    }
-
-    #[tokio::test]
-    async fn a_timed_out_call_stops_the_next_one_reaching_the_gateway() {
-        let model = Hanging {
-            gate: Arc::default(),
-        };
-        let first = tokio::time::timeout(
-            Duration::from_millis(20),
-            model.complete(Route::Gateway, "p".into()),
-        )
-        .await;
-        assert!(first.is_err(), "the first call times out");
-        let second = model.complete(Route::Gateway, "p".into()).await;
-        assert!(second.unwrap_err().starts_with(GATEWAY_PAUSED));
     }
 }
