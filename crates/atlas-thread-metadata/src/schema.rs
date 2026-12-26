@@ -122,6 +122,7 @@
 //!
 //! Every migration first leaves a copy behind (`Db::open`, via
 //! [`needs_migration`]), so no build is ever the only holder of a history.
+//! `drop_builtin_agent` takes a copy of its own when it has rows to delete.
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -207,7 +208,7 @@ const MIGRATIONS: &[Migration] = &[
         apply: |conn| Ok(conn.execute_batch(OPENED_SESSIONS)?),
     },
     Migration {
-        name: "drop_builtin_agent",
+        name: DROP_BUILTIN_AGENT_NAME,
         apply: |conn| Ok(conn.execute_batch(DROP_BUILTIN_AGENT)?),
     },
 ];
@@ -275,6 +276,21 @@ pub fn needs_migration(conn: &Connection) -> Result<bool> {
         return Ok(false);
     }
     Ok(found != SCHEMA_EPOCH || !pending(conn)?.is_empty())
+}
+
+/// Whether migrating will delete the built-in agent's rows, the caller's cue
+/// that a copy left by an earlier migration is not enough.
+pub fn drops_builtin_agent_rows(conn: &Connection) -> Result<bool> {
+    if !table_exists(conn, "threads")?
+        || !pending(conn)?
+            .iter()
+            .any(|m| m.name == DROP_BUILTIN_AGENT_NAME)
+    {
+        return Ok(false);
+    }
+    Ok(conn
+        .prepare("SELECT 1 FROM threads WHERE agent_id = 'atlas-agent'")?
+        .exists([])?)
 }
 
 pub fn migrate(conn: &Connection) -> Result<()> {
@@ -482,6 +498,9 @@ const V3: &str = "
 DELETE FROM threads WHERE agent_id = 'cersei';
 DELETE FROM backfilled_agents WHERE agent_id = 'cersei';
 ";
+
+/// The ledger name of [`DROP_BUILTIN_AGENT`], and the suffix of its backup.
+pub(crate) const DROP_BUILTIN_AGENT_NAME: &str = "drop_builtin_agent";
 
 /// Drop the rows of the built-in agent, which no longer exists (ADR-0032).
 /// Nothing can resume them, and nothing writes the id any more.
@@ -1162,6 +1181,55 @@ mod tests {
     fn a_new_database_needs_no_backup() {
         let conn = Connection::open_in_memory().unwrap();
         assert!(!needs_migration(&conn).unwrap());
+    }
+
+    /// The copy per version is taken once, so a history migrated before already
+    /// has one, from back then. Dropping the built-in agent's rows takes its
+    /// own copy: the old one does not hold what was written since.
+    #[test]
+    fn dropping_the_builtin_agent_backs_up_even_beside_an_older_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("threads.db");
+        drop(ThreadMetadataStore::open(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "INSERT INTO threads(thread_id, session_id, agent_id, updated_at)
+             VALUES (?1, 'sess-builtin', 'atlas-agent', '2026-05-04T00:00:00+00:00')",
+            [uuid::Uuid::new_v4().as_bytes().to_vec()],
+        )
+        .unwrap();
+        conn.execute(
+            "DELETE FROM schema_migrations WHERE name = 'drop_builtin_agent'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let stale = dir.path().join(format!("threads.db.bak-v{SCHEMA_EPOCH}"));
+        std::fs::write(&stale, "an older copy").unwrap();
+
+        drop(ThreadMetadataStore::open(&path).unwrap());
+
+        let builtin_rows = |db: &std::path::Path| -> i64 {
+            Connection::open(db)
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM threads WHERE agent_id = 'atlas-agent'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(builtin_rows(&path), 0);
+        assert_eq!(
+            builtin_rows(&dir.path().join("threads.db.bak-drop_builtin_agent")),
+            1,
+            "the dropped rows are in a copy taken now"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&stale).unwrap(),
+            "an older copy",
+            "the older copy is kept as it was"
+        );
     }
 
     /// Opening a database that needs migrating leaves a copy of it as it was;
