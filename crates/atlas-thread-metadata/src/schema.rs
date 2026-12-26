@@ -115,6 +115,11 @@
 //! the epoch stays. An older build at this epoch names its columns in every
 //! upsert and so leaves the column alone.
 //!
+//! `drop_builtin_agent` is a data step like V3: Atlas's own agent is gone
+//! (ADR-0032), only its engine could replay its sessions, and so its rows are
+//! dropped rather than left unopenable in the sidebar. The transcripts stay in
+//! the engine's directory on disk, untouched.
+//!
 //! Every migration first leaves a copy behind (`Db::open`, via
 //! [`needs_migration`]), so no build is ever the only holder of a history.
 
@@ -200,6 +205,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "opened_sessions",
         apply: |conn| Ok(conn.execute_batch(OPENED_SESSIONS)?),
+    },
+    Migration {
+        name: "drop_builtin_agent",
+        apply: |conn| Ok(conn.execute_batch(DROP_BUILTIN_AGENT)?),
     },
 ];
 
@@ -474,6 +483,13 @@ DELETE FROM threads WHERE agent_id = 'cersei';
 DELETE FROM backfilled_agents WHERE agent_id = 'cersei';
 ";
 
+/// Drop the rows of the built-in agent, which no longer exists (ADR-0032).
+/// Nothing can resume them, and nothing writes the id any more.
+const DROP_BUILTIN_AGENT: &str = "
+DELETE FROM threads WHERE agent_id = 'atlas-agent';
+DELETE FROM backfilled_agents WHERE agent_id = 'atlas-agent';
+";
+
 /// Session ids the user deleted, so no import brings them back.
 ///
 /// Keyed by session id, not thread id: the thread id is Atlas's and is gone
@@ -584,7 +600,7 @@ mod tests {
         conn.execute(
             "INSERT INTO threads (thread_id, session_id, agent_id, title, title_override, \
                  updated_at, created_at, interacted_at, folder_paths, folder_paths_order, archived) \
-             VALUES (?1, 'sess-1', 'atlas-agent', 'Fix the build', 'My rename', \
+             VALUES (?1, 'sess-1', 'claude-acp', 'Fix the build', 'My rename', \
                  '2026-05-02T00:00:00+00:00', '2026-05-01T00:00:00+00:00', \
                  '2026-05-02T00:00:00+00:00', ?2, ?3, 0)",
             rusqlite::params![SENT.as_slice(), folders.paths, folders.order],
@@ -598,7 +614,7 @@ mod tests {
         .unwrap();
         conn.execute(
             "INSERT INTO threads (thread_id, agent_id, updated_at) \
-             VALUES (?1, 'atlas-agent', '2026-05-03T00:00:00+00:00')",
+             VALUES (?1, 'claude-acp', '2026-05-03T00:00:00+00:00')",
             [DRAFT.as_slice()],
         )
         .unwrap();
@@ -636,7 +652,7 @@ mod tests {
         let path = dir.path().join("threads.db");
         seed_v1(&path);
 
-        let agent = AgentId::new("atlas-agent");
+        let agent = AgentId::new("claude-acp");
         {
             let store = ThreadMetadataStore::open(&path).expect("a V1 store opens");
             let mut threads = store.threads();
@@ -653,7 +669,7 @@ mod tests {
                 sent.session_id.as_ref().map(|s| s.0.to_string()).as_deref(),
                 Some("sess-1")
             );
-            assert_eq!(sent.agent_id.as_str(), "atlas-agent");
+            assert_eq!(sent.agent_id.as_str(), "claude-acp");
             assert_eq!(sent.title.as_deref(), Some("Fix the build"));
             assert_eq!(sent.title_override.as_deref(), Some("My rename"));
             assert!(sent.created_at.is_some() && sent.interacted_at.is_some());
@@ -732,6 +748,32 @@ mod tests {
             marker, 0,
             "the retired id's backfill marker goes with its rows"
         );
+    }
+
+    /// The built-in agent's rows go, and no other agent's (ADR-0032).
+    #[test]
+    fn the_builtin_agents_rows_are_dropped_and_no_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("threads.db");
+        seed_v1(&path);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute(
+                "INSERT INTO threads (thread_id, session_id, agent_id, updated_at) \
+                 VALUES (?1, 'sess-builtin', 'atlas-agent', '2026-05-04T00:00:00+00:00')",
+                [[5u8; 16].as_slice()],
+            )
+            .unwrap();
+        }
+
+        let conn = Connection::open(&path).unwrap();
+        migrate(&conn).unwrap();
+        let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(
+            count("SELECT COUNT(*) FROM threads WHERE agent_id = 'atlas-agent'"),
+            0
+        );
+        assert_eq!(count("SELECT COUNT(*) FROM threads"), 3);
     }
 
     /// A V3 database gains the `branch` column, every existing row reading
