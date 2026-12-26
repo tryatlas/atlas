@@ -8,7 +8,6 @@
 
 import { emit } from "@tauri-apps/api/event";
 import type { Scenario } from "../types";
-import type { Entitlement } from "@/features/chat/stores/ai-grant-store";
 import { diffPreviewOf, unifiedDiff, type PreviewChange } from "../fixtures/diff";
 import { MOCK_PROJECT } from "../project";
 
@@ -100,11 +99,6 @@ export const diffComments: Scenario = {
   name: "diff-comments",
   description: "The large review diff beside the session, where diff lines can be commented on.",
   commands: diffLarge.commands,
-  rawCommands: {
-    // An org with the AI grant: the local-only answer locks the native
-    // agent's composer, and a comment needs a composer to go in.
-    native_agent_entitlement: (): Entitlement => ({ state: "entitled", models: [] }),
-  },
   actions: {
     openFile: async () => {
       const { openFile } = await import("@/lib/open-file");

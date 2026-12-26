@@ -58,7 +58,7 @@ interface MessageInputProps {
   stopping?: boolean;
   /** True while the agent is producing a response. */
   running?: boolean;
-  /** Hard-disable the composer (e.g. Claude Code isn't installed/authed). */
+  /** Hard-disable the composer. */
   disabled?: boolean;
   placeholder?: string;
 }
@@ -212,10 +212,9 @@ export function MessageInput({
   });
 
   // One fixed placeholder, always. The composer used to swap in a queue hint
-  // while a turn ran and a no-grant explanation when AI access was missing;
-  // both restated what the surface above the input already says (the queued
-  // chip, the grant bar), and the swapping read as the composer changing its
-  // mind. The setup pill and grant bar own that messaging.
+  // while a turn ran, which restated what the surface above the input already
+  // says (the queued chip), and the swapping read as the composer changing its
+  // mind.
   const effectivePlaceholder = placeholder;
 
   return (
@@ -236,12 +235,7 @@ export function MessageInput({
           />
         )}
 
-        <ComposerNotices
-          tabId={tabId}
-          agentType={agentType}
-          running={running}
-          grantBarShown={gates.grantBarShown}
-        />
+        <ComposerNotices tabId={tabId} />
 
         {/* Live plan docked on top of the input bar (JetBrains-Air style). */}
 
@@ -301,7 +295,6 @@ export function MessageInput({
           />
           <ComposerTray
             tabId={tabId}
-            agentType={agentType}
             switchableAgent={gates.switchableAgent}
             trayRef={trayRef}
             trayShown={trayShown}

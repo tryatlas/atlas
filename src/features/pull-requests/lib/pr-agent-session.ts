@@ -2,8 +2,8 @@
 // what lands in its composer.
 //
 // The agent is the user's default for the project (`defaultAgentForNewSession`
-// — the `defaultAgent` setting when that agent is installed, the native agent
-// otherwise), named on every action so the user knows who will do the work.
+// — the `defaultAgent` setting when that agent is installed, any installed
+// one otherwise), named on every action so the user knows who will do the work.
 // Nothing here asks an agent what it is: a session is started the same way for
 // every agent (ADR-0002).
 //
@@ -29,7 +29,7 @@ import { emitWindowEvent } from "@/lib/window-events";
 
 export interface ActionAgent {
   agent: SwitchableAgent;
-  /** The name the actions show ("Claude Code", "Atlas Agent", …). */
+  /** The name the actions show ("Claude Code", "Codex", …). */
   label: string;
 }
 

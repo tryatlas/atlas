@@ -1,5 +1,5 @@
 // The `northwind` scenario's "everything else": the app's identity at boot,
-// the capture binding, Usage, chat history, the Atlas Agent's entitlement, the
+// the capture binding, Usage, chat history, the
 // agent catalog and registry, Memory, Skills, and the Settings rows that would
 // otherwise show the default scenario's Acme data.
 //
@@ -32,7 +32,6 @@ import type {
   ThreadRow,
 } from "@/features/chat/lib/history-api";
 import type { PlanRecord } from "@/features/chat/lib/plans";
-import type { Entitlement } from "@/features/chat/stores/ai-grant-store";
 import type { LogEntry, LogSource } from "@/features/log/stores/log-store";
 import type {
   GraphLayout,
@@ -69,7 +68,6 @@ import type { DailyBucket, SessionRow, UsageDashboard } from "@/features/usage/t
 import type { UpdaterSnapshot, UpdateStatus } from "@/features/updater/lib/updater-api";
 import type { AgentCatalog, AgentCatalogEntry } from "@/types/agent-catalog";
 import type { AgentConfigPatch } from "@/features/agents/lib/agent-config-api";
-import type { NativeModelsRefresh } from "@/types/agents";
 import type { MockHandlers, MockResponses, TypedHandlers } from "../types";
 import type { AgentKey, MemoryContent } from "./northwind-content-types";
 import { adoptSession } from "../fake-agent";
@@ -80,7 +78,6 @@ import { NORTHWIND_FILES } from "../fixtures/northwind-repo";
 import { applyAgentConfig } from "../fixtures/skills";
 import { CONTENT } from "./northwind-content";
 import { transcriptOf } from "./northwind-agent";
-import { NORTHWIND_NATIVE_MODELS } from "./northwind-models";
 import { lineStats } from "./northwind-timeline";
 import { northwindFileText, northwindWriteFile } from "./northwind-git";
 import {
@@ -218,7 +215,7 @@ function sessionSummary(sessionId: string): SessionSummary {
     title: known ? c.title : "",
     agent: c.agent,
     model: c.model,
-    source: c.agent === "atlas-agent" ? "atlas-agent" : "acp",
+    source: c.agent === "opencode" ? "opencode" : "acp",
     startedAt: iso(s.startMs),
     updatedAt: iso(s.lastMs),
     lastActivityAt: iso(s.lastMs),
@@ -232,9 +229,9 @@ function sessionSummary(sessionId: string): SessionSummary {
     insertions: edits.reduce((n, step) => n + lineStats(step).insertions, 0),
     deletions: edits.reduce((n, step) => n + lineStats(step).deletions, 0),
     filesTouched: new Set(edits.map((step) => step.path)).size,
-    totalTokens: c.agent === "atlas-agent" ? c.tokens.input + c.tokens.output : 0,
-    inputTokens: c.agent === "atlas-agent" ? c.tokens.input : 0,
-    outputTokens: c.agent === "atlas-agent" ? c.tokens.output : 0,
+    totalTokens: c.agent === "opencode" ? c.tokens.input + c.tokens.output : 0,
+    inputTokens: c.agent === "opencode" ? c.tokens.input : 0,
+    outputTokens: c.agent === "opencode" ? c.tokens.output : 0,
     cacheCreationTokens: c.tokens.cacheWrite,
     cacheReadTokens: c.tokens.cacheRead,
     contextUsed: Math.min(200_000, c.tokens.input + c.tokens.cacheRead / 4),
@@ -304,7 +301,7 @@ const BACKFILL_TITLES = [
 function pickAgent(r: number): { agent: AgentKey; model: string } {
   if (r < 0.55) return { agent: "claude-code", model: "claude-opus-5-5" };
   if (r < 0.8) return { agent: "claude-code", model: "claude-sonnet-5-5" };
-  return { agent: "atlas-agent", model: "claude-sonnet-5-5" };
+  return { agent: "opencode", model: "claude-sonnet-5-5" };
 }
 
 /**
@@ -472,7 +469,7 @@ function usageDashboard(): UsageDashboard {
 const THREAD_AGENT: Record<AgentKey, string> = {
   "claude-code": "claude-code",
   codex: "codex-acp",
-  "atlas-agent": "atlas-agent",
+  opencode: "opencode",
 };
 
 /** `autoSettleAfterDays`' default, in milliseconds. */
@@ -676,7 +673,6 @@ const catalogEntry = (
   installed: true,
   supportsModes: false,
   supportsModels: false,
-  transcript: "none",
   enabled: true,
   displayName: null,
   launch: { command: null, args: [], variables: [] },
@@ -701,24 +697,12 @@ const catalogEntry = (
 
 let catalog: AgentCatalogEntry[] = [
   catalogEntry({
-    id: "atlas-agent",
-    name: "Atlas Agent",
-    description: "Atlas's own agent, running in-process — no subprocess, no install.",
-    version: VERSION,
-    kind: "native",
-    source: "in-process",
-    // In-process: there is no installed-map entry, exactly as Rust reports it.
-    installed: false,
+    id: "opencode",
+    name: "OpenCode",
+    description: "The open source coding agent, speaking ACP over stdio.",
+    version: "1.2.0",
     supportsModes: true,
     supportsModels: true,
-    transcript: "native",
-    enabled: true,
-    displayName: null,
-    launch: null,
-    hiddenModels: [],
-    modelOrder: [],
-    customModels: [],
-    authKinds: ["env_var"],
     supportsRewind: true,
   }),
   catalogEntry({
@@ -792,12 +776,9 @@ if (CODEX_INSTALLED) installAgent("codex-acp");
 function uninstallAgent(id: string): null {
   const entry = registry.find((candidate) => candidate.id === id);
   if (entry) entry.installed = false;
-  catalog = catalog.filter((candidate) => candidate.id !== id || candidate.kind === "native");
+  catalog = catalog.filter((candidate) => candidate.id !== id);
   return null;
 }
-
-/** The gateway's models for the Atlas Agent (ADR-0007). */
-const NATIVE_MODELS = NORTHWIND_NATIVE_MODELS;
 
 // ── Memory ────────────────────────────────────────────────────────────────
 
@@ -805,7 +786,7 @@ const NATIVE_MODELS = NORTHWIND_NATIVE_MODELS;
 const MEMORY_AGENT: Record<AgentKey, string> = {
   "claude-code": "claude",
   codex: "codex",
-  "atlas-agent": "atlas-agent",
+  opencode: "opencode",
 };
 
 const ENTRY_KIND: Record<MemoryContent["kind"], EntryKind> = {
@@ -1294,9 +1275,9 @@ const LOG_SEEDS: LogSeed[] = [
     3,
     "agent",
     "agent-org-action",
-    "atlas-agent org_sessions: by Zuhayer Masud",
+    "opencode org_sessions: by Zuhayer Masud",
     {
-      agent: "atlas-agent",
+      agent: "opencode",
       tool: "org_sessions",
       status: "success",
     },
@@ -1305,9 +1286,9 @@ const LOG_SEEDS: LogSeed[] = [
     4,
     "agent",
     "agent-org-action",
-    "atlas-agent org_inbox: 2 unread",
+    "opencode org_inbox: 2 unread",
     {
-      agent: "atlas-agent",
+      agent: "opencode",
       tool: "org_inbox",
       status: "success",
     },
@@ -1316,9 +1297,9 @@ const LOG_SEEDS: LogSeed[] = [
     35,
     "agent",
     "agent-org-action",
-    "atlas-agent org_members: Northwind",
+    "opencode org_members: Northwind",
     {
-      agent: "atlas-agent",
+      agent: "opencode",
       tool: "org_members",
       status: "success",
     },
@@ -1775,18 +1756,7 @@ export const northwindMiscRawCommands: MockHandlers = {
     return null;
   },
 
-  // ── the Atlas Agent ─────────────────────────────────────────────────────
-  // Northwind is a synced org with AI access: no grant bar over the composer.
-  native_agent_entitlement: (): Entitlement => ({
-    state: "entitled",
-    models: NATIVE_MODELS.map((model) => model.id),
-  }),
-  native_agent_refresh_models: (): NativeModelsRefresh => ({
-    models: NATIVE_MODELS,
-    defaultModel: NATIVE_MODELS[0]!.id,
-    changed: false,
-    reconnected: false,
-  }),
+  // ── sign-in ─────────────────────────────────────────────────────────────
   agents_list_auth_methods: (): AuthMethodWire[] => [
     {
       id: "claude-login",

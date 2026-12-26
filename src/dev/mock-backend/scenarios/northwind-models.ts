@@ -1,6 +1,4 @@
-// The gateway's models for the Atlas Agent in the Northwind scenario
-// (ADR-0007) — one list for both the session snapshot and the picker's
-// Refresh, so the two never disagree on camera.
+// OpenCode's models in the Northwind scenario.
 //
 // Shaped to put every model-picker state on screen: stated providers (the
 // rail), a "New" badge, several legacy models in one provider (the Legacy
@@ -9,7 +7,7 @@
 
 import type { SessionModeInfo } from "@/types/agents";
 
-export const NORTHWIND_NATIVE_MODELS: SessionModeInfo[] = [
+export const NORTHWIND_OPENCODE_MODELS: SessionModeInfo[] = [
   {
     id: "claude-sonnet-5-5",
     name: "Claude Sonnet 5.5",

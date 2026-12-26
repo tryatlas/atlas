@@ -27,7 +27,7 @@ let sessions: Record<string, ChatSession>;
 let pushes: Push[];
 /** Decides how the backend answers a push. Default: it accepts. */
 let answer: (push: Push) => Promise<void>;
-let prefs: { modes: Record<string, string | null>; effort?: string; options: unknown[] };
+let prefs: { modes: Record<string, string | null>; options: unknown[] };
 /** Option values remembered from earlier sessions, per agent. */
 let remembered: Record<string, Record<string, boolean | string>>;
 let refusals: string[];
@@ -74,7 +74,6 @@ beforeEach(() => {
     agents: {
       setMode: record("setMode"),
       setModel: record("setModel"),
-      setEffort: record("setEffort"),
       setConfigOption: (key, configId, value) => {
         expect(key).toEqual(KEY);
         const push: Push = { cmd: "setConfigOption", configId, value };
@@ -92,9 +91,6 @@ beforeEach(() => {
     prefs: {
       saveMode: (agentType, mode) => {
         prefs.modes[agentType] = mode;
-      },
-      saveEffort: (effort) => {
-        prefs.effort = effort;
       },
       saveOption: (agentType, configId, value) => {
         prefs.options.push([agentType, configId, value]);
@@ -222,13 +218,6 @@ describe("a pick the session does not offer", () => {
       },
     ],
     [
-      "the effort level, on a session that is not the native agent's",
-      () => {
-        open("codex");
-        return () => configuration.pick(TAB, KNOBS.effort, "high");
-      },
-    ],
-    [
       "an empty model id",
       () => {
         open("codex", { acpCurrentModel: "sonnet" });
@@ -296,15 +285,15 @@ describe("what is remembered", () => {
   });
 
   it("is not a pick the agent refused", async () => {
-    open("atlas-agent", { nativeEffort: "low" });
+    open("codex", { acpCurrentMode: "auto" });
     answer = async () => {
       throw "no";
     };
 
-    await configuration.pick(TAB, KNOBS.effort, "high");
+    await configuration.pick(TAB, KNOBS.acpMode, "read-only");
 
-    expect(prefs.effort).toBeUndefined();
-    expect(session().nativeEffort).toBe("low");
+    expect(prefs.modes).toEqual({});
+    expect(session().acpCurrentMode).toBe("auto");
     expect(refusals).toEqual(["no"]);
   });
 });
@@ -471,40 +460,39 @@ describe("reapplyRememberedOptions: a session that has just advertised its optio
 
 describe("reapply", () => {
   it("pushes the value a bound session holds, and remembers nothing", async () => {
-    open("atlas-agent", { nativeEffort: "high" });
+    open("codex", { acpCurrentMode: "auto" });
 
-    await configuration.reapply(TAB, KNOBS.effort, "high");
+    await configuration.reapply(TAB, KNOBS.acpMode, "auto");
 
-    expect(pushes).toEqual([{ cmd: "setEffort", value: "high" }]);
-    expect(prefs.effort).toBeUndefined();
+    expect(pushes).toEqual([{ cmd: "setMode", value: "auto" }]);
+    expect(prefs.modes).toEqual({});
   });
 
   it("seeds the composer of a session that is not bound yet, and pushes nothing", async () => {
-    open("atlas-agent", {}, false);
+    open("codex", {}, false);
 
-    await configuration.reapply(TAB, KNOBS.effort, "medium");
+    await configuration.reapply(TAB, KNOBS.model, "opus");
 
-    expect(session().nativeEffort).toBe("medium");
+    expect(session().acpCurrentModel).toBe("opus");
     expect(pushes).toEqual([]);
   });
 
   it("only logs a refusal: the user picked nothing just now", async () => {
-    open("atlas-agent", { nativeEffort: "high" });
+    open("codex", { acpCurrentModel: "opus" });
     answer = async () => {
       throw "no";
     };
 
-    await configuration.reapply(TAB, KNOBS.effort, "high");
+    await configuration.reapply(TAB, KNOBS.model, "opus");
 
     expect(refusals).toEqual([]);
-    expect(session().nativeEffort).toBe("high");
+    expect(session().acpCurrentModel).toBe("opus");
   });
 
   it("does nothing on a session that does not offer the knob", async () => {
-    open("codex");
-    await configuration.reapply(TAB, KNOBS.effort, "high");
+    open("codex", { acpConfigOptions: [] });
+    await configuration.reapply(TAB, KNOBS.option("web"), true);
     expect(pushes).toEqual([]);
-    expect(session().nativeEffort).toBeUndefined();
   });
 });
 
@@ -591,13 +579,6 @@ describe("what a knob decides", () => {
     open("codex");
     await configuration.pick(TAB, KNOBS.model, "opus");
     expect(prefs).toEqual({ modes: {}, options: [] });
-  });
-
-  it("the effort is remembered once, whatever the agent", async () => {
-    open("atlas-agent");
-    await configuration.pick(TAB, KNOBS.effort, "high");
-    expect(pushes).toEqual([{ cmd: "setEffort", value: "high" }]);
-    expect(prefs.effort).toBe("high");
   });
 
   it("an option shows nothing until the agent answers, and is remembered per agent", async () => {

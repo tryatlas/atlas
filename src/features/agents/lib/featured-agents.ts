@@ -1,11 +1,9 @@
 // The short list of agents Atlas puts in front of the user before they have
 // installed anything.
 //
-// Atlas ships no ACP agents (ADR-0002), so a fresh profile can switch to
-// exactly one thing: the native agent. That is correct as a *runtime* rule and
-// terrible as a first impression — the picker looked like Atlas supported one
-// agent. So the switcher markets a handful of popular
-// agents as one-click installs alongside the ones you have.
+// Atlas ships no agents (ADR-0002, ADR-0032), so a fresh profile can run
+// nothing. The empty chat (`suggested-agents.tsx`) and the agent switcher offer
+// a handful of popular agents as one-click installs.
 //
 // This is marketing copy, not capability. Nothing here is spawnable, none of it
 // is special-cased anywhere in the agent stack, and an id that the registry
@@ -39,8 +37,7 @@ export interface FeaturedAgentOffer {
 
 /** Featured agents the user does NOT already have.
  *
- *  Excluded: anything already switchable (installed externals + the native
- *  agent), so an agent moves out of this list the moment it is installed and
+ *  Excluded: anything already installed, so an agent moves out of this list the moment it is installed and
  *  into the list above it. Also excluded: ids the registry listing has never
  *  heard of — offering an install we cannot perform is worse than a short list.
  *

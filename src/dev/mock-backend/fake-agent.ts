@@ -252,7 +252,7 @@ function sessionOrThrow(key: SessionKey): FakeSession {
   return s;
 }
 
-/** The native agent's approval presets, so the composer's mode pill has a
+/** An agent's approval presets, so the composer's mode pill has a
  *  mode to name instead of sitting on "Loading…". */
 const MODES: SessionModeInfo[] = [
   {
@@ -1202,24 +1202,11 @@ export function requestElicitationQuestion(): Promise<void> {
  *  (`__atlasMock.actions.requestSignInElicitation`). */
 export function requestSignInElicitation(): Promise<void> {
   return emit("atlas:agent-elicitation", {
-    agentId: "agent-atlas-agent",
+    agentId: "agent-codex-acp",
     requestId: `signin-elicit-${++seq}`,
     mode: "url",
     message: "Finish signing in in your browser. Your code is WDJB-MJHT.",
     url: "https://example.invalid/device",
-  });
-}
-
-/** The native agent's no-grant state on the composer
- *  (`__atlasMock.actions.aiGrantNoGrant`). */
-export async function aiGrantNoGrant(): Promise<void> {
-  const { useAiGrantStore } = await import("@/features/chat/stores/ai-grant-store");
-  useAiGrantStore.setState({
-    entitlement: {
-      state: "noGrant",
-      message: "Organisation 01JC9Z3Q6V8K2M4N5P7R9T1W3Y has no AI grant.",
-    },
-    dismissed: false,
   });
 }
 
@@ -1329,7 +1316,7 @@ export const agentHandlers: TypedHandlers<AgentResponses> = {
   agents_spawn: ({ pluginId }): AgentInfo => ({
     agent_id: `agent-${pluginId}`,
     spec_id: pluginId,
-    display_name: displayNameFor?.(String(pluginId)) ?? "Atlas Agent",
+    display_name: displayNameFor?.(String(pluginId)) ?? "Codex",
   }),
   agents_new_session: ({ agentId, cwd }): SessionInit => {
     const key = { agent_id: agentId, session_id: `sess-${++seq}` };

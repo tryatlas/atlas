@@ -27,11 +27,10 @@
 
 import { create } from "zustand";
 import { agents, ensureAgent } from "@/features/chat/lib/agents-api";
-import { defaultAgentForNewSession } from "@/features/chat/lib/default-agent";
-import { useAgentRegistryStore } from "@/features/agents/stores/agent-registry-store";
+import { defaultAgentForNewSession, installedAgent } from "@/features/chat/lib/default-agent";
 import { projectSettingNow } from "@/features/settings/lib/use-scoped-setting";
 import { deleteThread, threadHistory } from "@/features/chat/lib/history-api";
-import { NATIVE_AGENT_ID, pluginIdForAgent, type SwitchableAgent } from "@/types/agent";
+import { hasNoAgent, pluginIdForAgent, type SwitchableAgent } from "@/types/agent";
 import type { SessionKey, SessionMessage } from "@/types/agents";
 import { normalizeGuide } from "../lib/pull-request-guide-normalize";
 import { buildGuidePrompt, guidePromptInput } from "../lib/pull-request-guide-prompt";
@@ -107,15 +106,13 @@ export const useGuideRunStore = useGuideRunStoreBase;
 
 /**
  * The agent that writes `projectPath`'s guides: `pullRequestGuideAgent` when
- * it names an installed agent (or Atlas Agent), the default agent for new
- * sessions when it is empty, Atlas Agent when it names one not installed.
+ * it names an installed agent, else the default agent for new sessions.
  */
 export function guideAgentFor(projectPath: string): SwitchableAgent {
-  const wanted = projectSettingNow(projectPath, "pullRequestGuideAgent").trim();
-  if (!wanted) return defaultAgentForNewSession(projectPath);
-  if (wanted === NATIVE_AGENT_ID) return NATIVE_AGENT_ID;
-  const entry = useAgentRegistryStore.getState().catalogById[wanted];
-  return entry?.installed ? entry.agentType : NATIVE_AGENT_ID;
+  return (
+    installedAgent(projectSettingNow(projectPath, "pullRequestGuideAgent")) ??
+    defaultAgentForNewSession(projectPath)
+  );
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -195,6 +192,15 @@ export async function writeGuide(opts: {
       headSha: "",
       failedAt: Date.now(),
       detail: "GitHub did not report the pull request's head commit.",
+    });
+    return;
+  }
+  if (hasNoAgent(agent)) {
+    store.setRun(key, {
+      status: "failed",
+      headSha,
+      failedAt: Date.now(),
+      detail: "No agent is installed. Add one in Settings → Agents, then try again.",
     });
     return;
   }

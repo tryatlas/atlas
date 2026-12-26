@@ -29,7 +29,7 @@ import {
   modelVendorOf,
   type ModelVendor,
 } from "@/features/agents/lib/agent-brand";
-import { NATIVE_AGENT_ID } from "@/types/agent";
+import { RETIRED_AGENT_ID } from "@/types/agent";
 import { themeBase, themeColor, useThemeVersion } from "@/features/theme/theme-values";
 import { mix, withAlpha } from "@tryatlas/design/theme";
 
@@ -111,12 +111,12 @@ export interface Tint {
   bg: string;
 }
 
-/** The same question for an agent id. The native agent is Atlas itself, so it
- *  wears the app's own identity chip (the neutral pair below) rather than a
+/** The same question for an agent id. The retired built-in agent was Atlas itself, so
+ *  its past usage wears the app's own identity chip (the neutral pair below) rather than a
  *  vendor's hue — the same choice `agent-brand.ts` makes for it. */
 function agentVendor(agent: string): ModelVendor | null {
   const a = agent.toLowerCase();
-  if (a === NATIVE_AGENT_ID) return null;
+  if (a === RETIRED_AGENT_ID) return null;
   if (a.includes("claude")) return "claude";
   if (a.includes("codex")) return "codex";
   if (a.includes("cursor")) return "cursor";

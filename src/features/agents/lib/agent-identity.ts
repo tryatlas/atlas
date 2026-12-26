@@ -10,7 +10,7 @@
 
 import {
   AGENT_LABEL,
-  NATIVE_AGENT_ID,
+  NO_AGENT_ID,
   PLUGIN_ID_BY_AGENT,
   type AgentType,
   type FirstPartyAgent,
@@ -98,10 +98,8 @@ function firstPartyOf(id: string): FirstPartyAgent | null {
  *  (glyphs, pills, sidebar, memory, timeline) funnels through, and a single
  *  non-string slipping in crashed the whole tree ("id.startsWith is not a
  *  function" inside AgentMark, caught only by the app-level error boundary).
- *  A missing id resolves to the NATIVE agent instead of throwing. It used to
- *  resolve to Claude Code; since the port there are no default ACP agents
- *  (ADR-0002), so naming one here would claim an agent the user may
- *  never have installed. The native agent is the only one always present. */
+ *  A missing id resolves to "No agent" instead of throwing: naming any real
+ *  one would claim an agent the user may never have installed (ADR-0002). */
 export function resolveAgentMeta(
   agentTypeOrPluginId: string | null | undefined,
   snapshot: AgentRegistrySnapshot,
@@ -109,7 +107,19 @@ export function resolveAgentMeta(
   const id =
     typeof agentTypeOrPluginId === "string" && agentTypeOrPluginId.length > 0
       ? agentTypeOrPluginId
-      : NATIVE_AGENT_ID;
+      : NO_AGENT_ID;
+  if (id === NO_AGENT_ID) {
+    return {
+      pluginId: NO_AGENT_ID,
+      agentType: NO_AGENT_ID,
+      label: "No agent",
+      firstPartyIcon: null,
+      iconDataUrl: null,
+      external: false,
+      source: null,
+      availability: null,
+    };
+  }
   const catalog = snapshot.catalogById[id] ?? null;
   const firstParty = firstPartyOf(id);
   if (firstParty) {
@@ -150,9 +160,9 @@ export function resolveAgentMeta(
  *  - **Aliasing.** Any `claude*` spec id becomes `"claude-code"` — one agent
  *    under two names, so both must resolve to the identity sessions persist.
  *  - **Defaulting.** No identity at all (absent, or the retired `"custom"`)
- *    resolves to the NATIVE agent. It used to resolve to Claude Code, which
- *    since the port would name an ACP agent the user may never have installed
- *    (ADR-0002) — and this value is what the composer's picker highlights.
+ *    resolves to no agent: naming one would claim an agent the user may never
+ *    have installed (ADR-0002) — and this value is what the composer's picker
+ *    highlights.
  *
  *  **Everything else passes through** — a registry-installed agent's plugin id
  *  IS its identity, and collapsing it loses that permanently.
@@ -162,7 +172,7 @@ export function resolveAgentMeta(
  *  rendered as "Claude Code" in the agent pill — wrong name, wrong icon, and
  *  the switcher highlighted the wrong row. One implementation, one behaviour. */
 export function switchableAgentOf(agentType: string | undefined): AgentType {
-  if (!agentType || agentType === "custom") return NATIVE_AGENT_ID;
+  if (!agentType || agentType === "custom") return NO_AGENT_ID;
   // Only the retired built-in spec ids alias to the persisted "claude-code".
   // `claude-acp` is a registry agent whose identity is its plugin id (see
   // `agentTypeFromPluginId`), and a third-party `claude-*` is its own agent.

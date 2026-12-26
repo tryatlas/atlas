@@ -5,13 +5,11 @@
 
 /** How a spawn of this agent would launch it right now.
  *
- *  The spawn ladder is gone (ADR-0002): an agent is the native one, it
- *  is in the installed map, or it is not runnable. `system-path`,
+ *  The spawn ladder is gone (ADR-0002): an agent is in the installed map,
+ *  or it is not runnable. `system-path`,
  *  `managed-binary`, `auto-acquire` and `uvx` were rungs of that ladder and are
  *  never emitted any more. */
 export type AgentSource =
-  /** The native in-process agent — no subprocess at all. */
-  | "in-process"
   /** Has an installed-map entry, so it is runnable. */
   | "installed"
   /** Installed and launched through `npx` — npm fetches it on first run. */
@@ -23,14 +21,9 @@ export type AgentSource =
   /** Nothing runnable — no install, no runner. */
   | "unavailable";
 
-/** `"builtin"` is deliberately absent: Atlas ships no external agents of its
- *  own (ADR-0002), so every agent is either the native one or external. */
-export type AgentKind = "native" | "external";
-
-/** Whether the agent keeps a record Atlas can read. `claude_jsonl` is gone:
- *  Atlas no longer parses `~/.claude/projects` (ADR-0001), so the only agent
- *  with a readable store of its own is the native one. */
-export type AgentTranscript = "none" | "native";
+/** `"builtin"` and `"native"` are deliberately absent: Atlas ships no agents of
+ *  its own (ADR-0002, ADR-0032). */
+export type AgentKind = "external";
 
 /** The CLI login Atlas can run for this agent right now. Absent means "there
  *  is no command to offer" — NOT "this agent has no sign-in". */
@@ -97,19 +90,18 @@ export interface AgentCatalogEntry {
   installed: boolean;
   supportsModes: boolean;
   supportsModels: boolean;
-  transcript: AgentTranscript;
   /** Off: still listed in Settings, but out of the agent picker and never
-   *  started. Always true for the native agent. */
+   *  started. Always true for a detection. */
   enabled: boolean;
   /** The user's name for it, shown in place of `name`. */
   displayName: string | null;
-  /** `null` for the native agent, which runs in-process. */
+  /** `null` for a detection, which is not set up yet. */
   launch: AgentLaunch | null;
   /** Model ids the user hid from the model picker. */
   hiddenModels: string[];
   /** The order the user put its models in; the rest follow in the agent's. */
   modelOrder: string[];
-  /** Models the user added by id. Always empty for the native agent. */
+  /** Models the user added by id. */
   customModels: CustomModel[];
   /** Running with settings older than the saved ones (a launch or credential
    *  change it hasn't restarted for). Settings → Agents offers a restart. */

@@ -31,7 +31,7 @@ export function useAgentMetaResolver(): AgentMetaResolver {
   return useContext(AgentMetaContext);
 }
 
-/** Identity for one agent type or plugin id. Total: a missing id is the native agent. */
+/** Identity for one agent type or plugin id. Total: a missing id is no agent. */
 export function useAgentMeta(agentTypeOrPluginId: string | null | undefined): AgentMeta {
   return useContext(AgentMetaContext)(agentTypeOrPluginId);
 }

@@ -27,7 +27,6 @@ vi.mock("./transcript", () => ({ Transcript: Null }));
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { tauri } from "@/test/tauri-fake";
-import { useAiGrantStore } from "../stores/ai-grant-store";
 import { useChatStore } from "../stores/chat-store";
 import { pluginIdForAgent } from "@/types/agent";
 import { resetAgent } from "../lib/agents-api";
@@ -102,7 +101,6 @@ beforeEach(() => {
     activeSessionId: null,
   });
   store().actions.createSession(TAB, "claude-code");
-  useAiGrantStore.setState({ entitlement: null });
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 afterEach(() => {
@@ -332,39 +330,15 @@ describe("the gates a send from outside the composer meets", () => {
     expect(count("agents_send")).toBe(0);
   });
 
-  describe("no AI grant on the native agent", () => {
-    beforeEach(() => {
-      useChatStore.setState((s) => {
-        s.sessions[TAB].agentType = "atlas-agent";
-      });
-      useAiGrantStore.setState({ entitlement: { state: "noGrant" } as never });
+  it("queues a send on a tab with no agent, rather than start one", async () => {
+    useChatStore.setState((s) => {
+      s.sessions[TAB].agentType = "none";
     });
-
-    it("queues an idle send rather than send it to a gateway that refuses", async () => {
-      mount();
-      chatSend("chip");
-      await waitFor(() => expect(queue()).toEqual(["chip"]));
-      expect(count("agents_send")).toBe(0);
-      expect(count("agents_queue_drain")).toBe(0);
-    });
-
-    it("still dispatches mid-turn: that answer belongs to the turn already admitted", async () => {
-      useChatStore.setState((s) => {
-        s.sessions[TAB].status = "running";
-      });
-      mount();
-      chatSend("answer");
-      await waitFor(() => expect(sentTexts()).toEqual(["answer"]));
-    });
-
-    it("does not hold another agent's session", async () => {
-      useChatStore.setState((s) => {
-        s.sessions[TAB].agentType = "claude-code";
-      });
-      mount();
-      chatSend("hi");
-      await waitFor(() => expect(sentTexts()).toEqual(["hi"]));
-    });
+    mount();
+    chatSend("chip");
+    await waitFor(() => expect(queue()).toEqual(["chip"]));
+    expect(count("agents_send")).toBe(0);
+    expect(count("agents_spawn")).toBe(0);
   });
 
   it("a held first message goes out once the resume lands, recorded once", async () => {

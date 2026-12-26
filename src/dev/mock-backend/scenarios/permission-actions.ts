@@ -5,7 +5,6 @@
 // one a live agent produces. See `fake-agent.ts` for each.
 
 import {
-  aiGrantNoGrant,
   requestElicitationForm,
   requestElicitationQuestion,
   requestElicitationUrl,
@@ -45,6 +44,4 @@ export const permissionActions = {
   requestElicitationQuestion,
   // `agent-elicitation-host.tsx`: a question asked during sign-in.
   requestSignInElicitation,
-  // `ai-grant-bar.tsx`: the native agent's no-grant strip on the composer.
-  aiGrantNoGrant,
 };

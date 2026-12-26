@@ -12,7 +12,7 @@
 //
 // Times are relative to page load — see `When`. The cast is two people:
 // Uzayer (signed in on the desktop) and Zuhayer. Uzayer runs Claude Code and
-// Atlas Agent; Codex is Zuhayer's until Uzayer installs it in video 9.
+// OpenCode; Codex is Zuhayer's until Uzayer installs it in video 9.
 
 import {
   northwindCommitFiles,
@@ -545,7 +545,7 @@ export const CONTENT: NorthwindContent = {
       id: "s-errors",
       title: "Show every checkout error at once",
       author: "zuhayer",
-      agent: "atlas-agent",
+      agent: "opencode",
       model: "claude-sonnet-5-5",
       started: { daysAgo: 4, at: "14:15" },
       durationMin: 8,
@@ -591,7 +591,7 @@ export const CONTENT: NorthwindContent = {
       id: "s-review",
       title: "Review Zuhayer's checkout errors session",
       author: "uzayer",
-      agent: "atlas-agent",
+      agent: "opencode",
       model: "claude-sonnet-5-5",
       started: { daysAgo: 4, at: "15:30" },
       durationMin: 3,
@@ -614,7 +614,7 @@ export const CONTENT: NorthwindContent = {
           command: "org_session",
           args: { session: "Show every checkout error at once" },
           result:
-            "Show every checkout error at once · Zuhayer Masud · Atlas Agent · 1 hour ago · 8 min\nFiles: src/server/orders.ts, src/server/api.ts, src/client/api.ts, src/client/checkout.ts, src/client/styles.css, tests/orders.test.ts, tests/api.test.ts\nCheckpoint: Show every checkout error at once (f4a2c86)",
+            "Show every checkout error at once · Zuhayer Masud · OpenCode · 1 hour ago · 8 min\nFiles: src/server/orders.ts, src/server/api.ts, src/client/api.ts, src/client/checkout.ts, src/client/styles.css, tests/orders.test.ts, tests/api.test.ts\nCheckpoint: Show every checkout error at once (f4a2c86)",
         },
         {
           kind: "response",
@@ -730,7 +730,7 @@ export const CONTENT: NorthwindContent = {
       id: "s-lengths",
       title: "Limit checkout field lengths",
       author: "uzayer",
-      agent: "atlas-agent",
+      agent: "opencode",
       model: "claude-sonnet-5-5",
       started: { daysAgo: 2, at: "16:10" },
       durationMin: 6,
@@ -1317,7 +1317,7 @@ export const CONTENT: NorthwindContent = {
     // take, `?video=1` or not; the answer only names Sessions both have.
     {
       id: "run-what-is-zuhayer",
-      agent: "atlas-agent",
+      agent: "opencode",
       match: ["zuhayer", "working on"],
       beats: [
         {
@@ -1339,7 +1339,7 @@ export const CONTENT: NorthwindContent = {
     // the live cue has streamed a step yet.
     {
       id: "run-open-live",
-      agent: "atlas-agent",
+      agent: "opencode",
       match: ["stuck on"],
       beats: [
         {
@@ -1358,11 +1358,11 @@ export const CONTENT: NorthwindContent = {
         },
       ],
     },
-    // Video 7 beat 3. Atlas Agent finds the open comment, then asks before
+    // Video 7 beat 3. OpenCode finds the open comment, then asks before
     // replying under your name (`replyToComment`).
     {
       id: "run-answer-comments",
-      agent: "atlas-agent",
+      agent: "opencode",
       match: ["open comments"],
       beats: [
         {
@@ -1406,7 +1406,7 @@ export const CONTENT: NorthwindContent = {
     // case-insensitive and post it to @shop".
     {
       id: "run-report-shop",
-      agent: "atlas-agent",
+      agent: "opencode",
       match: ["report", "shop"],
       beats: [
         {
@@ -1442,7 +1442,7 @@ export const CONTENT: NorthwindContent = {
     // and ask @Zuhayer Masud to check the validation".
     {
       id: "run-post-discount",
-      agent: "atlas-agent",
+      agent: "opencode",
       match: ["post", "discount code", "shop"],
       beats: [
         {
@@ -1635,7 +1635,7 @@ export const CONTENT: NorthwindContent = {
       id: "mem-server-totals",
       kind: "architecture",
       text: "The server recomputes every order total from the catalog in OrderBook.place (src/server/orders.ts); nothing the browser sends is trusted for prices.",
-      agent: "atlas-agent",
+      agent: "opencode",
       session: "s-lengths",
       confidence: 0.9,
       when: { daysAgo: 2, at: "16:12" },
@@ -1645,7 +1645,7 @@ export const CONTENT: NorthwindContent = {
       id: "mem-field-errors",
       kind: "fact",
       text: "Checkout errors come back as 422 { error, fields } with one message per field. A new check adds to fields instead of throwing early, and the checkout page shows it under the field.",
-      agent: "atlas-agent",
+      agent: "opencode",
       session: "s-lengths",
       confidence: 0.86,
       when: { daysAgo: 2, at: "16:14" },

@@ -35,7 +35,6 @@ import { loadCachedAcpConfigOptions } from "../lib/acp-config-options-cache";
 import { loadCachedAcpModels } from "../lib/acp-models-cache";
 import { loadConfigOptionPrefs } from "../lib/config-option-prefs";
 import { loadLastModePref } from "../lib/last-mode-pref";
-import { loadNativeEffort } from "../lib/native-model-pref";
 import { useChatStore } from "./chat-store";
 
 const TAB = "tab-1";
@@ -43,10 +42,6 @@ const KEY = { agent_id: "agent-1", session_id: "acp-1" };
 
 const actions = () => useChatStore.getState().actions;
 const session = (): ChatSession => useChatStore.getState().sessions[TAB]!;
-const patch = (recipe: (s: ChatSession) => void) =>
-  useChatStore.setState((s) => {
-    recipe(s.sessions[TAB]!);
-  });
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const ACP_MODES = [
@@ -162,30 +157,6 @@ const KNOBS: Knob[] = [
     unbound: "kept-for-bind",
     reported: (model_id) => delta({ kind: "model_changed", model_id }),
     unoffered: { arrange: () => {}, pick: () => actions().setAcpModel(TAB, "") },
-  },
-  {
-    name: "reasoning effort",
-    agent: "atlas-agent",
-    cmd: "agents_set_effort",
-    args: (effort) => ({ effort }),
-    seed: () =>
-      patch((s) => {
-        s.nativeEffort = "low";
-      }),
-    pick: (v) => actions().setNativeEffort(TAB, v),
-    shown: () => session().nativeEffort,
-    remembered: () => loadNativeEffort() || null,
-    before: "low",
-    first: "medium",
-    second: "high",
-    optimistic: true,
-    hasPreference: true,
-    unbound: "kept-for-bind",
-    // The effort level is the native agent's: no other session has the knob.
-    unoffered: {
-      arrange: () => actions().switchChatAgent(TAB, "codex"),
-      pick: () => actions().setNativeEffort(TAB, "high"),
-    },
   },
   {
     name: "advertised option",

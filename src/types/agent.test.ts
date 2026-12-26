@@ -1,24 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
-  NATIVE_AGENT_ID,
-  PLUGIN_ID_BY_AGENT,
+  NO_AGENT_ID,
+  RETIRED_AGENT_ID,
   agentTypeFromPluginId,
+  hasNoAgent,
   pluginIdForAgent,
 } from "./agent";
 
 describe("pluginIdForAgent", () => {
-  it("routes a session with no agent type to the native agent", () => {
-    // The last hardcoded default plugin id. It returned "claude-code-ts",
-    // which on a fresh profile routes to an agent that is not installed —
-    // reached from resuming a history row that recorded no agent type.
-    // ADR-0002: the native agent is the only one always there.
-    expect(pluginIdForAgent(undefined)).toBe(PLUGIN_ID_BY_AGENT[NATIVE_AGENT_ID]);
-  });
-
-  it("routes the retired `custom` value the same way", () => {
-    // Same thing under an older name, and `switchableAgentOf` already resolves
-    // it to the native agent — the two must not disagree about one session.
-    expect(pluginIdForAgent("custom")).toBe(PLUGIN_ID_BY_AGENT[NATIVE_AGENT_ID]);
+  it("names no agent for a session with no agent type, or the retired `custom`", () => {
+    // Naming any would aim at one the user may never have installed
+    // (ADR-0002), and `switchableAgentOf` resolves the same inputs the same
+    // way: the two must not disagree about one session.
+    expect(pluginIdForAgent(undefined)).toBe(NO_AGENT_ID);
+    expect(pluginIdForAgent("custom")).toBe(NO_AGENT_ID);
   });
 
   it("maps a first-party agent type to its spec id", () => {
@@ -28,6 +23,16 @@ describe("pluginIdForAgent", () => {
 
   it("passes an external agent's id through — its type IS its plugin id", () => {
     expect(pluginIdForAgent("amp-acp")).toBe("amp-acp");
+  });
+});
+
+describe("hasNoAgent", () => {
+  it("is a tab nothing could ever run: none chosen, or the retired built-in agent", () => {
+    expect(hasNoAgent(NO_AGENT_ID)).toBe(true);
+    expect(hasNoAgent(RETIRED_AGENT_ID)).toBe(true);
+    // An uninstalled agent comes back when it is reinstalled.
+    expect(hasNoAgent("claude-code")).toBe(false);
+    expect(hasNoAgent(undefined)).toBe(false);
   });
 });
 

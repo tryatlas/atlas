@@ -1,5 +1,5 @@
-// Dynamic agent identity registry: which agents exist (the native agent,
-// installed externals, and agents discovered on the user's PATH) and their
+// Dynamic agent identity registry: which agents exist (the ones
+// the user installed, and agents discovered on the user's PATH) and their
 // metadata.
 // Hydrated at startup and on every `atlas:agent-catalog:changed`; `agentMeta()`
 // (lib/agent-meta) is the read surface every UI consumer goes through.
