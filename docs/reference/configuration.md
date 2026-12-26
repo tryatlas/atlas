@@ -469,8 +469,8 @@ file, and can be deleted.
   - `fromExternalSessions` (default `false`): extraction also reads the
     coding-agent sessions the capture recorder imported from outside Atlas
     (a terminal Claude Code session's own transcript), which sends their
-    transcripts to the extraction model (the Atlas model, or your provider
-    key), the same as in-app sessions. Has no effect while `enabled` is
+    transcripts to the extraction model (your chosen
+    provider, on your own key), the same as in-app sessions. Has no effect while `enabled` is
     `false`. Off, those sessions are never read for extraction; the
     briefing's handoff note still names their files and commits, read
     locally.

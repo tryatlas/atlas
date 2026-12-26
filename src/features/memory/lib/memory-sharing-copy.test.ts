@@ -10,8 +10,10 @@ describe("the summarizer popover copy", () => {
   it("never claims context is injected", () => {
     for (const s of [HANDOFF_HINT, RAW_HINT, EXTRACTION_NOTE]) expect(s).not.toMatch(/inject/i);
   });
-  it("says extraction uses the Atlas model and is redacted", () => {
-    expect(EXTRACTION_NOTE).toMatch(/Atlas model/);
+  it("says extraction goes only to the chosen provider and is redacted", () => {
+    expect(EXTRACTION_NOTE).toMatch(/With Provider chosen/);
+    expect(EXTRACTION_NOTE).toMatch(/Otherwise nothing is extracted/);
+    expect(EXTRACTION_NOTE).not.toMatch(/Atlas model/);
     expect(EXTRACTION_NOTE).toMatch(/redacted/);
   });
   it("scopes 'no model call' to the handoff only", () => {

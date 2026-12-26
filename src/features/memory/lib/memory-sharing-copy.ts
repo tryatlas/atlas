@@ -10,9 +10,9 @@ export const HANDOFF_HINT =
 export const RAW_HINT =
   "Raw: the next agent reads the last turns as written (redacted). No model call for the handoff.";
 
-/** Always shown: what extraction does with the session, whatever the mode. */
+/** Always shown: when extraction runs and where the excerpt goes. */
 export const EXTRACTION_NOTE =
-  "While Shared is on and you're signed in, Atlas also sends a redacted excerpt of long sessions to the Atlas model to extract decisions and facts. Choose Provider to use your own key instead.";
+  "With Provider chosen and Shared on, Atlas also sends a redacted excerpt of long sessions to that provider, on your own key, to extract decisions and facts. Otherwise nothing is extracted.";
 
 /** The switch that lets extraction read sessions Atlas did not host. */
 export const EXTERNAL_SESSIONS_LABEL = "Learn from sessions outside Atlas";
