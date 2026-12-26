@@ -32,15 +32,13 @@ import { configOptionPushes, type ConfigOptionPrefs } from "./config-option-pref
 /** What setting a knob asks of the agents backend (`agents-api.ts`). */
 export type ConfigurationAgentsPort = Pick<
   typeof agents,
-  "setMode" | "setModel" | "setEffort" | "setConfigOption"
+  "setMode" | "setModel" | "setConfigOption"
 >;
 
 /** Where a pick is remembered for the next session. */
 export interface ConfigurationPrefs {
   /** The last mode picked for an agent; `null` forgets it. */
   saveMode: (agentType: string, mode: string | null) => void;
-  /** The last reasoning effort picked. One value, whatever the agent. */
-  saveEffort: (effort: string) => void;
   /** The last value picked for one of an agent's options. */
   saveOption: (agentType: string, configId: string, value: boolean | string) => void;
   /** Every option value remembered for an agent. */
@@ -232,28 +230,6 @@ const model: Knob<string> = {
 };
 
 /**
- * The native agent's reasoning effort. Offered by agent id, like the pill that
- * sets it: the engine does not advertise it as an option. Remembered once for
- * the app, not per agent.
- */
-const effort: Knob<string> = {
-  name: "reasoning effort",
-  mirror: {
-    read: (session) => session.nativeEffort,
-    pick: (session, level) => {
-      session.nativeEffort = level;
-    },
-    restore: (session, level) => {
-      session.nativeEffort = level;
-    },
-  },
-  offers: (session) => session.agentType === "atlas-agent",
-  push: (agents, key, level) => agents.setEffort(key, level),
-  remember: (prefs, _session, level) => prefs.saveEffort(level),
-  unbound: "kept-for-bind",
-};
-
-/**
  * An option the agent advertises (`acpConfigOptions`). Nothing is shown until
  * the agent answers: its answer to the set is the confirmed list, which
  * arrives as a `config_options_updated` delta, so guessing in between would
@@ -296,7 +272,7 @@ export function resolveEffectiveMode(
   return availableModes.some((m) => m.id === requested) ? requested : currentMode;
 }
 
-export const KNOBS = { claudeMode, planExitMode, acpMode, model, effort, option };
+export const KNOBS = { claudeMode, planExitMode, acpMode, model, option };
 
 /** The option list an agent reported for one of its sessions. */
 export interface AdvertisedOptions {

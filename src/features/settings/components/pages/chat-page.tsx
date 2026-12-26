@@ -5,7 +5,6 @@ import {
   SettingsRow,
   SettingsSection,
 } from "../layout/settings-layout";
-import { NATIVE_AGENT_ID } from "@/types/agent";
 import { useAgentRegistryStore } from "@/features/agents/stores/agent-registry-store";
 import { SettingSelect, SettingStepper, SettingSwitch } from "../layout/setting-controls";
 import { useScopedSetting } from "../../lib/use-scoped-setting";
@@ -54,7 +53,7 @@ export function ChatPage() {
           />
           <SettingsRow
             setting="defaultAgent"
-            description="The agent a new session starts with when it isn't the last one you picked. Until it's installed, sessions start with Atlas Agent."
+            description="The agent a new session starts with when it isn't the last one you picked. Until it's installed, sessions start with the first agent you have."
             control={<DefaultAgentSelect />}
           />
         </SettingsGroup>
@@ -127,7 +126,7 @@ export function ChatPage() {
   );
 }
 
-/** Atlas Agent and every installed agent. A saved id that is no longer
+/** Every installed agent, or whichever comes first. A saved id that is no longer
  *  installed stays listed, marked, so the select still shows what the file says. */
 function DefaultAgentSelect() {
   const scoped = useScopedSetting("defaultAgent");
@@ -136,9 +135,9 @@ function DefaultAgentSelect() {
   useAgentRegistryStore((s) => s.signature);
   const catalog = useAgentRegistryStore.getState().catalog;
   const options = [
-    { value: NATIVE_AGENT_ID, label: "Atlas Agent" },
+    { value: "", label: "First installed agent" },
     ...catalog
-      .filter((entry) => entry.installed && entry.agentType !== NATIVE_AGENT_ID)
+      .filter((entry) => entry.installed)
       .map((entry) => ({ value: entry.agentType, label: entry.name })),
   ];
   if (!options.some((option) => option.value === scoped.value)) {

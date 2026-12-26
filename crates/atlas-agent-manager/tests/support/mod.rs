@@ -213,7 +213,7 @@ pub enum ConnectBehaviour {
     /// Fail without ever producing a connection.
     Fails(LoadError),
     /// Fail with an `anyhow` chain rather than a typed `LoadError` — the
-    /// shape the native engine's start produces, where the cause sits
+    /// shape a start that fails deep in a chain produces, where the cause sits
     /// under a context string.
     FailsChained { cause: String, context: String },
 }
@@ -378,8 +378,20 @@ pub fn connect_options() -> ConnectOptions {
     }
 }
 
-pub fn manager(catalog: Arc<TestCatalog>, native: Arc<dyn AgentServer>) -> Arc<AgentManager> {
-    AgentManager::new(catalog, native, connect_options())
+/// A manager with `server` standing in for the agent [`STAND_IN`]: scripted,
+/// in-process, and connectable with no entry in the installed map.
+pub fn manager(catalog: Arc<TestCatalog>, server: Arc<dyn AgentServer>) -> Arc<AgentManager> {
+    let manager = AgentManager::new(catalog, connect_options());
+    manager.stand_in(STAND_IN, server);
+    manager
+}
+
+/// The id the scripted in-process agent stands in under.
+pub const STAND_IN: &str = "stand-in";
+
+/// The key of the scripted in-process agent [`manager`] registers.
+pub fn stand_in() -> Agent {
+    custom(STAND_IN)
 }
 
 pub fn custom(id: &str) -> Agent {

@@ -10,22 +10,16 @@ use super::{process_env, wait_for, SeamApp};
 use crate::state::app_state::fixtures;
 use crate::state::AtlasConfigHandle;
 
-/// The variable the engine reads its plugin-catalogue sync gate from. Spelled
-/// out here, not imported: the engine reads this name.
-const PLUGIN_SYNC_GATE: &str = "ATLAS_CURATED_PLUGIN_SYNC";
-
 /// Puts the process-wide targets of `settings_effects` back when a test that
 /// commits settings ends, pass or fail. Take it after [`process_env`], so it
 /// is dropped before the lock is released.
 struct ProcessWideSettings {
-    plugin_sync_gate: Option<String>,
     atlas_only_memory: bool,
 }
 
 impl ProcessWideSettings {
     fn remember() -> Self {
         Self {
-            plugin_sync_gate: std::env::var(PLUGIN_SYNC_GATE).ok(),
             atlas_only_memory: atlas_agent_servers::atlas_only_memory(),
         }
     }
@@ -33,10 +27,6 @@ impl ProcessWideSettings {
 
 impl Drop for ProcessWideSettings {
     fn drop(&mut self) {
-        match &self.plugin_sync_gate {
-            Some(value) => std::env::set_var(PLUGIN_SYNC_GATE, value),
-            None => std::env::remove_var(PLUGIN_SYNC_GATE),
-        }
         atlas_agent_servers::set_atlas_only_memory(self.atlas_only_memory);
     }
 }
@@ -63,36 +53,36 @@ fn a_settings_patch_is_written_announced_and_applied() {
     let app = SeamApp::over(home.path());
     let announced = app.events("atlas:config-changed");
     let generation = generation_of(&app);
-    assert!(!config_text(&app).contains("curatedPluginSync = true"));
+    assert!(!config_text(&app).contains("atlasOnlyMemory = false"));
 
     let answer = app
         .invoke(
             "update_atlas_settings",
-            json!({ "patch": { "curatedPluginSync": true }, "expectedGeneration": generation }),
+            json!({ "patch": { "atlasOnlyMemory": false }, "expectedGeneration": generation }),
         )
         .expect("the patch is accepted");
 
     assert_eq!(answer["kind"], "applied", "{answer}");
-    assert_eq!(answer["settings"]["curatedPluginSync"], true);
+    assert_eq!(answer["settings"]["atlasOnlyMemory"], false);
     let new_generation = answer["generation"].as_u64().expect("a generation");
     assert!(new_generation > generation);
-    assert!(config_text(&app).contains("curatedPluginSync = true"));
+    assert!(config_text(&app).contains("atlasOnlyMemory = false"));
     assert_eq!(
         announced.all(),
         vec![json!({ "settings": answer["settings"], "generation": new_generation })],
         "the window hears the new snapshot once, with its generation"
     );
-    assert_eq!(std::env::var(PLUGIN_SYNC_GATE).as_deref(), Ok("1"));
+    assert!(!atlas_agent_servers::atlas_only_memory());
 
-    // Switched back off, the gate goes with it: the effect follows the value.
+    // Switched back on, the flag goes with it: the effect follows the value.
     let answer = app
         .invoke(
             "update_atlas_settings",
-            json!({ "patch": { "curatedPluginSync": false }, "expectedGeneration": new_generation }),
+            json!({ "patch": { "atlasOnlyMemory": true }, "expectedGeneration": new_generation }),
         )
         .expect("the patch is accepted");
     assert_eq!(answer["kind"], "applied", "{answer}");
-    assert!(std::env::var(PLUGIN_SYNC_GATE).is_err());
+    assert!(atlas_agent_servers::atlas_only_memory());
     assert_eq!(announced.all().len(), 2);
 }
 

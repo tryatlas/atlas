@@ -92,9 +92,10 @@ impl AgentServerDelegate {
         }
     }
 
-    /// A delegate for an agent that runs in-process: no command to resolve, no
-    /// binary to download, so nothing to report on either channel.
-    pub fn native() -> Self {
+    /// A delegate for a server that runs in-process (a test's scripted agent):
+    /// no command to resolve, no binary to download, so nothing to report on
+    /// either channel.
+    pub fn in_process() -> Self {
         Self {
             server: None,
             new_version_available: None,
@@ -149,15 +150,6 @@ pub trait AgentServer: Send + Sync {
     fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync>;
 
     fn default_mode(&self) -> Option<acp::SessionModeId> {
-        None
-    }
-
-    /// This agent's model catalogue, for when it is NOT running: a refresh
-    /// then has no connection to ask, and still has a list to fetch and
-    /// store for the next connect. A running agent is asked through
-    /// [`AgentConnection::model_catalogue`] instead, which can also say what
-    /// the new list means for the connection.
-    fn model_catalogue(&self) -> Option<Arc<dyn atlas_acp_thread::AgentModelCatalogue>> {
         None
     }
 }

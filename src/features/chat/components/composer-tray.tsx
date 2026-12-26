@@ -2,21 +2,19 @@
 // grouped agent / mode / model picker, and the session's pills.
 
 import { useCallback, type Ref } from "react";
-import type { AgentType, SwitchableAgent } from "@/types/agent";
+import type { SwitchableAgent } from "@/types/agent";
 import type { GithubRepo } from "@/features/github/types";
 import type { MentionProject, PastSessionRef } from "../lib/mentions";
 import { useAppStore } from "@/features/app/stores/app-store";
 import { switchAgentForTab } from "../lib/switch-agent";
 import { ComposerAddMenu } from "./composer-add-menu";
 import { ComposerGroupsMenu } from "./composer-groups-menu";
-import { EffortPill } from "./effort-pill";
 import { UsagePill } from "./usage-pill";
 import { ComposerOptionsPill } from "./composer-options-pill";
 import { PlanTasksPill } from "./plan-tasks-pill";
 
 export function ComposerTray({
   tabId,
-  agentType,
   switchableAgent,
   trayRef,
   trayShown,
@@ -32,7 +30,6 @@ export function ComposerTray({
   handlePickProject,
 }: {
   tabId: string;
-  agentType: AgentType;
   switchableAgent: SwitchableAgent;
   trayRef: Ref<HTMLDivElement>;
   trayShown: boolean;
@@ -71,10 +68,8 @@ export function ComposerTray({
       >
         <div className="flex min-w-0 items-center gap-1">
           <ComposerAddMenu
-            // `disabledProp`, NOT `disabled`: a missing org AI grant locks
-            // the input, not the toolbar. Greying the + here made the whole
-            // footer read as dead while the fix (switch agent, request a
-            // grant) is one row away.
+            // `disabledProp`, NOT `disabled`: having no agent locks the
+            // input, not the toolbar, where one is added.
             disabled={disabledProp || githubSyncing !== null}
             projectPath={useAppStore.getState().currentProject?.path ?? null}
             agentId={switchableAgent}
@@ -88,19 +83,12 @@ export function ComposerTray({
           />
           {/* Agent / mode / model as one grouped, animated picker — the
             pills double as its tab strip. Cycling shortcuts (⌥/ agents,
-            ⇧⇥ Claude modes) are unchanged. The native agent's BYOK
-            pickers (ProviderModelPills etc.) stay separate below. */}
+            ⇧⇥ Claude modes) are unchanged. */}
           <ComposerGroupsMenu
             tabId={tabId}
             currentAgent={switchableAgent}
             onSwitchAgent={handleSwitchAgent}
           />
-          {/* The BYOK ProviderModelPills used to render here for the
-            native agent — the user's own provider keys, which the
-            gateway agent cannot use. Model choice now goes through the
-            same ACP model pill as every other agent, fed by the seam's
-            published catalogue. */}
-          {agentType === "atlas-agent" && <EffortPill tabId={tabId} />}
         </div>
         {/* Right side, in this order: the session's usage, the agent's own
           knobs, then the live

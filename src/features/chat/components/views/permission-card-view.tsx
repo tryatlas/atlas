@@ -10,33 +10,24 @@ import { isComposingKey } from "@/lib/keyboard-event";
 
 import { useCallback, useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { AlertTriangle, CheckCircle2, XCircle } from "lucide-react";
-import { Button, Icon, Kbd, Spinner, Textarea } from "@tryatlas/design";
+import { Button, Icon, Kbd, Textarea } from "@tryatlas/design";
 import { ToolGlyph } from "@tryatlas/design/session";
 import { cn } from "@/lib/utils";
 import { CONTENT_COLUMN } from "../../lib/row-metrics";
 import type { PermissionDiff } from "../../lib/permission-diff";
 import type { PermissionSummary } from "../../lib/permission-summary";
-import type {
-  OutwardApproval,
-  OutwardPreparing,
-} from "@/features/org-actions/lib/outward-approval";
 
 /** One option as the card draws it: the wire's option, already relabelled. */
 export interface PermissionOptionItem {
   optionId: string;
   label: string;
   tone: "allow" | "reject" | "other";
-  /** The option Enter picks. Never set on an outward action's card. */
+  /** The option Enter picks. */
   isPrimary: boolean;
 }
 
-export type PermissionCardHeading =
-  | { kind: "tool"; summary: PermissionSummary }
-  | { kind: "outward"; approval: OutwardApproval }
-  | { kind: "preparing"; preparing: OutwardPreparing };
-
 export function PermissionCardView({
-  heading,
+  summary,
   diffs = [],
   locations = [],
   options,
@@ -47,9 +38,9 @@ export function PermissionCardView({
   draftRef,
   onSelect,
 }: {
-  heading: PermissionCardHeading;
-  /** The edits the request proposes, from its own diff blocks. Drawn on a
-   *  tool card only, above its input. */
+  summary: PermissionSummary;
+  /** The edits the request proposes, from its own diff blocks, drawn above
+   *  its input. */
   diffs?: readonly PermissionDiff[];
   /** The places the request names that no diff already shows. */
   locations?: readonly string[];
@@ -72,32 +63,19 @@ export function PermissionCardView({
       >
         <div className="flex items-start gap-2 px-3 pt-3">
           <div className="min-w-0 flex-1">
-            {heading.kind === "preparing" ? (
-              <OutwardPreparingHeading preparing={heading.preparing} />
-            ) : heading.kind === "outward" ? (
-              <OutwardActionHeading approval={heading.approval} />
-            ) : (
-              <ToolHeading summary={heading.summary} queueNote={queueNote} />
-            )}
-            {queueNote && heading.kind !== "tool" && <QueueNote note={queueNote} />}
+            <ToolHeading summary={summary} queueNote={queueNote} />
           </div>
         </div>
 
-        {heading.kind === "preparing" ? null : heading.kind === "outward" ? (
-          <OutwardActionBody approval={heading.approval} />
-        ) : (
-          <>
-            {locations.length > 0 && (
-              <div className="mx-3 mt-1 break-all font-mono text-xs text-secondary-foreground">
-                {locations.join(", ")}
-              </div>
-            )}
-            {diffs.map((diff, i) => (
-              <PermissionDiffView key={`${diff.path}:${i}`} diff={diff} />
-            ))}
-            {heading.kind === "tool" ? <ToolInput summary={heading.summary} /> : null}
-          </>
+        {locations.length > 0 && (
+          <div className="mx-3 mt-1 break-all font-mono text-xs text-secondary-foreground">
+            {locations.join(", ")}
+          </div>
         )}
+        {diffs.map((diff, i) => (
+          <PermissionDiffView key={`${diff.path}:${i}`} diff={diff} />
+        ))}
+        <ToolInput summary={summary} />
 
         <div className="px-3 py-2.5">
           <PermissionOptionList options={options} onSelect={onSelect} />
@@ -183,37 +161,6 @@ function PermissionOption({
 }
 
 /**
- * An outward action's headline (ADR-0014): the act and whom it reaches, then
- * the recipient in full — in place of "The agent wants to run …?", which
- * reads wrongly for a message.
- */
-export function OutwardActionHeading({ approval }: { approval: OutwardApproval }) {
-  return (
-    <>
-      <div className="text-base font-medium leading-snug text-foreground">{approval.title}</div>
-      <div className="mt-0.5 text-xs text-secondary-foreground">{approval.recipient}</div>
-    </>
-  );
-}
-
-/**
- * An outward action's card while the host is still describing it (ADR-0014):
- * a loading heading and what is being looked up. The only option below is
- * Decline; the described card replaces this one when it is ready.
- */
-export function OutwardPreparingHeading({ preparing }: { preparing: OutwardPreparing }) {
-  return (
-    <div role="status" aria-live="polite" data-testid="outward-preparing">
-      <div className="flex items-center gap-2 text-base font-medium leading-snug text-foreground">
-        <Spinner size="lg" label="" />
-        <span>{preparing.title}</span>
-      </div>
-      <div className="mt-0.5 text-xs text-secondary-foreground">{preparing.note}</div>
-    </div>
-  );
-}
-
-/**
  * One proposed edit, in the tool-call preview's box: the file, its counts in
  * the transcript's diff colours, and the changed lines with a little context.
  * Every line is drawn as text; a file too long for the card says how many
@@ -264,23 +211,6 @@ export function PermissionDiffView({ diff }: { diff: PermissionDiff }) {
             {diff.more} more {diff.more === 1 ? "line" : "lines"} not shown
           </div>
         )}
-      </ScrollBox>
-    </div>
-  );
-}
-
-/**
- * The exact words an outward action will post, in the tool-call preview's
- * box: the whole body, never truncated, scrolling inside the card when long.
- */
-export function OutwardActionBody({ approval }: { approval: OutwardApproval }) {
-  return (
-    <div className="mx-3 mt-2 overflow-hidden rounded-md border border-border bg-background">
-      <ScrollBox
-        data-testid="outward-body"
-        className="max-h-64 px-3 py-2 whitespace-pre-wrap text-sm leading-snug text-foreground"
-      >
-        {approval.body}
       </ScrollBox>
     </div>
   );

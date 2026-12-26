@@ -255,14 +255,14 @@ persisted.
 event = "agent_turn_started"
 name = "agent_family"
 type = "string"
-values = ["acp", "native"]
-description = "Whether the turn ran on an ACP agent or the native agent."
+values = ["acp"]
+description = "Always acp: every agent is an ACP agent."
 
 [[property]]
 event = "agent_turn_started"
 name = "plugin_id"
 type = "string"
-description = "The real agent: claude-code-ts, codex, atlas-agent, or another registry id."
+description = "The real agent: claude-code-ts, codex, or another registry id."
 
 [[property]]
 event = "agent_turn_started"
@@ -293,7 +293,7 @@ amount: a cost an agent reports in another currency is left out, not converted.
 event = "agent_turn_completed"
 name = "agent_family"
 type = "string"
-values = ["acp", "native"]
+values = ["acp"]
 description = "As on agent_turn_started."
 
 [[property]]
@@ -1220,22 +1220,6 @@ sender = "rust"
 when = "A message is sent to the organisation agent."
 description = "Use of the organisation agent. Never the message."
 
-# ═══ org-actions ═════════════════════════════════════════════════════════════
-
-[[event]]
-name = "outward_action_decided"
-feature = "org-actions"
-sender = "ui"
-when = "An outward action's approval card is approved or denied."
-description = "How often people let an agent act toward another person in their name."
-
-[[property]]
-event = "outward_action_decided"
-name = "decision"
-type = "string"
-values = ["approved", "denied"]
-description = "What the user decided."
-
 # ═══ spaces ══════════════════════════════════════════════════════════════════
 
 [[event]]
@@ -1461,6 +1445,10 @@ description = "The kind of thing the notification points at, never which one."
 # ═══ exemptions ══════════════════════════════════════════════════════════════
 
 [[exemption]]
+feature = "org-actions"
+reason = "Log rows for the organisation tool server; no agent is offered it today (ADR-0032)."
+
+[[exemption]]
 feature = "monitor"
 reason = "A formatting helper for the usage numbers other surfaces show; it has no surface or action of its own."
 
@@ -1481,3 +1469,7 @@ reason = "The AI grant bar's Request button now opens the credits page instead o
 [[retired]]
 name = "code_review_completed"
 reason = "Sent by the old review command (commands/review.rs), removed with it."
+
+[[retired]]
+name = "outward_action_decided"
+reason = "The outward organisation actions it counted were removed with the built-in agent (ADR-0032)."

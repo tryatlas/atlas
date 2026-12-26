@@ -4,8 +4,7 @@
 
 use std::sync::Arc;
 
-use atlas_agent_servers::{AskFirst, CallDescription, CallToApprove, SessionMcpRequest};
-use futures::future::BoxFuture;
+use atlas_agent_servers::SessionMcpRequest;
 use rmcp::handler::server::ServerHandler;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
@@ -63,28 +62,6 @@ impl Audience {
 /// with what its tools will need (the organisation the project is bound to,
 /// say); the stamp is kept only if the tenant is then offered.
 pub type Admit = Arc<dyn Fn(&str, &mut Grant) -> Result<(), &'static str> + Send + Sync>;
-
-/// A tenant's tools that reach another person, which ask the user first
-/// (ADR-0014). The host declares them on the offer and routes the two
-/// questions the connection asks about a waiting call to the tenant that
-/// will answer it.
-pub trait OutwardCalls: Send + Sync {
-    /// The tools that ask first.
-    fn ask_first(&self) -> &'static [&'static str];
-    /// The subset that asks on every call, with no allowance for the rest of
-    /// the session.
-    fn ask_every_time(&self) -> &'static [&'static str];
-    /// What the approval card says about a waiting call to `tool`, made under
-    /// `grant`.
-    fn describe(
-        &self,
-        grant: Grant,
-        tool: String,
-        arguments: serde_json::Value,
-    ) -> BoxFuture<'static, Option<CallDescription>>;
-    /// The user approved `call`; record it where the tool will look.
-    fn approved(&self, call: CallToApprove<'_>);
-}
 
 /// Mounts the tenant's service at its path, on the session manager the host
 /// hands it.
@@ -146,7 +123,6 @@ pub struct Tenant {
     path: &'static str,
     audience: Audience,
     admit: Admit,
-    outward: Option<Arc<dyn OutwardCalls>>,
     /// The tools its server advertises ([`advertising`](Self::advertising)).
     tools: Vec<String>,
     mount: Mount,
@@ -166,7 +142,6 @@ impl Tenant {
             path,
             audience: Audience::Everyone,
             admit: Arc::new(|_, _| Ok(())),
-            outward: None,
             tools: Vec::new(),
             mount: Arc::new(move |sessions| {
                 let handler = handler.clone();
@@ -208,13 +183,6 @@ impl Tenant {
         self.admitted_by(move |cwd, _| if gate(cwd) { Ok(()) } else { Err(off) })
     }
 
-    /// Some of its tools ask the user first ([`OutwardCalls`]).
-    #[must_use]
-    pub fn asking_first(mut self, outward: Arc<dyn OutwardCalls>) -> Self {
-        self.outward = Some(outward);
-        self
-    }
-
     /// Its server advertises exactly `tools` — taken from the server's own
     /// `tools/list` answer ([`super::tool_names`]). Only these are
     /// pre-approved for an agent that takes pre-approval by tool name
@@ -241,25 +209,14 @@ impl Tenant {
         self.name.strip_prefix("atlas_").unwrap_or(self.name)
     }
 
-    pub(super) fn outward(&self) -> Option<&Arc<dyn OutwardCalls>> {
-        self.outward.as_ref()
-    }
-
     /// The service, routed at [`path`](Self::path), on `sessions`.
     pub(super) fn mount(&self, sessions: Arc<LocalSessionManager>) -> axum::Router {
         (self.mount)(sessions)
     }
 
-    /// Its advertised and ask-first tools, added to `ask_first` under its
-    /// name.
-    pub(super) fn declare_ask_first(&self, ask_first: AskFirst) -> AskFirst {
-        let ask_first = ask_first.advertising(self.name, &self.tools);
-        match &self.outward {
-            Some(outward) => ask_first
-                .on(self.name, outward.ask_first())
-                .every_time(self.name, outward.ask_every_time()),
-            None => ask_first,
-        }
+    /// The tools its server advertises, for the offer.
+    pub(super) fn tools(&self) -> &[String] {
+        &self.tools
     }
 
     /// Decide for one request, in the one order every tenant shares: a

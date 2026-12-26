@@ -13,7 +13,6 @@
  * The modes:
  *
  *   native   every job on this machine; the app's Linux compile is skipped
- *            and the sandbox crate's suites run under macOS's seatbelt
  *   needed   the jobs only Linux can judge (`needsLinux`) in the container
  *   all      every Linux job in the container (`--linux`), CI's full replica
  *
@@ -37,10 +36,9 @@ export function hostOs(platform = process.platform) {
   return { darwin: "macos", win32: "windows" }[platform] ?? platform;
 }
 
-/** Linux jobs no other OS can stand in for: the crates and engine regression
- *  suites that run the sandbox, and the app's Linux compile. */
+/** Linux jobs no other OS can stand in for: the app's Linux compile. */
 export function needsLinux(job) {
-  return Boolean(job.flags?.sandbox) || job.id === "engine-dialect" || job.id === "app-linux";
+  return job.id === "app-linux";
 }
 
 /**

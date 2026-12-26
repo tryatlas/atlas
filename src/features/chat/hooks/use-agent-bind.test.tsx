@@ -136,7 +136,7 @@ function useSendingPanel(tabId: string) {
   const live = useChatStore((s) => s.sessions[tabId]);
   const bindControlRef = useRef<BindControl | null>(null);
   useAgentBind(tabId, live, bindControlRef);
-  useQueueDrain({ tabId, session: live, grantHold: false, bindControlRef });
+  useQueueDrain({ tabId, session: live, bindControlRef });
   return bindControlRef;
 }
 
@@ -516,7 +516,7 @@ describe("a first message sent before the bind has finished", () => {
       ],
     },
   ];
-  const SENT = ["agents_set_config_option", "agents_set_effort", "agents_send"];
+  const SENT = ["agents_set_config_option", "agents_send"];
   /** The option pushes and the prompt, in the order they reached the backend. */
   const order = () =>
     tauri
@@ -575,28 +575,6 @@ describe("a first message sent before the bind has finished", () => {
     expect(session().pendingSend).toBeUndefined();
     // And the pill follows from the snapshot read once the tab is bound.
     expect(session().acpConfigOptions).toHaveLength(1);
-  });
-
-  it("goes out after the native agent's reasoning effort is applied", async () => {
-    act(() => {
-      store().actions.switchChatAgent(TAB, "atlas-agent");
-      useChatStore.setState((s) => {
-        s.sessions[TAB]!.nativeEffort = "high";
-      });
-    });
-    const taken = deferred<null>();
-    tauri.handleRaw({ agents_set_effort: () => taken.promise });
-    const bindCarriesOn = await sendWhileStarting();
-
-    bindCarriesOn();
-    await flush();
-    expect(order()).toEqual(["agents_set_effort"]);
-    expect(session().acpSessionId).toBeUndefined();
-
-    taken.resolve(null);
-    await flush();
-    expect(order()).toEqual(["agents_set_effort", "agents_send"]);
-    expect(tauri.calls("agents_set_effort")[0]!.args).toMatchObject({ effort: "high" });
   });
 
   it("still goes out when the agent refuses a remembered pick", async () => {

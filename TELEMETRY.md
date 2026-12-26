@@ -224,12 +224,12 @@ No properties beyond the common ones.
 
 Turns started, by agent: the core usage measure, joined to its completion by session_ref and turn_seq. **Sent when:** A turn begins. **By:** Rust.
 
-| Property       | Type             | What it holds                                                                                 |
-| -------------- | ---------------- | --------------------------------------------------------------------------------------------- |
-| `agent_family` | `acp` / `native` | Whether the turn ran on an ACP agent or the native agent.                                     |
-| `plugin_id`    | string           | The real agent: claude-code-ts, codex, atlas-agent, or another registry id.                   |
-| `session_ref`  | string           | A salted per-launch digest of the session, joining start to completion. Never the session id. |
-| `turn_seq`     | integer          | The turn's sequence number within its session.                                                |
+| Property       | Type    | What it holds                                                                                 |
+| -------------- | ------- | --------------------------------------------------------------------------------------------- |
+| `agent_family` | `acp`   | Always acp: every agent is an ACP agent.                                                      |
+| `plugin_id`    | string  | The real agent: claude-code-ts, codex, or another registry id.                                |
+| `session_ref`  | string  | A salted per-launch digest of the session, joining start to completion. Never the session id. |
+| `turn_seq`     | integer | The turn's sequence number within its session.                                                |
 
 `session_ref` is a salted, non-reversible 16-character digest that joins a start to its completion — never the agent's real session id, which for Claude Code appears in on-disk transcript paths. The salt is minted per launch and never persisted.
 
@@ -239,7 +239,7 @@ What a turn did and how it ended: outcome, tools, files touched, tokens and cost
 
 | Property                   | Type                                                                  | What it holds                                                                                         |
 | -------------------------- | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `agent_family`             | `acp` / `native`                                                      | As on agent_turn_started.                                                                             |
+| `agent_family`             | `acp`                                                                 | As on agent_turn_started.                                                                             |
 | `plugin_id`                | string                                                                | As on agent_turn_started.                                                                             |
 | `session_ref`              | string                                                                | As on agent_turn_started: joins the completion to its start.                                          |
 | `turn_seq`                 | integer                                                               | As on agent_turn_started.                                                                             |
@@ -636,16 +636,6 @@ No properties beyond the common ones.
 Use of the organisation agent. Never the message. **Sent when:** A message is sent to the organisation agent. **By:** Rust.
 
 No properties beyond the common ones.
-
-### org-actions
-
-#### `outward_action_decided`
-
-How often people let an agent act toward another person in their name. **Sent when:** An outward action's approval card is approved or denied. **By:** UI, through Rust.
-
-| Property   | Type                  | What it holds          |
-| ---------- | --------------------- | ---------------------- |
-| `decision` | `approved` / `denied` | What the user decided. |
 
 ### spaces
 

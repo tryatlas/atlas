@@ -997,7 +997,7 @@ export function zuhayerMessage(
   }, 1_200);
 }
 
-/** A message under Uzayer's name (Atlas Agent's approved posts). */
+/** A message under Uzayer's name (OpenCode's approved posts). */
 export function postAsMe(
   channelKey: ChannelKey,
   body: string,

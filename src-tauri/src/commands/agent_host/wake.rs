@@ -313,8 +313,9 @@ mod tests {
         use atlas_acp_thread::test_support::{FakeConnection, FakeHandle};
         use atlas_thread_metadata::{PathList, ThreadMetadata};
 
-        use super::super::super::test_support::{fresh_host_with_native, ScriptedServer};
-        use super::super::super::ATLAS_AGENT_ID;
+        use super::super::super::test_support::{
+            fresh_host_with_agent, ScriptedServer, STAND_IN_ID,
+        };
         use super::*;
 
         type Delivered = Arc<Mutex<Vec<(String, String)>>>;
@@ -327,13 +328,13 @@ mod tests {
         /// session id.
         fn gated_host(session_id: &str) -> (Arc<AgentHost>, FakeHandle, Delivered, PathBuf) {
             let gate = FakeConnection::builder()
-                .agent(ATLAS_AGENT_ID)
+                .agent(STAND_IN_ID)
                 .session_id(session_id)
                 .supports_load()
                 .loads_rebind()
                 .hold_prompts()
                 .handle();
-            let (host, dir) = fresh_host_with_native(ScriptedServer::detached(gate.clone()));
+            let (host, dir) = fresh_host_with_agent(ScriptedServer::detached(gate.clone()));
             let delivered: Delivered = Arc::default();
             let record = delivered.clone();
             host.set_wake_delivery(Arc::new(move |key: &SessionKey, wake: &PendingWake| {
@@ -344,7 +345,7 @@ mod tests {
         }
 
         async fn open_session(host: &Arc<AgentHost>, dir: &std::path::Path) -> SessionKey {
-            let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
+            let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
             let project = dir.join("project");
             std::fs::create_dir_all(&project).unwrap();
             host.new_session(agent_id, project, Vec::new())
@@ -401,7 +402,7 @@ mod tests {
             std::fs::create_dir_all(&project).unwrap();
             let mut row = ThreadMetadata::new(
                 ThreadId::new(),
-                ATLAS_AGENT_ID.into(),
+                STAND_IN_ID.into(),
                 PathList::new(&[project]),
             );
             row.session_id = Some(acp::SessionId::new("s-closed"));

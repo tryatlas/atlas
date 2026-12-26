@@ -25,9 +25,7 @@ use super::*;
 use crate::commands::code_server::{self, CodeTools, CODE_PATH, CODE_SERVER_NAME};
 use crate::commands::memory_server::{self, MCP_PATH, MEMORY_SERVER_NAME};
 use crate::commands::org_server::tests::{acme, FakeOrganisation, FakeSessionOrgs};
-use crate::commands::org_server::{
-    self, OrgScope, OrgTools, EVERY_TIME_TOOLS, ORG_PATH, ORG_SERVER_NAME, OUTWARD_TOOLS,
-};
+use crate::commands::org_server::{self, OrgScope, OrgTools, ORG_PATH, ORG_SERVER_NAME};
 use crate::commands::ui_server::{self, UiBridge, UiTools, UI_PATH, UI_SERVER_NAME};
 
 // ── The four tenants, as the app registers them ──────────────────────────────
@@ -539,7 +537,10 @@ async fn what_a_session_is_offered() {
             );
         }
         let Some((_, _, token)) = entries.first() else {
-            assert_eq!(offer.ask_first(), &atlas_agent_servers::AskFirst::none());
+            assert_eq!(
+                offer.advertised(),
+                &atlas_agent_servers::AdvertisedTools::none()
+            );
             continue;
         };
         assert!(
@@ -557,18 +558,13 @@ async fn what_a_session_is_offered() {
             "{what}: the organisation the Project is bound to"
         );
 
-        // Only the organisation's outward actions ask first, and only while
-        // it is offered.
-        let asking: Vec<&str> = offer.ask_first().tools_on(ORG_SERVER_NAME).collect();
-        if case.expect[2].includes() {
-            assert_eq!(asking, OUTWARD_TOOLS, "{what}");
-            for tool in EVERY_TIME_TOOLS {
-                assert!(offer.ask_first().asks_every_time(ORG_SERVER_NAME, tool));
-            }
-        } else {
-            assert!(asking.is_empty(), "{what}");
-            assert_eq!(offer.ask_first().every_time_tools().count(), 0, "{what}");
-        }
+        // What gets pre-approved: the organisation's tools only while it is
+        // offered.
+        assert_eq!(
+            offer.advertised().on(ORG_SERVER_NAME).count() > 0,
+            case.expect[2].includes(),
+            "{what}"
+        );
     }
 }
 

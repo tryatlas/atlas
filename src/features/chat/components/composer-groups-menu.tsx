@@ -2,8 +2,7 @@ import { useState, useRef, useEffect, useMemo } from "react";
 import { useActionShortcut } from "@/features/keybindings/lib/use-action-shortcut";
 import { useChatStore } from "../stores/chat-store";
 import { onClaudeModeList } from "../lib/session-configuration";
-import { useNativeModelsStore } from "../stores/native-models-store";
-import type { SwitchableAgent } from "@/types/agent";
+import { NO_AGENT_ID, hasNoAgent, type SwitchableAgent } from "@/types/agent";
 import { agentMeta, useSwitchableAgents } from "@/features/agents/lib/agent-meta";
 import { loadCachedAcpModels } from "../lib/acp-models-cache";
 import { onModelPickerRequest } from "../lib/model-picker-events";
@@ -37,7 +36,7 @@ export function ComposerGroupsMenu({
   onSwitchAgent: (agent: SwitchableAgent, model?: string) => void;
 }) {
   const cycleAgentHint = useActionShortcut("chat.cycleAgent")?.label;
-  const agentType = useChatStore((s) => s.sessions[tabId]?.agentType ?? "claude-code");
+  const agentType = useChatStore((s) => s.sessions[tabId]?.agentType ?? NO_AGENT_ID);
   const permissionMode = useChatStore((s) => s.sessions[tabId]?.claudePermissionMode ?? "default");
   const currentMode = useChatStore((s) => s.sessions[tabId]?.acpCurrentMode);
   const availableModes = useChatStore((s) => s.sessions[tabId]?.acpAvailableModes);
@@ -107,41 +106,31 @@ export function ComposerGroupsMenu({
     [tabId],
   );
 
-  const isNative = agentType === "atlas-agent";
-  const refreshingModels = useNativeModelsStore((s) => s.refreshing);
-  const refreshNativeModels = useNativeModelsStore((s) => s.actions).refresh;
-
   // Self-heal: the store is fed by the bind-time snapshot and the
   // `config_options_updated` delta, and a tab can render before either has
   // landed. Fall back to the persisted per-agent cache so the pill does not
   // flicker away in that gap.
-  //
-  // Not for the native agent. Its list is the gateway's, fetched and cached
-  // by the seam (ADR-0007), and it arrives with the bind-time snapshot; when
-  // it does NOT arrive that is the failure the user must see — an empty
-  // picker with the refresh hint — and a localStorage pre-fill would paper
-  // over it with whatever list some earlier launch saw.
   const models = useMemo(() => {
     if (availableModels && availableModels.length > 0) return availableModels;
-    if (isNative) return [];
     return loadCachedAcpModels(agentType)?.availableModels ?? [];
-  }, [availableModels, agentType, isNative]);
+  }, [availableModels, agentType]);
 
   // Every switchable agent with the models it can offer: the session's own
   // live list, and for the others what they advertised the last time they
-  // were bound. Re-read on open (and after a refresh) — the cache is
+  // were bound. Re-read on open — the cache is
   // localStorage, which nothing re-renders on.
   const pickerAgents = useMemo((): PickerAgent[] => {
     if (openGroup !== "model") return [];
-    const ids = switchableAgents.includes(agentType)
-      ? switchableAgents
-      : [agentType, ...switchableAgents];
+    const ids =
+      switchableAgents.includes(agentType) || hasNoAgent(agentType)
+        ? switchableAgents
+        : [agentType, ...switchableAgents];
     return ids.map((a) => ({
       agentType: a,
       label: agentMeta(a).label,
       models: a === agentType ? models : (loadCachedAcpModels(a)?.availableModels ?? []),
     }));
-  }, [openGroup, switchableAgents, agentType, models, refreshingModels]);
+  }, [openGroup, switchableAgents, agentType, models]);
 
   // Atlas's own permission-mode record, read off the session rather than
   // its agent's id (ADR-0002).
@@ -183,7 +172,6 @@ export function ComposerGroupsMenu({
       pickerAgents={pickerAgents}
       currentModel={currentModel}
       currentModelInfo={currentModelInfo}
-      refreshingModels={refreshingModels}
       onToggle={toggle}
       onPickClaudeMode={(m) => {
         setClaudePermissionMode(tabId, m);
@@ -201,7 +189,6 @@ export function ComposerGroupsMenu({
         }
         close();
       }}
-      onRefreshModels={refreshNativeModels}
       onAgentInstalled={(installed) => {
         onSwitchAgent(installed as SwitchableAgent);
         close();

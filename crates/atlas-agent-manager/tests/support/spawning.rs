@@ -253,13 +253,9 @@ fn spawning_manager_inner(
         go_file: park.then(|| go_file.clone()),
         agent_capabilities,
     });
-    // The native server is never used here; every path goes through the
-    // installed agent.
-    let native: Arc<dyn atlas_agent_servers::AgentServer> = super::TestServer::new("unused");
     Some((
         AgentManager::new(
             catalog,
-            native,
             ConnectOptions {
                 session_mcp,
                 ..connect_options()

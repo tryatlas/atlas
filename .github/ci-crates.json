@@ -97,11 +97,6 @@
     "clippy": true
   },
   {
-    "crate": "atlas-native-agent",
-    "clippy": true,
-    "sandbox": true
-  },
-  {
     "crate": "atlas-redact",
     "clippy": true,
     "cross": true

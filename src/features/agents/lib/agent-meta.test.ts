@@ -62,21 +62,10 @@ function setCatalog(entries: Entry[]) {
   );
 }
 
-/** The native agent, which every install has and no install can remove. */
-const NATIVE: Entry = {
-  id: "atlas-agent",
-  agentType: "atlas-agent",
-  name: "Atlas Agent",
-  kind: "native",
-  source: "in-process",
-  installed: false,
-};
-
 /** A fresh profile after the user installed Claude Code and Codex from the
  *  Marketplace, with Cursor merely found on their PATH. Registry ids, whose
  *  agentType is the id itself (`agent_type_for` in `catalog.rs`). */
 const AFTER_INSTALLS: Entry[] = [
-  NATIVE,
   { id: "claude-acp", name: "Claude Code", source: "npx" },
   { id: "codex-acp", name: "Codex", source: "npx" },
   { id: "cursor", agentType: "cursor", name: "Cursor", source: "detected", installed: false },
@@ -87,23 +76,22 @@ beforeEach(() => {
 });
 
 describe("switchableAgentIds", () => {
-  it("offers only the native agent on a fresh profile", () => {
-    // ADR-0002. Atlas ships no ACP agents, so a fresh install has
-    // exactly one thing to switch to — anything else would be a default agent.
-    setCatalog([NATIVE]);
-    expect(switchableAgentIds()).toEqual(["atlas-agent"]);
+  it("offers nothing on a fresh profile, or before the catalog hydrates", () => {
+    // ADR-0002, ADR-0032: Atlas ships no agents, and must not guess at one.
+    setCatalog([]);
+    expect(switchableAgentIds()).toEqual([]);
   });
 
   it("adds an agent once the user installs it, and drops it on uninstall", () => {
     setCatalog(AFTER_INSTALLS);
     expect(switchableAgentIds()).toContain("claude-acp");
-    setCatalog([NATIVE]);
+    setCatalog([]);
     expect(switchableAgentIds()).not.toContain("claude-acp");
   });
 
-  it("keeps the native agent first, then installs A–Z by label", () => {
+  it("lists installs A–Z by label", () => {
     setCatalog(AFTER_INSTALLS);
-    expect(switchableAgentIds()).toEqual(["atlas-agent", "claude-acp", "codex-acp"]);
+    expect(switchableAgentIds()).toEqual(["claude-acp", "codex-acp"]);
   });
 
   it("leaves a merely-detected agent out — it is an offer, not a spawn", () => {
@@ -114,26 +102,19 @@ describe("switchableAgentIds", () => {
   });
 
   it("excludes an installed agent with nothing runnable behind it", () => {
-    setCatalog([NATIVE, { id: "broken-acp", name: "Broken", source: "unavailable" }]);
-    expect(switchableAgentIds()).toEqual(["atlas-agent"]);
+    setCatalog([{ id: "broken-acp", name: "Broken", source: "unavailable" }]);
+    expect(switchableAgentIds()).toEqual([]);
   });
 
   it("leaves out an agent the user turned off in Settings", () => {
-    setCatalog([NATIVE, { id: "claude-acp", name: "Claude Code", enabled: false }]);
-    expect(switchableAgentIds()).toEqual(["atlas-agent"]);
-  });
-
-  it("names the native agent alone before the catalog hydrates", () => {
-    // Boot paths call this before any catalog exists; it must not go empty,
-    // and it must not guess at an ACP agent the user may not have.
-    expect(switchableAgentIds()).toEqual(["atlas-agent"]);
+    setCatalog([{ id: "claude-acp", name: "Claude Code", enabled: false }]);
+    expect(switchableAgentIds()).toEqual([]);
   });
 });
 
 describe("agentMeta", () => {
   it("labels an agent with the name the user gave it", () => {
     setCatalog([
-      NATIVE,
       { id: "claude-acp", name: "Claude Code", displayName: "Claude (work)" },
       { id: "acme", name: "Acme", displayName: "Acme staging" },
     ]);
@@ -150,14 +131,13 @@ describe("agentMeta", () => {
     expect(agentMeta("cursor").availability).toBe("needs-download");
   });
 
-  it("falls back to the native agent when there is no identity at all", () => {
+  it("names no agent when there is no identity at all", () => {
     // Was Claude Code. A missing id must not name an ACP agent the user may
-    // never have installed (ADR-0002) — the native agent is the only one that
-    // is always there.
+    // never have installed (ADR-0002).
     setCatalog(AFTER_INSTALLS);
     for (const missing of [null, undefined, ""]) {
-      expect(agentMeta(missing).agentType).toBe("atlas-agent");
-      expect(agentMeta(missing).label).toBe("Atlas Agent");
+      expect(agentMeta(missing).agentType).toBe("none");
+      expect(agentMeta(missing).label).toBe("No agent");
     }
   });
 
@@ -179,7 +159,6 @@ describe("agentMeta", () => {
     // The one alias left: the old built-in Claude spec "claude-code-ts", whose
     // sessions persisted "claude-code".
     setCatalog([
-      NATIVE,
       { id: "claude-code-ts", agentType: "claude-code", name: "Claude Code", source: "npx" },
     ]);
     expect(agentMeta("claude-code").source).toBe("npx");
@@ -223,12 +202,12 @@ describe("switchableAgentOf", () => {
     expect(switchableAgentOf("claude-foo")).toBe("claude-foo");
   });
 
-  it("defaults to the native agent when a session carries no identity", () => {
+  it("names no agent when a session carries no identity", () => {
     // Was Claude Code, which since the port would highlight an ACP agent the
     // user may never have installed (ADR-0002). "custom" is the retired legacy
     // value and means the same thing: nothing was recorded.
-    expect(switchableAgentOf(undefined)).toBe("atlas-agent");
-    expect(switchableAgentOf("")).toBe("atlas-agent");
-    expect(switchableAgentOf("custom")).toBe("atlas-agent");
+    expect(switchableAgentOf(undefined)).toBe("none");
+    expect(switchableAgentOf("")).toBe("none");
+    expect(switchableAgentOf("custom")).toBe("none");
   });
 });

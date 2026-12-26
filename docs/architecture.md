@@ -28,7 +28,7 @@ src/features/<feature>/components  →  stores (Zustand)  →  lib/*-api.ts (inv
 │  │  • Zustand stores           │    │  • commands/ — 365 IPC verbs    │ │
 │  │  • code view, xterm,        │    │    across 70 domain modules     │ │
 │  │    Tiptap, Pixi, TanStack   │    │  • ported ACP stack (10 crates) │ │
-│  │  • Tailwind v4              │    │  • atlas-native-agent (engine)  │ │
+│  │  • Tailwind v4              │    │  • atlas-agent-* (ACP hosting)  │ │
 │  │                             │    │  • atlas-terminal (PTY)         │ │
 │  │                             │    │  • atlas-memory / atlas-embed   │ │
 │  │                             │    │  • spawn_blocking for all I/O   │ │
@@ -197,7 +197,7 @@ src-tauri/src/commands/pull_requests/
 
 Every `gh` process in Atlas, here and elsewhere (`git_avatars`, `project_sources`, `create.rs`, `checkout.rs`), is spawned by the `atlas-gh` crate: one environment, a timeout that kills, one pool of six API permits, and one pause that a rate-limit refusal sets. A call says what it is: reads are refused while the API is paused, what the user did always runs, and a long verb (`gh pr checkout`, `gh repo clone`) or an image fetch holds no API permit.
 
-Every `git` process is likewise spawned by one crate, `atlas-git`, through `GitCommand`: the app's commands, the checkpoint and security crates and the native agent's `/diff` all go through it, and an audit test in that crate fails on a spawn that does not. The pull-request steps that run `git` (`checkout.rs`, `guide.rs`, `create.rs`) add Git Credential Manager's own no-prompt switch and a non-interactive ssh on top of its standard environment.
+Every `git` process is likewise spawned by one crate, `atlas-git`, through `GitCommand`: the app's commands, the checkpoint and security crates and the rest all go through it, and an audit test in that crate fails on a spawn that does not. The pull-request steps that run `git` (`checkout.rs`, `guide.rs`, `create.rs`) add Git Credential Manager's own no-prompt switch and a non-interactive ssh on top of its standard environment.
 
 ### Event channels
 
@@ -210,7 +210,7 @@ Streaming from Rust to the UI runs on Tauri events, `atlas:*` channels, most pay
 | `atlas:capture-changed` | Timeline / checkpoint record updated — local capture **and** a remote board refresh |
 | `atlas:artifacts-cloud` | Timeline cloud deltas: entry upsert, comment upsert, presence, membership revoked, resync |
 | `atlas:agent-elicitation`, `atlas:agent-elicitation-resolved` | agent-initiated prompts to the user |
-| `atlas:ui-action` | one UI action from Atlas Agent's UI tool server, for the window to perform and answer through `ui_action_respond` (ADR-0012) |
+| `atlas:ui-action`                                                                       | one UI action from the UI tool server, for the window to perform and answer through `ui_action_respond` (ADR-0012)                                    |
 | `atlas:org-action` | the audit record of one organisation tool call (refusals and failures too), for the window that shows the session to write its Logs row (ADR-0014) |
 | `atlas:org-window-action` | one organisation tool call the window performs (drawing on a Space page), on the UI action's wire and answered through `ui_action_respond` (ADR-0014) |
 | `atlas:agent-catalog:changed`, `atlas:registry-install:progress` | Marketplace catalog and install progress |
@@ -229,22 +229,15 @@ Streaming from Rust to the UI runs on Tauri events, `atlas:*` channels, most pay
 
 ## Agent runtime
 
-Two kinds of agent run behind one seam: the **native agent** — Atlas's own engine, ported once and now living under `vendor/atlas-engine` and reached through `crates/atlas-native-agent` (ADR-0003, ADR-0011), running in-process — and any number of **external ACP agents** — subprocesses speaking Agent Client Protocol (JSON-RPC over stdio). Nothing above the seam knows which it is talking to.
+Every agent is an **ACP agent** the user installed: a subprocess speaking Agent Client Protocol (JSON-RPC over stdio), behind one seam. Atlas ships none of its own ([ADR-0032](adr/0032-the-native-agent-is-removed-atlas-hosts-acp-agents-only.md)).
 
-**A fresh install has no ACP agents at all.** Only the native agent is offered. An external agent exists exactly when the user installed it from the Marketplace, which writes the single entry in the installed-agents map; nothing else makes an agent runnable. Finding a binary on `PATH` is a *detection* — an offer the user can accept, never a spawn candidate. See [ADR-0002](adr/0002-no-default-acp-agents.md).
+**A fresh install has no agent at all.** An agent exists exactly when the user installed it from the Marketplace or the empty chat's suggestions (`no-agent-state.tsx`), which writes the single entry in the installed-agents map; nothing else makes an agent runnable. Finding a binary on `PATH` is a _detection_ — an offer the user can accept, never a spawn candidate. See [ADR-0002](adr/0002-no-default-acp-agents.md). A chat with no agent is on `NO_AGENT_ID`: it never binds, its composer is locked, and `watchInstalledAgents` moves it to the first agent installed.
 
 ### The seam: `AgentConnection`
 
-`AgentConnection` (`crates/atlas-acp-thread/src/connection.rs`) is the trait every agent implements — one live connection, with turns driven through `prompt`.
+`AgentConnection` (`crates/atlas-acp-thread/src/connection.rs`) is the trait an agent's connection implements — one live connection, with turns driven through `prompt`. `atlas-agent-servers` implements it over a subprocess; tests implement it with a scripted fake, handed to the manager through `AgentManager::stand_in`.
 
-| Implementation | Crate | Drives |
-|---|---|---|
-| external ACP agent | `atlas-agent-servers` | a subprocess over JSON-RPC/stdio |
-| native agent | `atlas-native-agent` | the `atlas-engine`, in-process |
-
-Beyond `prompt` / `cancel` / `authenticate`, **every optional behaviour is capability-gated** — either a `supports_*` predicate (`supports_load_session`, `supports_resume_session`, `supports_close_session`, `supports_logout`, `supports_http_mcp`, `supports_rewind`, `supports_fork`) or an `Option<Arc<dyn …>>` sub-trait the connection returns only when the agent advertised it (`model_selector`, `model_catalogue`, `session_modes`, `session_config_options`, `session_effort`, `session_list`, `truncate`, `retry`, `rewind`, `fork`, `set_title`, `telemetry`). A caller asks the connection what it can do; it never asks who it is, and it cannot reach the concrete type behind the trait: there is no downcast on `AgentConnection`.
-
-Fork, reasoning effort and the model-catalogue refresh are things only the native agent does today, and they cross the seam the same way. The host's `fork_session`, `set_effort` and `refresh_models` call `fork`, `session_effort` and `model_catalogue`; an ACP agent that grew one of them would need no host change. The catalogue refresh (ADR-0007) keeps its whole policy in `crates/atlas-native-agent/src/engine/catalogue_refresh.rs`, behind `AgentModelCatalogue::refresh`: it fetches, rewrites the cache, and answers one of three outcomes — stored (no engine running), applied (the live connection took the new labels), or reconnect required. Only the last needs the host, which knows what is open and whether a turn is running, and drops the connection. Because the first outcome has no connection to ask, the launcher (`AgentServer::model_catalogue`) advertises the same sub-trait for an agent that is not running.
+Beyond `prompt` / `cancel` / `authenticate`, **every optional behaviour is capability-gated** — either a `supports_*` predicate (`supports_load_session`, `supports_resume_session`, `supports_close_session`, `supports_logout`, `supports_http_mcp`, `supports_rewind`, `supports_fork`) or an `Option<Arc<dyn …>>` sub-trait the connection returns only when the agent advertised it (`model_selector`, `session_modes`, `session_config_options`, `session_list`, `truncate`, `retry`, `rewind`, `fork`, `set_title`, `telemetry`). A caller asks the connection what it can do; it never asks who it is, and it cannot reach the concrete type behind the trait: there is no downcast on `AgentConnection`.
 
 **Branching on agent identity is forbidden.** Capabilities come from what the agent advertised at `initialize`. An `if agent_id == "claude"` is a bug, not a shortcut — it is what made the pre-port stack impossible to extend to an agent nobody had hand-written support for.
 
@@ -272,18 +265,18 @@ Atlas hands agents four in-process MCP tool servers. One module, the **tool serv
 | tenant | module | path, name | offered to | turned on by |
 |---|---|---|---|---|
 | **memory tool server** (ADR-0010) | `memory_server/` | `/mcp`, `atlas_memory` | every agent | shared memory for the project |
-| **UI tool server** (ADR-0012) | `ui_server/` | `/ui`, `atlas_ui` | a connection that carries **UI control** — today the in-process native connection | "Let Atlas Agent navigate the app" |
-| **organisation tool server** (ADR-0014, below) | `org_server/` | `/org`, `atlas_org` | a connection that carries **organisation access** | its setting, a signed-in account and a Project bound to a Workspace |
+| **UI tool server** (ADR-0012)                  | `ui_server/`     | `/ui`, `atlas_ui`      | a connection that carries **UI control** — none today          | `agentUiNavigation`                                                                                             |
+| **organisation tool server** (ADR-0014, below) | `org_server/`    | `/org`, `atlas_org`    | a connection that carries **organisation access** — none today | its setting, a signed-in account and a Project bound to a Workspace                                             |
 | **code tool server** (ADR-0015) | `code_server/` | `/code`, `atlas_code` | every agent | "Let agents search code with Atlas" (`grep`, `find_files`, and `request_project_access`, see Attached projects) |
 
-A tenant is a `Tenant` value built by its module's `tenant(tools)`: its name and path, its handler (tools and instructions), its `Audience` (everyone, or a connection property — never an agent id), its admission rule (the setting, and for the organisation the account and the binding, which also stamps the session's grant) and, for the organisation, the tools that ask first (`OutwardCalls`).
+A tenant is a `Tenant` value built by its module's `tenant(tools)`: its name and path, its handler (tools and instructions), its `Audience` (everyone, or a connection property — never an agent id), its admission rule (the setting, and for the organisation the account and the binding, which also stamps the session's grant). UI control and organisation access were the removed native agent's; no ACP connection carries either (ADR-0032), so those two servers run and are offered to no one.
 
 The host owns everything the tenants share:
 
 - **The listener** (`ToolServer`): one per app, on `127.0.0.1` at a port the OS picks, every tenant mounted at its path behind one token check.
 - **The token** (`SessionTokens`): one bearer token per session, minted when the session is offered its servers and revoked when it ends. The check hands the tool the session's `Grant` (`grant_of`). One token opens every path, so a tenant with a restricted audience checks the grant, not the path.
 - **The session policy**: the host makes each tenant's rmcp session manager, with no idle timeout. A tenant never makes one, so none can differ.
-- **The offer** (`SessionOffers`): on each session request, one loop over the tenants in registration order. Each is decided the same way — a transport must reach the agent, the connection must be in the tenant's audience, the tenant must admit the session, the listener must be running — and logged in one line. The included ones go out on one token: over HTTP to the in-process native agent, and to every ACP agent, whatever it advertises, as stdio servers — the Atlas binary run as `atlas mcp-bridge <url> <token file>` (`memory_bridge.rs`), the token in a private file and never in the entry, which an adapter may put on its command line (ADR-0019, ADR-0020).
+- **The offer** (`SessionOffers`): on each session request, one loop over the tenants in registration order. Each is decided the same way — a transport must reach the agent, the connection must be in the tenant's audience, the tenant must admit the session, the listener must be running — and logged in one line. The included ones go out on one token: to every agent, whatever it advertises, as stdio servers — the Atlas binary run as `atlas mcp-bridge <url> <token file>` (`memory_bridge.rs`), the token in a private file and never in the entry, which an adapter may put on its command line (ADR-0019, ADR-0020).
 - **The `tools/list` cache rule** (`tools_list`).
 
 Adding a tool server is a handler and one `Tenant::new` line registered in `commands/agents.rs`; `tool_servers/tests.rs` proves that with a fifth, test-only tenant, and holds the offer matrix (transport × connection properties × each tenant's admission).
@@ -292,7 +285,7 @@ A UI tool call crosses to the window as `atlas:ui-action`; the frontend performs
 
 ### The organisation tool server
 
-The **organisation tool server** (`org_server/`, `/org`, `atlas_org`, ADR-0014) lets Atlas Agent read the organisation a Project belongs to — members, conversations, the inbox, recorded sessions and their comments — and act in it as the signed-in user. It is offered only to a connection that carries **organisation access** (`org_access` on the session request, the same kind of connection property as UI control, never an agent id), while the setting "Let Atlas Agent act in your organisation" is on, someone is signed in, and the session's Project is bound to a Workspace. Its admission rule resolves the Project's binding into an `OrgScope` (organisation + Workspace) stamped on the session's grant; the tools act in that organisation — in that Workspace unless a tool names another of the organisation's, whose server then decides — and nowhere else, so switching the window's active organisation cannot redirect a turn, and the setting, the sign-in and the binding are re-checked on every call. Every remote operation goes through one trait, the **organisation cloud** (`cloud.rs`, `OrganisationCloud`): the production `AppOrganisationCloud` (`adapter.rs`) wraps the artifacts client, the chat (comms) client and `AuthCore`, which already hold the bearer in Rust; the tests run the real listener against an in-memory `FakeOrganisation`. Admins get one more tool (`org_member_activity`), decided per `tools/list` from the token's role and refused at call time for anyone else. **Outward actions** — `org_comment_reply` and `org_send`, the tools that reach another person — ask first: the tenant names them (`OutwardCalls`), the host's offer declares them in its ask-first list, the native seam projects each with a per-tool `Prompt`, the engine asks as an MCP elicitation that the seam serves only for a server Atlas offered the thread (`engine/tool_approvals.rs`), and the approval card shows the recipient and the full body from the host's `describe_call`, which the host routes to the tenant the call is for (`OrgTools::describe`, sharing its argument parsing with the post so the card is what is sent). The seam records each approval per exact call in `OutwardConsent`, and the server posts only a call found there — so a call the engine runs unasked, in bypass mode, is refused and nothing is sent. Drawing on a Space page (`org_page_write`) needs the page codec the frontend holds, so it crosses to the window on the UI tool server's bridge as `atlas:org-window-action` and is answered through `ui_action_respond`. Every call, refusals included, is one `OrgActionRecord` emitted as `atlas:org-action` for the Logs panel. Ambiguity is the model's to resolve: names that match several members or conversations come back as candidates, and the model asks the user through the engine's `request_user_input`, which the native connection serves as a question card mid-turn in every mode (ADR-0013); tool servers themselves never elicit. A composer mention of a member, conversation or recorded session reaches the tools as an `atlas-org://` link carrying the id. `org_server/tests.rs` measures the server's fixed-prefix cost (`docs/research/org-tool-server-prefix.md`).
+The **organisation tool server** (`org_server/`, `/org`, `atlas_org`, ADR-0014) lets an agent read the organisation a Project belongs to — members, conversations, the inbox, recorded sessions and their comments — and act in it as the signed-in user. It is offered only to a connection that carries **organisation access** (`org_access` on the session request, the same kind of connection property as UI control, never an agent id), while `agentOrgAccess` is on, someone is signed in, and the session's Project is bound to a Workspace. Its admission rule resolves the Project's binding into an `OrgScope` (organisation + Workspace) stamped on the session's grant; the tools act in that organisation — in that Workspace unless a tool names another of the organisation's, whose server then decides — and nowhere else, so switching the window's active organisation cannot redirect a turn, and the setting, the sign-in and the binding are re-checked on every call. Every remote operation goes through one trait, the **organisation cloud** (`cloud.rs`, `OrganisationCloud`): the production `AppOrganisationCloud` (`adapter.rs`) wraps the artifacts client, the chat (comms) client and `AuthCore`, which already hold the bearer in Rust; the tests run the real listener against an in-memory `FakeOrganisation`. Admins get one more tool (`org_member_activity`), decided per `tools/list` from the token's role and refused at call time for anyone else. No tool reaches another person: replying and messaging had to ask the user before each call, which no ACP connection can do, and were removed (ADR-0032). Drawing on a Space page (`org_page_write`) needs the page codec the frontend holds, so it crosses to the window on the UI tool server's bridge as `atlas:org-window-action` and is answered through `ui_action_respond`. Every call, refusals included, is one `OrgActionRecord` emitted as `atlas:org-action` for the Logs panel. Ambiguity is the model's to resolve: names that match several members or conversations come back as candidatesfor the model to ask about; tool servers themselves never elicit. A composer mention of a member, conversation or recorded session reaches the tools as an `atlas-org://` link carrying the id. `org_server/tests.rs` measures the server's fixed-prefix cost (`docs/research/org-tool-server-prefix.md`).
 
 ### Attached projects
 
@@ -302,7 +295,6 @@ How the roots reach an agent depends on what it can take:
 
 - **Atlas's own grants** (`AcpThread::readable_roots` / `writable_roots`) are what the ACP client handlers check for an agent's `fs/*` and terminal requests (`atlas-agent-servers/src/handlers.rs`). A change applies at once.
 - **ACP agents** get the read-and-write roots as `additionalDirectories` when the session is opened (`session/load` or `session/resume`, from `AgentHost::resume_thread` / `load_session`), when the agent advertises that capability (`atlas-agent-servers/src/connection.rs`). ACP has no request to change an open session's directories, so a change reaches the agent the next time the session is opened; the command's answer says so (`appliedLive: false`). Read-only roots are not sent — the protocol's list implies edit rights — and are covered by Atlas's grants and the prompt text.
-- **The native agent** takes read-and-write roots as extra writable roots in the engine's workspace-write policy (`engine/modes.rs`, `engine_policy_with_roots`), live from the next turn through `thread/settings/update` (`AgentConnection::update_session_roots`); a change during a turn waits for the turn to end. Read-only roots need nothing: the engine reads the whole disk. Plan mode stays read-only whatever is attached.
 
 The composer attaches what a message mentions: picking an `@` project or repo attaches it read-only, the chip toggles its access (`session-mention-chip.tsx`), and at send `attach-mentioned-projects.ts` attaches every mentioned project and passes its access to `compose_prompt`, whose block tells the agent what it may do there.
 
@@ -336,7 +328,6 @@ All wired in as `path` dependencies from `src-tauri/Cargo.toml`, and all members
 | `atlas-agent-manager` | Who is connected, and which sessions are open on them. |
 | `atlas-agent-delta` | Projects ported-thread events into the `SessionDelta` wire. Reconciles the thread's one-entry-per-message model with the wire's one-message-per-contiguous-run model. |
 | `atlas-agent-wire` | The additive-only session-delta wire shapes, enforced by `tests/contract.rs`. |
-| `atlas-native-agent` | The engine (`vendor/atlas-engine`) on the `AgentConnection` seam — the native agent as just another connection. Its agent id is the literal `"atlas-agent"`: a storage key every thread row resolves through, so renaming it is a data migration (ADR-0011). |
 | `atlas-agent-transcript` | Where an agent keeps its record of a conversation, and how to read Atlas's own text back out of one. The Claude JSONL replay it used to hold is gone. |
 | `atlas-thread-metadata` | The app-owned thread-metadata store (`threads.db`) — Atlas's only source for the sidebar and history. Metadata only, never transcript content. See ADR-0001. |
 | `atlas-bus` | The outbound middleware pipeline: `OutboundPipeline`, an ordered chain of `OutboundMiddleware` run on the emit thread, so a stage cannot lag or lose a delta. Generic — no dependency on any agent or ACP type. |
@@ -446,7 +437,6 @@ atlas/
 │   ├── atlas-agent-delta          thread events → SessionDelta wire
 │   ├── atlas-agent-wire           the session-delta wire shapes (contract-tested)
 │   ├── atlas-agent-transcript     an agent's own record of a conversation
-│   ├── atlas-native-agent         the engine on the AgentConnection seam
 │   ├── atlas-thread-metadata      app-owned session history (threads.db)
 │   ├── atlas-bus                  outbound middleware pipeline
 │   ├── atlas-checkpoint           session record / Timeline (sessions.db)
@@ -467,8 +457,6 @@ atlas/
 │   └── atlas-kb-server            self-contained KB static-server binary
 │
 ├── docs/                          architecture.md (this file), ADRs, reference
-├── vendor/                        engine source, workspace members
-│   └── atlas-engine                 the engine behind Atlas Agent (ADR-0004, ADR-0011)
 │
 ├── scripts/                       build/release helpers (with-posthog-env.mjs, bump.sh)
 │
@@ -484,7 +472,6 @@ atlas/
 
 ## Gotchas
 
-- **The old SDK's patch table is gone (#54).** The two forked-SDK `[patch.crates-io]` overrides and their compile guards were deleted with the previous native path itself. The two failure classes they fixed are still guarded, by tests against the engine that replaced them rather than by a patch table: a chunk-split fixture that splits an SSE frame at every byte position, and a cancel test that asserts on the filesystem — the killed command's marker file never appears. See the root `Cargo.toml`'s `[patch.crates-io]` comment.
 - **`vite.config.ts`'s `dedupe` is load-bearing.** The team-chat draft editor's `lang-markdown` and the grammars it nests each transitively import `@codemirror/{state,view,language}` and `@lezer/*`; without `dedupe`, Rollup can ship two copies in the production bundle. `EditorView.theme(...)` then registers against one copy's `StyleModule` while the `EditorView` construction uses the other, and the theme silently no-ops — text renders unstyled. Same story for `pdfjs-dist`: two copies mismatch the worker against the main-thread API version and PDF rendering fails. Dev mode does not reproduce either failure (Vite serves a single pre-bundled instance) — this only shows up in production builds.
 - **Release-profile `panic = "unwind"` is required.** The local-LLM loader (`atlas-embed`, used by memory chat) `catch_unwind`s candle's Metal kernel-compile panic to fall back to CPU. `panic = "abort"` would crash the app outright instead of degrading gracefully; the cost is a small amount of extra binary size for unwind tables.
 - **The single-instance plugin is release-only.** Registered behind `#[cfg(not(debug_assertions))]` in `src-tauri/src/lib.rs`. Registering it in debug builds kills `tauri dev` the instant it starts whenever the installed `/Applications/Atlas.app` is already running — the dev process gets treated as the "second instance," forwards its argv, and exits.

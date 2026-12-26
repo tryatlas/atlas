@@ -27,9 +27,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # The -sys crates in Cargo.lock that the Linux jobs compile: openssl-sys,
 # aws-lc-sys (cmake, clang), libdbus-sys, libsqlite3-sys. The GTK/WebKit
-# headers are for the `app-linux` job, which installs the same list. bubblewrap
-# is the engine's Linux sandbox; CI installs it for `sandbox: true` crates.
-# ci-local skips both jobs' `sudo apt-get` steps because they are already here.
+# headers are for the `app-linux` job, which installs the same list.
+# ci-local skips its `sudo apt-get` step because they are already here.
 # Any mirror of ubuntu-ports (arm64) or ubuntu (x86-64) can stand in for the
 # official one, which can be slow far from it; ci-local passes
 # ATLAS_CI_APT_MIRROR through. An http:// URL: this layer runs before
@@ -47,7 +46,6 @@ RUN if [ -n "$APT_MIRROR" ]; then \
       libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
       librsvg2-dev libglib2.0-dev \
       git curl ca-certificates unzip xz-utils procps \
-      bubblewrap \
  && rm -rf /var/lib/apt/lists/*
 
 # Read-only at run time: the steps run as the host user, and the cargo

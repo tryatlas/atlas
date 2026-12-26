@@ -19,9 +19,6 @@
 #                      stay up (needs xvfb-run)
 #   VERIFY_INSTALL=1   also install the deb and rpm into clean distro
 #                      containers and run them there (needs docker)
-#   EXPECT_BUNDLED_BWRAP=1
-#                      require the AppImage to carry bubblewrap and its license
-#                      (scripts/linux/build-bwrap.sh)
 #   VERIFY_LINT=report|fail
 #                      run lintian / rpmlint / namcap when present; `report`
 #                      prints findings, `fail` fails on errors (default report)
@@ -221,7 +218,6 @@ if [ -n "$DEB" ]; then
   contents="$(dpkg-deb -c "$DEB")"
   bad=""
   grep -q '^ Package: tryatlas$' <<<"$info" || bad+="Package is not tryatlas"$'\n'
-  grep -q '^ Depends: .*bubblewrap' <<<"$info" || bad+="Depends lacks bubblewrap"$'\n'
   grep -q '\./usr/bin/atl$' <<<"$contents" || bad+="no /usr/bin/atl"$'\n'
   grep -q '\./usr/bin/atlas$' <<<"$contents" && bad+="claims /usr/bin/atlas (the Atlas CLI's name)"$'\n'
   if [ -z "$bad" ]; then
@@ -234,11 +230,9 @@ fi
 if [ -n "$RPM" ]; then
   if command -v rpm >/dev/null 2>&1; then
     files="$(rpm -qpl "$RPM" 2>/dev/null)"
-    reqs="$(rpm -qpR "$RPM" 2>/dev/null)"
     bad=""
     grep -qx '/usr/bin/atl' <<<"$files" || bad+="no /usr/bin/atl"$'\n'
     grep -qx '/usr/bin/atlas' <<<"$files" && bad+="claims /usr/bin/atlas (the Atlas CLI's name)"$'\n'
-    grep -q 'bubblewrap' <<<"$reqs" || bad+="Requires lacks bubblewrap"$'\n'
     if [ -z "$bad" ]; then
       pass "rpm metadata and payload"
     else
@@ -256,23 +250,6 @@ if [ -n "$APPIMAGE" ]; then
     pass "AppImage starts and reaches main"
   else
     fail "AppImage starts and reaches main" "$err"
-  fi
-fi
-
-if [ "${EXPECT_BUNDLED_BWRAP:-0}" = "1" ] && [ -n "$APPIMAGE" ]; then
-  mkdir -p "$WORK/appimage"
-  (cd "$WORK/appimage" && "$APPIMAGE" --appimage-extract >/dev/null 2>&1)
-  root="$WORK/appimage/squashfs-root"
-  bad=""
-  [ -x "$root/usr/bin/bwrap" ] || bad+="no executable usr/bin/bwrap"$'\n'
-  find "$root" -name 'bubblewrap-LICENSE.txt' | grep -q . || bad+="no bubblewrap-LICENSE.txt (LGPL requires it)"$'\n'
-  if [ -z "$bad" ] && ! out="$("$root/usr/bin/bwrap" --version 2>&1)"; then
-    bad+="bundled bwrap does not run: $out"$'\n'
-  fi
-  if [ -z "$bad" ]; then
-    pass "AppImage carries a working bubblewrap and its license"
-  else
-    fail "AppImage carries a working bubblewrap and its license" "$bad"
   fi
 fi
 

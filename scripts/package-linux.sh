@@ -242,11 +242,6 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -q -t "${PREFIX}/share/icons/hicolor" 2>/dev/null || true
 fi
 echo "Atlas installed successfully to ${PREFIX}! (run 'atl' or 'tryatlas')"
-# The deb, rpm and Arch package pull bubblewrap in; a tarball cannot.
-if ! command -v bwrap >/dev/null 2>&1; then
-  echo "Note: bubblewrap (bwrap) is not installed. Atlas's agent needs it to run"
-  echo "commands. Install your distribution's 'bubblewrap' package."
-fi
 EOF
 chmod 755 "${STAGE_DIR}/install.sh"
 
@@ -428,9 +423,7 @@ Provides:       tryatlas = %{version}-%{release}
 Provides:       atl = %{version}-%{release}
 # The shared-library requirements are read from the ELF by rpm itself, so
 # they cannot drift from what the binary links. Provides stay off: the
-# package provides commands, not the sonames inside it. bubblewrap is
-# exec'd rather than linked, so it is named explicitly with the rest of
-# runtime-deps.sh.
+# package provides commands, not the sonames inside it.
 AutoReq:        yes
 AutoProv:       no
 Requires:       $(join_by ", " "${RPM_REQUIRES[@]}")

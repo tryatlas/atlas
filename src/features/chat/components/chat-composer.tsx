@@ -1,5 +1,5 @@
 import { memo, useState } from "react";
-import { pluginIdForAgent, NATIVE_AGENT_ID } from "@/types/agent";
+import { NO_AGENT_ID, pluginIdForAgent } from "@/types/agent";
 import type { ImageAttachment } from "@/types/agents";
 import { agentMeta, catalogEntry as agentCatalogEntry } from "@/features/agents/lib/agent-meta";
 import { useAgentRegistryStore } from "@/features/agents/stores/agent-registry-store";
@@ -31,8 +31,8 @@ function DisconnectedBanner({ tabId }: { tabId: string }) {
   // first-party branding (`external: false`) while still being uninstallable.
   const pluginId = pluginIdForAgent(agentType);
   const removed =
-    pluginId !== pluginIdForAgent(NATIVE_AGENT_ID) &&
-    useAgentRegistryStore.getState().catalog.length > 0 &&
+    pluginId !== NO_AGENT_ID &&
+    useAgentRegistryStore.getState().hydrated &&
     !agentCatalogEntry(pluginId)?.installed;
   if (removed) return null;
   const agentLabel = agentMeta(agentType).label;

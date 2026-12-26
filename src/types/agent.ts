@@ -11,10 +11,11 @@ export type { ToolContentBlock } from "@/bindings/agent-wire/ToolContentBlock";
 
 /** The agents Atlas has first-party BRANDING for — labels, brand icons and
  *  `.agent-*` CSS tokens, which are Atlas's own design rather than registry
- *  metadata. It is not a list of agents that exist: apart from `atlas-agent` (the
- *  native agent) every one of these must be installed from the Marketplace
- *  before it can run (ADR-0002), and an installed agent with no entry here
- *  simply renders from its registry metadata. */
+ *  metadata. It is not a list of agents that exist: every one of these must be
+ *  installed from the Marketplace before it can run (ADR-0002), and an
+ *  installed agent with no entry here simply renders from its registry
+ *  metadata. `atlas-agent` can no longer run at all (ADR-0032): it is here so
+ *  what it recorded keeps its name and mark. */
 export type FirstPartyAgent =
   | "claude-code"
   | "codex"
@@ -30,23 +31,27 @@ export type AgentType = FirstPartyAgent | "custom" | (string & {});
 
 /** Open alias — kept for call-site readability where "switchable" intent
  *  matters. The actual switchable list is dynamic and entirely catalog-derived:
- *  `useSwitchableAgents()` in features/agents (the native agent + whatever the
- *  user installed). */
+ *  `useSwitchableAgents()` in features/agents (whatever the user installed). */
 export type SwitchableAgent = FirstPartyAgent | (string & {});
 
-/** The native, in-process agent. The one id that is always runnable: it needs
- *  no install, cannot be uninstalled, and is what a fresh profile offers on its
- *  own (ADR-0002 — Atlas ships no ACP agents).
+/** No agent: what a chat is on while the user has none installed (ADR-0032).
  *
- *  This is NOT a default ACP agent and must never be used as a stand-in for
- *  one; it is the identity of "Atlas itself". The switchable list is otherwise
- *  entirely catalog-derived — see `switchableAgentIds()` in features/agents. */
-export const NATIVE_AGENT_ID = "atlas-agent";
+ *  Atlas ships no agent, so a fresh profile has nothing to start. A tab on
+ *  this id never binds and its composer does not send (`hasNoAgent`); it moves
+ *  to a real agent as soon as one is installed (`watchInstalledAgents`). It is
+ *  never sent to the backend. */
+export const NO_AGENT_ID = "none";
 
-/** Upstream 0.3.0-x's name for the same constant — its identity model calls
- *  the native agent `NATIVE_AGENT` and files merged from that line import it
- *  under this name. One value, two spellings; do not let them diverge. */
-export const NATIVE_AGENT = NATIVE_AGENT_ID;
+/** The id of the built-in agent Atlas used to ship. Nothing runs under it any
+ *  more; it stays readable in what was recorded before (ADR-0032). */
+export const RETIRED_AGENT_ID = "atlas-agent";
+
+/** Whether a chat on `agentType` has no agent that could ever run it: none
+ *  chosen, or the retired built-in one. An installed-then-removed agent is a
+ *  different state (`removed-agents.ts`): reinstalling brings it back. */
+export function hasNoAgent(agentType: string | undefined): boolean {
+  return agentType === NO_AGENT_ID || agentType === RETIRED_AGENT_ID;
+}
 
 /** First-party labels. For externals use `agentMeta(id).label`
  *  (features/agents/lib/agent-meta). */
@@ -56,8 +61,6 @@ export const AGENT_LABEL: Record<FirstPartyAgent, string> = {
   opencode: "OpenCode",
   cursor: "Cursor",
   kilo: "Kilo",
-  // The key is the stored agent id (`NATIVE_AGENT_ID`); every recorded thread
-  // resolves through it. The label is the product name. Keep them separate.
   "atlas-agent": "Atlas Agent",
 };
 
@@ -79,15 +82,12 @@ function isFirstPartyAgent(agentType: string): agentType is FirstPartyAgent {
 
 /** The spawnable spec id for an agent type.
  *
- *  No identity at all — absent, or the retired `"custom"` — routes to the
- *  NATIVE agent. It used to route to Claude Code, the last hardcoded default
- *  plugin id: on a fresh profile that silently aimed at an agent nobody had
- *  installed, and it is reached for real by resuming a history row that
- *  recorded no agent type. `switchableAgentOf` already resolves the same
- *  inputs to the native agent, and the two must not disagree about one
- *  session (ADR-0002). */
+ *  No identity at all — absent, or the retired `"custom"` — is no agent.
+ *  It never names an agent the user may not have installed (ADR-0002);
+ *  `switchableAgentOf` resolves the same inputs the same way, and the two must
+ *  not disagree about one session. */
 export function pluginIdForAgent(agentType: AgentType | undefined): string {
-  if (!agentType || agentType === "custom") return PLUGIN_ID_BY_AGENT[NATIVE_AGENT_ID];
+  if (!agentType || agentType === "custom") return NO_AGENT_ID;
   if (isFirstPartyAgent(agentType)) return PLUGIN_ID_BY_AGENT[agentType];
   // External agents: the agent type IS the plugin id.
   return agentType;
@@ -396,9 +396,6 @@ export interface ChatSession {
     secondary: import("./agents").RateLimitWindow | null;
     planType: string | null;
   };
-  /** Reasoning-effort level for the native agent ("" / low / medium / high /
-   *  max). Only meaningful for Anthropic models (maps to a thinking budget). */
-  nativeEffort?: string;
   /** RTK tool-output compression for the native agent (default on). */
   nativeCompress?: boolean;
   /** Cumulative usage snapshot at the end of the previous turn — used to derive

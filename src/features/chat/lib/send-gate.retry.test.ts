@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { NATIVE_AGENT_ID, type ChatSession } from "@/types/agent";
+import { type ChatSession } from "@/types/agent";
 import { sessionCanRetry } from "./send-gate";
 
 /** Only the fields the gate reads; the rest of `ChatSession` is irrelevant. */
 function session(over: Partial<ChatSession> = {}): ChatSession {
   return {
-    agentType: NATIVE_AGENT_ID,
+    agentType: "opencode",
     status: "idle",
     messages: [],
     ...over,
@@ -33,7 +33,7 @@ describe("whether a session can retry its last turn", () => {
     // ADR-0002: no agent gets special treatment. The gate must not recognise
     // the native agent by name — if the capability says no, the answer is no
     // even for `atlas-agent`, and if it says yes the answer is yes for anyone.
-    expect(sessionCanRetry(session({ agentType: NATIVE_AGENT_ID }), false)).toBe(false);
+    expect(sessionCanRetry(session({ agentType: "opencode" }), false)).toBe(false);
     expect(sessionCanRetry(session({ agentType: "some-future-agent" }), CAN)).toBe(true);
   });
 

@@ -1,6 +1,6 @@
 # ADR-0012: The native agent acts on the window through the UI tool server
 
-**Status:** Accepted (2026-09-25). Amended by ADR-0020: an ACP agent reaches Atlas's tool servers through the stdio bridge whatever it advertises; only the in-process native agent gets them over HTTP.
+**Status:** Accepted (2026-09-25). Amended by ADR-0020: an ACP agent reaches Atlas's tool servers through the stdio bridge whatever it advertises; only the in-process native agent gets them over HTTP. Amended by ADR-0032: the native agent is removed.
 
 ## Context
 

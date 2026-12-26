@@ -3,7 +3,7 @@
 //
 // Uzayer Masud (Owner) is signed in on the desktop; Zuhayer Masud is a Member.
 // `northwind-shop` is bound to Cloud, the Timeline holds a week of their Sessions across Claude Code, Codex and
-// Atlas Agent, commits link back to the Sessions that produced them (one to
+// OpenCode, commits link back to the Sessions that produced them (one to
 // two), #shop has the conversation, and Memory/Policy/Skills are set up for
 // video 11.
 //
@@ -175,7 +175,7 @@ function clearStoredContent(): void {
   }
 }
 
-/** What an approval card's Allow does in Atlas Agent's scripted runs. */
+/** What an approval card's Allow does in OpenCode's scripted runs. */
 const text = (args: Record<string, unknown>, key: string) => String(args[key] ?? "");
 
 export const northwind: Scenario = {

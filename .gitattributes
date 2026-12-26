@@ -11,9 +11,6 @@
 # whatever the machine's `core.autocrlf` says.
 #
 # `text=auto` lets Git detect binary files by content and leave them alone.
-# `vendor/atlas-engine/apply-patch/tests/fixtures/scenarios/.gitattributes` marks the
-# engine's CRLF-preservation fixtures `-text`, and a nested file wins over
-# this one for its subtree, so those bytes stay exactly as committed.
 #
 # An existing Windows clone picks this up on its next checkout; to refresh a
 # worktree that was already converted, run `git rm --cached -r -q . && git

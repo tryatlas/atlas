@@ -18,8 +18,6 @@ export interface ChatSendDetail {
 interface QueueDrainArgs {
   tabId: string;
   session: ChatSession | undefined;
-  /** The no-AI-grant hold on the queue (`send-gate.ts`). */
-  grantHold: boolean;
   bindControlRef: RefObject<BindControl | null>;
 }
 
@@ -29,7 +27,7 @@ interface QueueDrainArgs {
  * is `session-send.ts`'s to decide (`watch`): it keeps the last snapshot, so
  * no edge is detected here. The dependency list is what a drain reads.
  */
-export function useQueueDrain({ tabId, session, grantHold, bindControlRef }: QueueDrainArgs): void {
+export function useQueueDrain({ tabId, session, bindControlRef }: QueueDrainArgs): void {
   // One watch per mounted panel: a remount starts from nothing, which is what
   // hands a tab's local items to its session when the tab comes back.
   const watchRef = useRef<{ tabId: string; drain: ReturnType<typeof sessionSend.watch> }>(null);
@@ -40,7 +38,7 @@ export function useQueueDrain({ tabId, session, grantHold, bindControlRef }: Que
     };
   }
   useEffect(() => {
-    watchRef.current?.drain.tick({ session, grantHold });
+    watchRef.current?.drain.tick({ session });
     // Next-step chips are extracted from the agent's own `<next_steps>` block in
     // the chat-store `turn_finished` reducer — nothing to do here.
   }, [
@@ -50,7 +48,6 @@ export function useQueueDrain({ tabId, session, grantHold, bindControlRef }: Que
     session?.resumePending,
     session?.unrestoredModeId,
     session?.disconnected,
-    grantHold,
   ]);
 }
 

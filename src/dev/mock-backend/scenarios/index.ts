@@ -64,6 +64,7 @@ import {
   memoryPopulated,
   memorySetup,
 } from "./memory-setup";
+import { noAgents } from "./no-agents";
 import { northwind } from "./northwind";
 import {
   commsConnecting,
@@ -81,7 +82,7 @@ import { timelineEmpty } from "./timeline-empty";
 import { timelineLong } from "./timeline-long";
 import { canvas } from "./canvas";
 // Every blocking prompt a session raises (permission cards, plan review,
-// elicitations, the AI grant strip) lives in `permission-actions.ts`, shared
+// elicitations) lives in `permission-actions.ts`, shared
 // with `chat-tools`.
 import { permissionActions } from "./permission-actions";
 import { timelineTrace } from "./timeline-trace";
@@ -121,6 +122,7 @@ const all: Scenario[] = [
   chatSidePanels,
   chatSlashCommands,
   agentSignin,
+  noAgents,
   chatComments,
   chatCommentsSelection,
   chatCommentsOrphan,

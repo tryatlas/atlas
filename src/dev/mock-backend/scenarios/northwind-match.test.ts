@@ -10,7 +10,7 @@ import { matchRun } from "./northwind-match";
  * a prompt about something else must still get the fallback answer.
  */
 
-const runFor = (prompt: string, agent: AgentKey = "atlas-agent") =>
+const runFor = (prompt: string, agent: AgentKey = "opencode") =>
   matchRun(CONTENT.runs, prompt, agent)?.id;
 
 describe("matchRun", () => {

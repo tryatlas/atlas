@@ -867,7 +867,7 @@ fn citations_for(
 /// belongs to, or the session the extractor distilled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Writer {
-    /// The durable agent id (`atlas-agent` for the native agent) — the entry's source.
+    /// The durable agent id (`claude-acp`, say) — the entry's source.
     pub agent: String,
     pub session_id: String,
 }

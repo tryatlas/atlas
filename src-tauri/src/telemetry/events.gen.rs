@@ -150,7 +150,7 @@ pub(crate) static EVENTS: &[EventDef] = &[
             PropertyDef {
                 name: "agent_family",
                 ty: PropertyType::String,
-                values: &["acp", "native"],
+                values: &["acp"],
                 optional: false,
             },
             PropertyDef {
@@ -180,7 +180,7 @@ pub(crate) static EVENTS: &[EventDef] = &[
             PropertyDef {
                 name: "agent_family",
                 ty: PropertyType::String,
-                values: &["acp", "native"],
+                values: &["acp"],
                 optional: false,
             },
             PropertyDef {
@@ -947,18 +947,6 @@ pub(crate) static EVENTS: &[EventDef] = &[
         name: "org_agent_message_sent",
         sender: Sender::Rust,
         properties: &[],
-    },
-    EventDef {
-        name: "outward_action_decided",
-        sender: Sender::Ui,
-        properties: &[
-            PropertyDef {
-                name: "decision",
-                ty: PropertyType::String,
-                values: &["approved", "denied"],
-                optional: false,
-            },
-        ],
     },
     EventDef {
         name: "spaces_connected",

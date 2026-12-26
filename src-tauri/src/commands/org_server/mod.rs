@@ -1,12 +1,12 @@
-//! The **organisation tool server**: Atlas Agent's way to read the
+//! The **organisation tool server**: an agent's way to read the
 //! organisation a session's Project belongs to, and to act in it as the
 //! signed-in user (ADR-0014). One of the tenants of the tool server host
 //! ([`tool_servers`](crate::commands::tool_servers)), which owns the
 //! listener, the session's token and how the server reaches the agent.
 //!
 //! - **Offered only to a connection that carries organisation access**
-//!   ([`tenant`]): today the in-process native connection, never an ACP one,
-//!   and never decided by agent identity. Also only while the user lets the
+//!   ([`tenant`]). None does today: an ACP connection never carries it, and
+//!   there is no other kind (ADR-0032). Also only while the user lets the
 //!   agent act in the organisation, is signed in, and the session's Project is
 //!   bound to a Workspace.
 //! - **Acts in the organisation the Project is bound to** ([`OrgScope`]),
@@ -35,15 +35,9 @@
 //!   made in the tool dispatch and emitted to the window as
 //!   [`ORG_ACTION_EVENT`] for its Logs panel — refusals and failures too.
 //!
-//! - **Outward actions ask first** (ADR-0014): a tool that reaches another
-//!   person — `org_comment_reply` and `org_send` ([`OUTWARD_TOOLS`]) — is
-//!   declared on the offer as asking first, projected by the native seam
-//!   with a per-tool `prompt`, and the offer describes the waiting call for
-//!   the approval card ([`OrgTools::describe`]): whom it reaches, and the
-//!   full body. The seam reports each call the user approves through the host
-//!   into the tools' [`OutwardConsent`](atlas_agent_servers::OutwardConsent),
-//!   and the tool posts only a call found there — so a call the engine runs
-//!   without asking (bypass mode) is refused and nothing is sent.
+//! - **No tool reaches another person.** Replying and messaging asked the user
+//!   before each call, which no ACP connection can do; they were removed with
+//!   the native agent (ADR-0032).
 //!
 //! - **Some tools cross to the window** ([`WINDOW_TOOLS`]): drawing on a
 //!   Space page is done by the frontend, where the page's codec lives, through
@@ -54,10 +48,8 @@
 //!   tool error, never a hung turn.
 //!
 //! `org_whoami`, `org_members`, `org_conversations`, `org_inbox`, `org_comments`,
-//! `org_comment_resolve`, `org_comment_reply`, `org_sessions`, `org_session`,
-//! `org_page_create`, `org_page_write`, `org_send` and (admins only, [`ADMIN_TOOLS`])
-//! `org_member_activity` exist so far; the rest of the thirteen tools the spec names are
-//! added on this skeleton.
+//! `org_comment_resolve`, `org_sessions`, `org_session`, `org_page_create`,
+//! `org_page_write` and (admins only, [`ADMIN_TOOLS`]) `org_member_activity`.
 
 mod adapter;
 mod audit;
@@ -78,8 +70,8 @@ pub use audit::{OrgActionRecord, OrgAudit, ORG_ACTION_EVENT};
 #[allow(unused_imports)]
 pub use cloud::{
     BoardQuery, Caller, CloudError, CloudFuture, CommentRef, CurrentSessionQuery, InboxQuery,
-    Member, NewMessage, NewPage, NewReply, OrgConversation, OrganisationCloud, PayloadRef,
-    RecordedSession, SentMessage, TimelineQuery,
+    Member, NewPage, OrgConversation, OrganisationCloud, PayloadRef, RecordedSession,
+    TimelineQuery,
 };
 #[allow(unused_imports)]
 pub use offers::SessionOrgs;
@@ -88,9 +80,7 @@ pub use resolve::OrgLink;
 /// by the UI tool server, for the ids that open a Space page.
 pub(crate) use tools::is_id as is_org_id;
 #[allow(unused_imports)]
-pub use tools::{
-    tenant, OrgTools, ADMIN_TOOLS, EVERY_TIME_TOOLS, INSTRUCTIONS, OUTWARD_TOOLS, WINDOW_TOOLS,
-};
+pub use tools::{tenant, OrgTools, ADMIN_TOOLS, INSTRUCTIONS, WINDOW_TOOLS};
 
 /// The name the server goes by in the agent's MCP configuration; its tools
 /// reach the model as `mcp__atlas_org__<tool>`.
@@ -104,8 +94,8 @@ pub const ORG_PATH: &str = "/org";
 /// action dispatcher never sees it; answered by `ui_action_respond`.
 pub const ORG_WINDOW_ACTION_EVENT: &str = "atlas:org-window-action";
 
-/// Whether the user lets Atlas Agent act in the organisation (Settings →
-/// General → "Let Atlas Agent act in your organisation"). Checked when a
+/// Whether the user lets an agent act in the organisation
+/// (`agentOrgAccess`). Checked when a
 /// session is offered the server and on every call, so switching it off stops
 /// the agent at once.
 /// Given the session's launch directory: the setting can be overridden per

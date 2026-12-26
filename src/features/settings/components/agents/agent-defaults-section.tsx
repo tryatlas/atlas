@@ -41,7 +41,6 @@ export function AgentDefaultsSection({ item }: { item: AgentItem }) {
   const agentType = item.agentType;
   const [mode, setMode] = useState(() => loadLastModePref(agentType) ?? AGENT_DEFAULT);
   const [prefs, setPrefs] = useState(() => loadConfigOptionPrefs(agentType));
-  if (item.state === "native") return null;
 
   const modes = modesOf(agentType);
   const knobs = parseConfigOptions(loadCachedAcpConfigOptions(agentType) ?? []);

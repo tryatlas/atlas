@@ -803,7 +803,7 @@ impl AcpConnection {
         let (mcp_offer, mcp_servers) = self.mcp_offer(&directories.cwd, Some(&session_id));
         let meta = Some(session_mcp::claude_code_meta(
             &mcp_servers,
-            mcp_offer.ask_first(),
+            mcp_offer.advertised(),
         ));
         let thread = self.new_thread(session_id.clone(), work_dirs, title);
         // The replay ends once the load has answered AND the frames the agent
@@ -1489,7 +1489,7 @@ impl AgentConnection for AcpConnection {
             let (mcp_offer, mcp_servers) = self.mcp_offer(&directories.cwd, None);
             // Built here: the offer holds a non-`Sync` settle callback, so the
             // request future must not borrow it across the await.
-            let request = directories.into_new_session_request(mcp_servers, mcp_offer.ask_first());
+            let request = directories.into_new_session_request(mcp_servers, mcp_offer.advertised());
             // While this is in flight an update for a session nobody knows is
             // parked, not dropped: it may name the session about to be
             // answered with (#12).

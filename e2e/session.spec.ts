@@ -1,10 +1,8 @@
 // Sessions: reopening one from the sidebar, reading what it says, and writing
 // to the agent.
 //
-// Northwind, not the default scenario: its org has an AI grant, so the Atlas
-// Agent's composer is live, and its history rows reopen with their recorded
-// transcripts (the default scenario's local-only org locks that composer by
-// design, and its rows resume without history).
+// Northwind, not the default scenario: its history rows reopen with their
+// recorded transcripts (the default scenario's resume without history).
 
 import { composer, expect, openScenario, sidebar, test } from "./fixtures";
 
@@ -109,4 +107,20 @@ test("a new chat starts no agent session until the user writes", async ({ page }
 
   await page.keyboard.type("h");
   await expect.poll(started).toBe(1);
+});
+
+test("a fresh install suggests agents, and installing one starts the chat on it", async ({
+  page,
+}) => {
+  await openScenario(page, "no-agents");
+
+  await expect(page.getByRole("heading", { name: "Add an agent to start" })).toBeVisible();
+  const suggested = page.getByRole("list", { name: "Suggested agents" });
+  await suggested.getByRole("button", { name: "Install Claude Code" }).click();
+
+  // The chat is on the new agent: the ordinary empty state, a live composer.
+  await expect(page.getByRole("heading", { name: "What are we building?" })).toBeVisible();
+  await composer(page).click();
+  await page.keyboard.type("Hello");
+  await expect(page.getByRole("button", { name: "Send message" })).toBeEnabled();
 });

@@ -7,7 +7,7 @@
 //!
 //! 1. **Identity.** The frontend has always addressed an agent by a per-spawn
 //!    `AgentId` (a uuid) and a session by `SessionKey { agent_id, session_id }`.
-//!    The manager keys connections by [`Agent`] (`Native` or a stable
+//!    The manager keys connections by [`Agent`] (a stable
 //!    string id) and sessions by `acp::SessionId`. This module holds the map
 //!    between the two, so the whole TS surface keeps working unchanged.
 //! 2. **History.** Every conversation's metadata row in the app-owned
@@ -38,9 +38,9 @@
 //! # No default agents
 //!
 //! There is no builtin table, no auto-acquire, and no spawn ladder (research
-//! ADR-0002). The native agent is always present because it is
-//! in-process; every other agent exists only because the installed map says so.
-//! [`AgentHost::agent_for`] is the whole of that policy, and it is four lines.
+//! ADR-0002), and no built-in agent (ADR-0032): an agent exists only because
+//! the installed map says so. [`AgentHost::agent_for`] is the whole of that
+//! policy.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -59,15 +59,12 @@ use atlas_agent_manager::{
     ResumeMode, SessionMeta, SessionRegistry,
 };
 use atlas_agent_servers::{
-    AcpConnectionDefaults, AgentServer, ConnectOptions, SessionMcpOffer, SessionMcpRequest,
-    SessionMcpServers,
+    AcpConnectionDefaults, ConnectOptions, SessionMcpOffer, SessionMcpRequest, SessionMcpServers,
 };
 use atlas_agent_store::{AgentRegistryStore, AgentServerStore, ExternalAgentSource};
-use atlas_agent_transcript::TranscriptKind;
 use atlas_agent_wire::{
     classify_message, AgentId, ErrorClass, Message, PlanEntry, SessionStatus, Usage,
 };
-use atlas_native_agent::ATLAS_AGENT_ID;
 use atlas_thread_metadata::{
     affects_thread_metadata, collect_all_sessions, importable_threads, AttachSource,
     AttachedProject, MarkUnread, PathList, ProjectAccess, ThreadId, ThreadMetadata,
@@ -143,21 +140,6 @@ impl SessionModeInfo {
     }
 }
 
-/// What the picker's Refresh got back (ADR-0007).
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NativeModelsRefresh {
-    /// The list, as the picker shows it.
-    pub models: Vec<SessionModeInfo>,
-    /// The first entitled row: what a new session starts on.
-    pub default_model: String,
-    /// Anything the user can see changed.
-    pub changed: bool,
-    /// The native connection was dropped so the engine picks up the new
-    /// rows. Open native sessions were told, and rebind on their next send.
-    pub reconnected: bool,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionInit {
     pub key: SessionKey,
@@ -171,10 +153,10 @@ pub struct PluginSpec {
     pub display_name: String,
     /// Informational only — spawning resolves the command through the store.
     pub command: String,
-    pub transcript: TranscriptKind,
     pub supports_modes: bool,
     pub supports_models: bool,
-    /// Everything except the native agent.
+    /// Always true: every agent is one the user installed. Kept for the
+    /// frontend's catalog shape.
     pub external: bool,
 }
 
@@ -411,7 +393,7 @@ const ATLAS_WRITE_SLACK: chrono::Duration = chrono::Duration::seconds(5);
 /// the process too. `ended` may be called for a session that already ended;
 /// the implementation keeps it to one end.
 pub trait SessionLifecycle: Send + Sync {
-    /// `agent` is the durable plugin id (`atlas-agent` for the native agent).
+    /// `agent` is the durable plugin id (`claude-acp`).
     fn session_started(&self, session_id: &str, agent: &str, cwd: &str);
     /// `agent` as in `session_started`: two agents can end a session by the
     /// same id (#86), and only that agent's is over.
@@ -428,22 +410,6 @@ impl SessionMcpServers for SessionMcpSlot {
     fn offer(&self, request: &SessionMcpRequest) -> SessionMcpOffer {
         atlas_agent_servers::session_mcp::offer_for(lock(&self.0).as_ref(), request)
     }
-
-    fn describe_call(
-        &self,
-        call: atlas_agent_servers::CallToApprove<'_>,
-    ) -> futures::future::BoxFuture<'static, Option<atlas_agent_servers::CallDescription>> {
-        match lock(&self.0).as_ref() {
-            Some(servers) => servers.describe_call(call),
-            None => Box::pin(async { None }),
-        }
-    }
-
-    fn approved_call(&self, call: atlas_agent_servers::CallToApprove<'_>) {
-        if let Some(servers) = lock(&self.0).as_ref() {
-            servers.approved_call(call);
-        }
-    }
 }
 
 pub struct AgentHost {
@@ -451,10 +417,6 @@ pub struct AgentHost {
     projector: Arc<DeltaProjector>,
     store: Arc<AgentServerStore>,
     registry: Arc<AgentRegistryStore>,
-    /// Atlas's config directory — what the native engine's home is derived
-    /// from. Kept so the model-catalogue refresh can find the cache the
-    /// connection reads (ADR-0007) without a connection being open.
-    config_dir: PathBuf,
     agents: Mutex<HashMap<AgentId, AgentRecord>>,
     /// One uuid per plugin id, for the life of the process. The frontend spawns
     /// per tab and expects a stable handle back; the manager keeps one
@@ -601,61 +563,12 @@ struct RequestElicitations {
     answered_by: Mutex<HashMap<Uuid, (ThreadAgentId, ElicitationEntryId)>>,
 }
 
-/// Builds the native agent.
-///
-/// There is no longer a switch here. It existed so the previous native path could keep
-/// shipping while the engine was proved (#45); that path is deleted
-/// (#54), so this constructs the one implementation there is.
-///
-/// `ATLAS_AGENT_ENGINE=dev` still points it at a provider read from the
-/// environment — Phase 2's tracer bullet, kept for working on the engine
-/// without an Atlas account. It stays an explicit opt-in rather than a
-/// fallback: a build that silently sent turns to whatever
-/// `ATLAS_ENGINE_BASE_URL` happened to hold would be a traffic redirect nobody
-/// asked for.
-fn select_native_agent(config_dir: &Path) -> Arc<dyn atlas_agent_servers::AgentServer> {
-    use atlas_native_agent::engine::{EngineAgentServer, EngineSettings};
-
-    let cwd = std::env::current_dir().unwrap_or_else(|_| config_dir.to_path_buf());
-    let settings = if std::env::var("ATLAS_AGENT_ENGINE").as_deref() == Ok("dev") {
-        tracing::warn!("native agent: DEV provider (ATLAS_AGENT_ENGINE=dev)");
-        EngineSettings::from_env(config_dir, cwd)
-    } else {
-        EngineSettings::gateway(config_dir, cwd)
-    };
-    // This binary is the engine's Linux sandbox helper (`main` dispatches
-    // it). macOS sandboxes with `/usr/bin/sandbox-exec` and needs none.
-    #[cfg(target_os = "linux")]
-    let settings = settings.with_app_linux_sandbox_helper();
-    // No model in this line: none is named in code (ADR-0007). The
-    // connection logs the catalogue it resolved when it connects.
-    tracing::info!(
-        provider = %settings.provider.base_url,
-        home = %settings.home.path().display(),
-        "native agent: Atlas Agent",
-    );
-    Arc::new(EngineAgentServer::new(settings))
-}
-
 impl AgentHost {
     pub fn new(
         sink: Arc<dyn DeltaSink>,
         config_dir: PathBuf,
         store: Arc<AgentServerStore>,
         registry: Arc<AgentRegistryStore>,
-    ) -> Arc<Self> {
-        let native = select_native_agent(&config_dir);
-        Self::with_native(sink, config_dir, store, registry, native)
-    }
-
-    /// [`AgentHost::new`] with the native agent supplied by the caller — the
-    /// seam tests use to stand in a scripted agent.
-    pub(crate) fn with_native(
-        sink: Arc<dyn DeltaSink>,
-        config_dir: PathBuf,
-        store: Arc<AgentServerStore>,
-        registry: Arc<AgentRegistryStore>,
-        native: Arc<dyn AgentServer>,
     ) -> Arc<Self> {
         let projector = DeltaProjector::new(sink);
         let (history, history_error) =
@@ -695,7 +608,7 @@ impl AgentHost {
             client_name: "atlas",
             client_version: env!("CARGO_PKG_VERSION").to_string(),
         };
-        let manager = AgentManager::new(store.clone(), native, options);
+        let manager = AgentManager::new(store.clone(), options);
         let open_turns = open_turns::OpenTurns::load(config_dir.join("open-turns.json"));
         let sessions = SessionRegistry::new(manager.clone());
         let host = Arc::new(Self {
@@ -703,7 +616,6 @@ impl AgentHost {
             projector,
             store,
             registry,
-            config_dir,
             agents: Mutex::new(HashMap::new()),
             by_plugin: Mutex::new(HashMap::new()),
             sessions,
@@ -864,28 +776,6 @@ impl AgentHost {
         &self.registry
     }
 
-    /// Atlas's config directory, where the native agent's own settings live.
-    pub fn config_dir(&self) -> &Path {
-        &self.config_dir
-    }
-
-    // `native_sessions` and `native_delete_session` are gone with the previous native
-    // runtime that owned those files (#54). They read a second, engine-private
-    // session store; the engine keeps its own under a different shape,
-    // and pointing the timeline at it would recreate exactly the scrape-reader
-    // pattern ADR-0001 removed.
-    //
-    // The memory timeline's coverage of native sessions narrows as a result —
-    // D8's accepted narrowing, with where it gets re-sourced from left as spec
-    // open question 8. Rows the app owns are unaffected: they come from the
-    // thread-metadata store, which is the only source the sidebar has ever had.
-    //
-    // 0.3.1 taught the deleted `native_sessions` to strip Atlas's injected
-    // memory blocks out of sidebar previews. That fix does not transfer: it
-    // cleaned previews read from the engine-private store this path no longer
-    // touches. `strip_injected_context` itself survives and still guards the
-    // app-owned rows.
-
     /// Re-probe `PATH` for registry agents the user already has.
     pub fn probe_detected(&self) {
         let agents = self.registry().agents();
@@ -940,9 +830,8 @@ impl AgentHost {
 
     /// Which agent a plugin id names, if Atlas can run it at all.
     ///
-    /// This is the whole of the no-default-agents rule: the native agent is
-    /// always available because it is in-process, and any other id must appear
-    /// in the installed map. Nothing is downloaded, discovered or guessed here.
+    /// This is the whole of the no-default-agents rule: the id must appear in
+    /// the installed map. Nothing is downloaded, discovered or guessed here.
     pub fn agent_for(&self, plugin_id: &str) -> Result<Agent> {
         let agent = self.installed_agent(plugin_id)?;
         // Turned off in Settings → Agents: still installed, never started.
@@ -963,11 +852,8 @@ impl AgentHost {
     /// [`Self::agent_for`] without the on/off check: for what stops, inspects
     /// or restarts an agent, which a turned-off one still needs.
     fn installed_agent(&self, plugin_id: &str) -> Result<Agent> {
-        if plugin_id == ATLAS_AGENT_ID {
-            return Ok(Agent::Native);
-        }
         let id = atlas_acp_thread::AgentId::new(plugin_id);
-        if self.store.entry(&id).is_none() {
+        if self.store.entry(&id).is_none() && !self.manager.is_stand_in(&id) {
             return Err(HostError::new(
                 format!("{plugin_id} is not installed. Add it in Settings → Agents."),
                 ErrorClass::Fatal,
@@ -978,7 +864,6 @@ impl AgentHost {
 
     fn plugin_id_of(agent: &Agent) -> String {
         match agent {
-            Agent::Native => ATLAS_AGENT_ID.to_string(),
             Agent::Custom { id } => id.as_str().to_string(),
         }
     }
@@ -1018,12 +903,6 @@ impl AgentHost {
     }
 
     pub fn display_name(&self, plugin_id: &str) -> String {
-        if plugin_id == ATLAS_AGENT_ID {
-            // `ATLAS_AGENT_ID` is a storage key every recorded thread resolves
-            // through; the product name is what the user sees, and this is the
-            // only place the two meet.
-            return "Atlas Agent".to_string();
-        }
         self.store
             .agent_display_name(&atlas_acp_thread::AgentId::new(plugin_id))
             .unwrap_or_else(|| plugin_id.to_string())
@@ -1031,16 +910,13 @@ impl AgentHost {
 
     // ---- the agent catalog ----------------------------------------------
 
-    /// Every agent Atlas can run: the native one, plus the installed map.
+    /// Every agent Atlas can run: the installed map, and nothing else.
     pub fn list_plugins(&self) -> Vec<PluginSpec> {
-        let mut out = vec![self.plugin_spec(&Agent::Native)];
-        out.extend(
-            self.store
-                .external_agents()
-                .into_iter()
-                .map(|id| self.plugin_spec(&Agent::Custom { id })),
-        );
-        out
+        self.store
+            .external_agents()
+            .into_iter()
+            .map(|id| self.plugin_spec(&Agent::Custom { id }))
+            .collect()
     }
 
     fn plugin_spec(&self, agent: &Agent) -> PluginSpec {
@@ -1050,24 +926,22 @@ impl AgentHost {
         // answer for an external agent — the authoritative one is the
         // snapshot's `available_modes` / `available_models`, which come back
         // empty for an agent that offers neither. These flags are the pre-session
-        // hint only: the native agent always has both, and a connected external
-        // agent is worth asking. Nothing in the UI gates on them today.
-        let supports_modes = agent.is_native() || connection.is_some();
-        let supports_models = agent.is_native() || connection.is_some();
+        // hint only: a connected agent is worth asking. Nothing in the UI gates
+        // on them today.
+        let supports_modes = connection.is_some();
+        let supports_models = connection.is_some();
         let command = match agent {
-            Agent::Native => String::new(),
             Agent::Custom { id } => match self.store.agent_source(id) {
                 Some(ExternalAgentSource::Registry) => "registry".to_string(),
                 _ => String::new(),
             },
         };
         PluginSpec {
-            transcript: transcript_kind_for(&plugin_id),
             display_name: self.display_name(&plugin_id),
             command,
             supports_modes,
             supports_models,
-            external: !agent.is_native(),
+            external: true,
             plugin_id,
         }
     }
@@ -1234,7 +1108,7 @@ impl AgentHost {
     /// now lists. The caller has waited for [`Self::agent_turn_running`] to
     /// clear — this never interrupts a reply.
     ///
-    /// The same move as the native model refresh below: every open chat on
+    /// Every open chat on
     /// the agent is told it is disconnected first, which is what lets the tab
     /// rebind (respawn + `session/load`) on its next send with its transcript
     /// intact. Dropping the connection without that left each tab holding a
@@ -1280,105 +1154,6 @@ impl AgentHost {
             agent,
             AgentEnd::exited().with_notice("the agent stopped; the next message reconnects"),
         );
-    }
-
-    /// Drop the native agent's connection, if one is open.
-    ///
-    /// Sign-out calls this (#62): the engine's token cache lives on the
-    /// connection and serves the access JWT until the JWT's own `exp` — the
-    /// JWT verifies statelessly against JWKS, so revoking the session token
-    /// does not invalidate it, and an open connection would keep making
-    /// authenticated, org-billed gateway calls for up to ~9 minutes after
-    /// the user signed out. Dropping the connection is what actually stops
-    /// them: the cache dies with it, and so does any in-flight turn. The
-    /// next spawn reconnects and mints fresh — or fails, honestly, now that
-    /// there is nothing to mint with.
-    ///
-    /// Silent, unlike a kill from a chat: signing out has its own surface,
-    /// and every native chat's next send meets sign-in, not a Restart banner.
-    pub fn drop_native_connection(&self) {
-        self.end_agent(ATLAS_AGENT_ID, &Agent::Native, AgentEnd::stopping());
-    }
-
-    /// Re-fetch an agent's model catalogue (ADR-0007): the picker's Refresh.
-    ///
-    /// The policy is the agent's, behind one capability call
-    /// ([`atlas_acp_thread::AgentModelCatalogue`]): a running agent is asked
-    /// through its connection, one that is not running through its launcher.
-    /// What comes back says what the new list means, and the only part left
-    /// here is the one only the host can do — taking a connection down:
-    ///
-    /// - **Stored** (nothing was running) or **Applied** (the live connection
-    ///   took it in place): nothing to do.
-    /// - **Reconnect required**: the connection is dropped, exactly as
-    ///   sign-out drops the native one, and every open session on it is told
-    ///   so; the next spawn reconnects on the list the agent just stored. A
-    ///   running turn blocks this — the list is already stored, so nothing is
-    ///   lost by asking the user to stop first.
-    pub async fn refresh_models(&self, plugin_id: &str) -> Result<NativeModelsRefresh> {
-        let agent = self.installed_agent(plugin_id)?;
-        let live = self.manager.connected(&agent);
-        let catalogue = match &live {
-            Some(connection) => connection.model_catalogue(),
-            None => self
-                .manager
-                .server_for(&agent)
-                .ok()
-                .and_then(|server| server.model_catalogue()),
-        };
-        let Some(catalogue) = catalogue else {
-            return Err(HostError::new(
-                "this agent's model list cannot be refreshed",
-                ErrorClass::Fatal,
-            ));
-        };
-        let refreshed = catalogue.refresh().await.map_err(|err| {
-            if err.is::<atlas_acp_thread::ModelCatalogueEmpty>() {
-                HostError::new(
-                    "the gateway lists no models this organization may use",
-                    ErrorClass::Fatal,
-                )
-            } else {
-                HostError::from(err)
-            }
-        })?;
-        let models: Vec<SessionModeInfo> = refreshed
-            .models
-            .iter()
-            .map(SessionModeInfo::from_model)
-            .collect();
-        let default_model = refreshed.default_model.as_str().to_string();
-
-        use atlas_acp_thread::ModelCatalogueOutcome;
-        let changed = match refreshed.outcome {
-            ModelCatalogueOutcome::Stored => true,
-            ModelCatalogueOutcome::Applied { changed } => changed,
-            ModelCatalogueOutcome::ReconnectRequired => {
-                if self.agent_turn_running(plugin_id) {
-                    return Err(HostError::new(
-                        "A turn is running. Stop it, then refresh models again — the new list applies at the next restart.",
-                        ErrorClass::Fatal,
-                    ));
-                }
-                self.end_agent(
-                    plugin_id,
-                    &agent,
-                    AgentEnd::stopping().with_notice("the model list changed; restart to continue"),
-                );
-                return Ok(NativeModelsRefresh {
-                    models,
-                    default_model,
-                    changed: true,
-                    reconnected: true,
-                });
-            }
-        };
-        Ok(NativeModelsRefresh {
-            models,
-            default_model,
-            changed,
-            reconnected: false,
-        })
     }
 
     pub async fn new_session(
@@ -2263,35 +2038,6 @@ impl AgentHost {
     // ---- per-session settings -------------------------------------------
     //
     // Mode, model and config options are steering verbs (`steering.rs`).
-
-    /// Reasoning effort, for an agent whose connection offers the knob
-    /// ([`atlas_acp_thread::AgentSessionEffort`]). ACP has no word for it,
-    /// so today that is the native agent alone.
-    ///
-    /// Accepted by the engine, and **inert against the Atlas gateway**: the
-    /// gateway's forwarded allowlist carries no reasoning parameter, so the
-    /// authored catalogue advertises no effort levels and the picker offers
-    /// none. Kept because the engine still honours it on any other provider.
-    pub fn set_effort(&self, key: &SessionKey, effort: String) -> Result<()> {
-        // The window's knob, so seat-gated like the other steering verbs:
-        // while someone else drives, the owner's composer is refused whole.
-        self.seat(&key.session_id, &Origin::Local)?;
-        let session_id = acp::SessionId::new(key.session_id.as_str());
-        let connection = lock_thread(&self.thread(&key.session_id)?)
-            .connection()
-            .clone();
-        let control = connection.session_effort(&session_id).ok_or_else(|| {
-            HostError::new("this session has no effort control", ErrorClass::Fatal)
-        })?;
-        control
-            .set_effort(Some(effort))
-            .map_err(|e| HostError::classified(e.to_string()))
-    }
-
-    // Tool-output compression is gone (#54). It was a knob on the old native
-    // runtime's RTK tool-output compressor, and the engine has no counterpart —
-    // a named casualty (D8). The command and its toggle went with it, rather
-    // than leaving a control that silently does nothing.
 
     /// Branch a session into a new thread. `None` for agents that cannot —
     /// the frontend's `supportsFork` hides the affordance for those, so this
@@ -4305,20 +4051,6 @@ pub fn icon_data_url(agent: &atlas_agent_store::RegistryAgent) -> Option<String>
     ))
 }
 
-/// Where an agent keeps its own transcript.
-///
-/// This is not a default-agent table: nothing here makes an agent available,
-/// and an id that is not listed simply gets Atlas's own recording. It exists
-/// because checkpoint touchpoint #11 requires keeping the host reading the
-/// transcripts agents write for themselves, and knowing where those are is
-/// per-agent knowledge no protocol advertises.
-pub fn transcript_kind_for(plugin_id: &str) -> TranscriptKind {
-    if plugin_id == ATLAS_AGENT_ID {
-        return TranscriptKind::Native;
-    }
-    TranscriptKind::None
-}
-
 /// One auth method, as the frontend reads it.
 ///
 /// Moved from `atlas-acp/src/driver.rs`, still built by reading
@@ -4822,7 +4554,9 @@ mod tests {
         assert!(probes.latest.is_empty(), "nothing in flight, nothing kept");
     }
 
-    use super::test_support::{fresh_host, fresh_host_with_native, ScriptedServer};
+    use super::test_support::{
+        fresh_host, fresh_host_with_agent, stand_in, ScriptedServer, STAND_IN_ID,
+    };
     use super::*;
     use atlas_acp_thread::test_support::{FakeConnection, FakeConnectionBuilder};
     use atlas_acp_thread::AgentConnection;
@@ -4833,10 +4567,10 @@ mod tests {
     /// own choosing — the shape of the engine's fresh-thread fallback for a
     /// row whose stored id it does not know. A load does not honour the
     /// stored id: the thread comes back under the agent's own fresh id.
-    fn rebinding_native(fresh_id: &str) -> Arc<ScriptedServer> {
+    fn rebinding_agent(fresh_id: &str) -> Arc<ScriptedServer> {
         ScriptedServer::detached(
             FakeConnection::builder()
-                .agent(ATLAS_AGENT_ID)
+                .agent(STAND_IN_ID)
                 .session_id(fresh_id)
                 .supports_load()
                 .loads_rebind()
@@ -4887,20 +4621,20 @@ mod tests {
     /// connection's do — through the `thread_events` sink it was handed at
     /// connect — so an event on the thread reaches the host's observer.
     fn live_native(session_id: &str) -> Arc<ScriptedServer> {
-        ScriptedServer::new(agent_script(ATLAS_AGENT_ID, session_id).handle())
+        ScriptedServer::new(agent_script(STAND_IN_ID, session_id).handle())
     }
 
     /// A host recording session lifecycle into shared memory, a project
     /// directory, and the scope's store to read the sessions table back from.
     fn recording_host(
-        native: Arc<dyn AgentServer>,
+        native: Arc<dyn atlas_agent_servers::AgentServer>,
     ) -> (
         Arc<AgentHost>,
         PathBuf,
         PathBuf,
         Arc<atlas_memory::record::RecordStore>,
     ) {
-        let (host, dir) = fresh_host_with_native(native);
+        let (host, dir) = fresh_host_with_agent(native);
         let tick = Arc::new(std::sync::atomic::AtomicI64::new(0));
         let memory =
             crate::commands::shared_memory::SharedMemoryStore::with_clock(Arc::new(move || {
@@ -4919,7 +4653,7 @@ mod tests {
     #[tokio::test]
     async fn a_dropped_session_leaves_its_start_end_and_agent() {
         let (host, dir, project, record) = recording_host(live_native("s-drop"));
-        let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
+        let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
         host.new_session(agent_id, project.clone(), Vec::new())
             .await
             .expect("a session opens");
@@ -4933,7 +4667,7 @@ mod tests {
             record.sessions().unwrap(),
             vec![atlas_memory::record::SessionRow {
                 session_id: "s-drop".into(),
-                agent: ATLAS_AGENT_ID.into(),
+                agent: STAND_IN_ID.into(),
                 started_at: Some(100),
                 ended_at: Some(200),
             }],
@@ -4952,7 +4686,7 @@ mod tests {
         host.observe_session_end(Arc::new(move |session_id: &str| {
             heard.lock().unwrap().push(session_id.to_string());
         }));
-        let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
+        let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
         host.new_session(agent_id, project.clone(), Vec::new())
             .await
             .expect("a session opens");
@@ -4979,7 +4713,7 @@ mod tests {
         // Then the manager's `ConnectionExited` takes the record — and with
         // it the room's hold. The observers may hear the same session again
         // (as the lifecycle does); a room is ended once whichever came first.
-        host.agent_exited(&Agent::Native);
+        host.agent_exited(&stand_in());
         assert!(
             !host.sessions.contains("s-exit-held"),
             "the record, and its hold, went with the process"
@@ -5001,7 +4735,7 @@ mod tests {
     #[tokio::test]
     async fn an_agent_process_exit_ends_its_session() {
         let (host, dir, project, record) = recording_host(live_native("s-exit"));
-        let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
+        let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
         host.new_session(agent_id, project.clone(), Vec::new())
             .await
             .expect("a session opens");
@@ -5019,7 +4753,7 @@ mod tests {
         }
 
         let row = &record.sessions().unwrap()[0];
-        assert_eq!(row.agent, ATLAS_AGENT_ID);
+        assert_eq!(row.agent, STAND_IN_ID);
         assert_eq!((row.started_at, row.ended_at), (Some(100), Some(200)));
 
         // The tab closing afterwards does not end it a second time.
@@ -5039,7 +4773,7 @@ mod tests {
     #[tokio::test]
     async fn killing_an_agent_ends_its_sessions() {
         let (host, dir, project, record) = recording_host(live_native("s-kill"));
-        let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
+        let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
         host.new_session(agent_id, project.clone(), Vec::new())
             .await
             .expect("a session opens");
@@ -5058,7 +4792,7 @@ mod tests {
     #[tokio::test]
     async fn an_evicted_agents_sessions_are_forgotten_so_the_tab_rebinds() {
         let (host, dir, project, record) = recording_host(live_native("s-evict"));
-        let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
+        let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
         host.new_session(agent_id, project.clone(), Vec::new())
             .await
             .expect("a session opens");
@@ -5069,7 +4803,7 @@ mod tests {
 
         // What the manager's event triggers; the manager has already
         // forgotten the session on its side by then.
-        host.agent_exited(&Agent::Native);
+        host.agent_exited(&stand_in());
 
         assert!(
             !host.sessions.contains("s-evict"),
@@ -5086,10 +4820,10 @@ mod tests {
     /// model, while the agent knew its model the whole time.
     #[tokio::test]
     async fn a_new_native_session_knows_its_model_before_any_pick() {
-        let native = rebinding_native("s-model");
-        let (host, dir) = fresh_host_with_native(native);
+        let native = rebinding_agent("s-model");
+        let (host, dir) = fresh_host_with_agent(native);
 
-        let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
+        let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
         let init = host
             .new_session(agent_id, PathBuf::from("/tmp/atlas"), Vec::new())
             .await
@@ -5110,9 +4844,9 @@ mod tests {
     /// sent turn is counted in and out, leaving the time it ended behind.
     #[tokio::test]
     async fn only_a_sent_turn_counts_as_atlas_activity() {
-        let native = rebinding_native("s-activity");
-        let (host, dir) = fresh_host_with_native(native);
-        let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
+        let native = rebinding_agent("s-activity");
+        let (host, dir) = fresh_host_with_agent(native);
+        let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
         let init = host
             .new_session(agent_id, PathBuf::from("/tmp/atlas"), Vec::new())
             .await
@@ -5159,12 +4893,12 @@ mod tests {
     async fn cancelling_a_sign_in_ends_the_authenticate_in_flight() {
         let native = ScriptedServer::detached(
             FakeConnection::builder()
-                .agent(ATLAS_AGENT_ID)
+                .agent(STAND_IN_ID)
                 .hold_authenticate()
                 .handle(),
         );
-        let (host, dir) = fresh_host_with_native(native);
-        let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
+        let (host, dir) = fresh_host_with_agent(native);
+        let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
 
         let pending = tokio::spawn({
             let host = host.clone();
@@ -5183,36 +4917,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Issue #62: sign-out drops the native connection — the engine's token
-    /// cache lives on it, and the JWT it holds outlives the revoked session
-    /// token. This pins the host half: after the drop nothing is running, so
-    /// the next spawn builds a fresh connection (and with it a fresh, empty
-    /// cache) instead of reusing the credentialled one.
-    #[tokio::test]
-    async fn dropping_the_native_connection_leaves_nothing_running() {
-        let native = rebinding_native("s-1");
-        let (host, dir) = fresh_host_with_native(native);
-
-        host.spawn(ATLAS_AGENT_ID)
-            .await
-            .expect("native agent spawns");
-        // The Connecting→Connected flip runs on a spawned task; on the test's
-        // current-thread runtime it needs the yield before `connected` sees it.
-        tokio::task::yield_now().await;
-        assert!(
-            host.manager().connected(&Agent::Native).is_some(),
-            "a connection is open",
-        );
-
-        host.drop_native_connection();
-        assert!(
-            host.manager().connected(&Agent::Native).is_none(),
-            "sign-out leaves nothing running",
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     /// The script of an agent that is whatever it advertises and nothing
     /// else: its id is a parameter, so a test can show the host reading
     /// capabilities off the connection rather than off which agent it is
@@ -5221,73 +4925,6 @@ mod tests {
     /// connection's.
     fn agent_script(id: &str, session_id: &str) -> FakeConnectionBuilder {
         FakeConnection::builder().agent(id).session_id(session_id)
-    }
-
-    /// A refresh that answers what the test scripted, and counts the asks.
-    #[derive(Clone)]
-    struct ScriptedCatalogue {
-        answer: std::result::Result<atlas_acp_thread::ModelCatalogueOutcome, ScriptedFailure>,
-        asked: Arc<std::sync::atomic::AtomicUsize>,
-    }
-
-    #[derive(Clone, Copy)]
-    enum ScriptedFailure {
-        Empty,
-        Unauthorized,
-    }
-
-    impl ScriptedCatalogue {
-        fn answering(outcome: atlas_acp_thread::ModelCatalogueOutcome) -> Self {
-            Self {
-                answer: Ok(outcome),
-                asked: Arc::default(),
-            }
-        }
-
-        fn failing(failure: ScriptedFailure) -> Self {
-            Self {
-                answer: Err(failure),
-                asked: Arc::default(),
-            }
-        }
-
-        fn asked(&self) -> usize {
-            self.asked.load(std::sync::atomic::Ordering::SeqCst)
-        }
-    }
-
-    impl atlas_acp_thread::AgentModelCatalogue for ScriptedCatalogue {
-        fn refresh(
-            &self,
-        ) -> BoxFuture<'static, anyhow::Result<atlas_acp_thread::ModelCatalogueRefresh>> {
-            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let answer = match self.answer {
-                Ok(outcome) => Ok(atlas_acp_thread::ModelCatalogueRefresh {
-                    models: ["model-a", "model-b"]
-                        .into_iter()
-                        .map(|id| atlas_acp_thread::AgentModelInfo {
-                            id: atlas_acp_thread::AgentModelId::new(id),
-                            name: id.into(),
-                            description: None,
-                            icon: None,
-                            is_latest: false,
-                            cost: None,
-                            disabled: None,
-                            provider: None,
-                            legacy: false,
-                        })
-                        .collect(),
-                    default_model: atlas_acp_thread::AgentModelId::new("model-a"),
-                    outcome,
-                }),
-                Err(ScriptedFailure::Empty) => Err(atlas_acp_thread::ModelCatalogueEmpty.into()),
-                // The native agent's own words for a refused token.
-                Err(ScriptedFailure::Unauthorized) => Err(anyhow::anyhow!(
-                    "could not refresh models: the gateway rejected the account token (unauthorized)"
-                )),
-            };
-            async move { answer }.boxed()
-        }
     }
 
     /// Install `agent` as an EXTERNAL agent and connect it: one installed-map
@@ -5409,16 +5046,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// ADR-0002, at the three places the host used to ask "is this the native
-    /// agent": an EXTERNAL agent whose connection advertises fork and effort
-    /// is forkable and takes an effort level, with no host change.
+    /// ADR-0002: an agent whose connection advertises fork is forkable, with
+    /// no host change.
     #[tokio::test]
-    async fn an_external_agent_that_advertises_fork_and_effort_gets_both() {
+    async fn an_agent_that_advertises_fork_is_forkable() {
         let (host, dir) = fresh_host();
         let agent = ScriptedServer::new(
             agent_script("some-agent", "s-capable")
                 .supports_fork("s-branch")
-                .supports_effort()
                 .handle(),
         );
         let agent_id = connect_external(&host, agent.clone()).await;
@@ -5433,10 +5068,6 @@ mod tests {
             .new_session(agent_id, PathBuf::from("/tmp/atlas"), Vec::new())
             .await
             .expect("a session opens");
-
-        host.set_effort(&init.key, "high".to_string())
-            .expect("an agent that offers the knob takes a level");
-        assert_eq!(agent.fake.efforts(), [Some("high".to_string())]);
 
         let forked = host.fork_session(&init.key).await.expect("fork");
         assert_eq!(forked.as_deref(), Some("s-branch"));
@@ -5453,17 +5084,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The other half: holding the NATIVE agent's id buys nothing. A
-    /// connection in the native slot that advertises neither is not
-    /// forkable and has no effort control.
+    /// The other half: a connection that does not advertise fork is not
+    /// forkable.
     #[tokio::test]
-    async fn the_native_slot_without_the_capabilities_gets_neither() {
-        let native = ScriptedServer::new(agent_script(ATLAS_AGENT_ID, "s-plain").handle());
-        let (host, dir) = fresh_host_with_native(native);
-        let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
+    async fn an_agent_without_the_capability_is_not_forkable() {
+        let native = ScriptedServer::new(agent_script(STAND_IN_ID, "s-plain").handle());
+        let (host, dir) = fresh_host_with_agent(native);
+        let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
         tokio::task::yield_now().await;
 
-        assert!(!host.capabilities(ATLAS_AGENT_ID).supports_fork);
+        assert!(!host.capabilities(STAND_IN_ID).supports_fork);
 
         let init = host
             .new_session(agent_id, PathBuf::from("/tmp/atlas"), Vec::new())
@@ -5475,11 +5105,6 @@ mod tests {
             None,
             "an agent that cannot fork answers None, as the frontend expects",
         );
-        let Err(refused) = host.set_effort(&init.key, "high".to_string()) else {
-            panic!("no effort control was offered");
-        };
-        assert_eq!(refused.class, ErrorClass::Fatal);
-        assert!(refused.message.contains("no effort control"), "{refused}");
 
         // A session the host does not know is not forkable either, and not
         // an error: the affordance was never offered.
@@ -5495,192 +5120,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// ADR-0007's Refresh with nothing running: the launcher is asked, the
-    /// list comes back, and no connection is made to get it.
-    #[tokio::test]
-    async fn refreshing_models_with_nothing_running_asks_the_launcher() {
-        let stored = ScriptedCatalogue::answering(atlas_acp_thread::ModelCatalogueOutcome::Stored);
-        let live = ScriptedCatalogue::answering(
-            atlas_acp_thread::ModelCatalogueOutcome::ReconnectRequired,
-        );
-        let native = ScriptedServer::with_stored_catalogue(
-            agent_script(ATLAS_AGENT_ID, "s-1")
-                .model_catalogue(Arc::new(live.clone()))
-                .handle(),
-            Arc::new(stored.clone()),
-        );
-        let (host, dir) = fresh_host_with_native(native);
-
-        let refreshed = host
-            .refresh_models(ATLAS_AGENT_ID)
-            .await
-            .expect("the agent answered");
-
-        let ids: Vec<&str> = refreshed.models.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, ["model-a", "model-b"], "the agent's list, its order");
-        assert_eq!(refreshed.default_model, "model-a");
-        assert!(refreshed.changed);
-        assert!(
-            !refreshed.reconnected,
-            "nothing was open, so nothing was torn down"
-        );
-        assert_eq!((stored.asked(), live.asked()), (1, 0));
-        assert!(
-            host.manager().connected(&Agent::Native).is_none(),
-            "a refresh does not start the agent",
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A refresh the running connection took in place leaves it running, and
-    /// reports whether anything visible changed as the agent said.
-    #[tokio::test]
-    async fn a_refresh_the_live_connection_applied_tears_nothing_down() {
-        let live = ScriptedCatalogue::answering(atlas_acp_thread::ModelCatalogueOutcome::Applied {
-            changed: false,
-        });
-        let native = ScriptedServer::new(
-            agent_script(ATLAS_AGENT_ID, "s-applied")
-                .model_catalogue(Arc::new(live.clone()))
-                .handle(),
-        );
-        let (host, dir) = fresh_host_with_native(native);
-        let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
-        tokio::task::yield_now().await;
-        host.new_session(agent_id, PathBuf::from("/tmp/atlas"), Vec::new())
-            .await
-            .expect("a session opens");
-
-        let refreshed = host
-            .refresh_models(ATLAS_AGENT_ID)
-            .await
-            .expect("the agent answered");
-
-        assert!(!refreshed.changed, "same labels: nothing to redraw");
-        assert!(!refreshed.reconnected);
-        assert_eq!(live.asked(), 1, "the running connection is the one asked");
-        assert!(host.manager().connected(&Agent::Native).is_some());
-        assert!(host.sessions.contains("s-applied"));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A list the running connection cannot take: the host drops it and
-    /// forgets its sessions, so each tab rebinds on its next send — unless a
-    /// turn is running, which is never interrupted for a model list.
-    #[tokio::test]
-    async fn a_refresh_that_needs_a_reconnect_waits_for_a_running_turn() {
-        let live = ScriptedCatalogue::answering(
-            atlas_acp_thread::ModelCatalogueOutcome::ReconnectRequired,
-        );
-        let native = ScriptedServer::new(
-            agent_script(ATLAS_AGENT_ID, "s-reconnect")
-                .model_catalogue(Arc::new(live.clone()))
-                .hold_prompts()
-                .handle(),
-        );
-        let (host, dir) = fresh_host_with_native(native.clone());
-        let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
-        tokio::task::yield_now().await;
-        let init = host
-            .new_session(agent_id, PathBuf::from("/tmp/atlas"), Vec::new())
-            .await
-            .expect("a session opens");
-
-        host.submit(
-            &init.key,
-            Prompt::default(),
-            Origin::Local,
-            SubmitPolicy::Now,
-        )
-        .expect("send");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !host.agent_turn_running(ATLAS_AGENT_ID) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the turn never started"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-
-        let Err(busy) = host.refresh_models(ATLAS_AGENT_ID).await else {
-            panic!("a running turn blocks the teardown");
-        };
-        assert_eq!(busy.class, ErrorClass::Fatal);
-        assert!(busy.message.contains("A turn is running"), "{busy}");
-        assert!(
-            host.manager().connected(&Agent::Native).is_some(),
-            "and the connection it runs on is left alone",
-        );
-
-        native.fake.release_prompt();
-        while host.agent_turn_running(ATLAS_AGENT_ID) {
-            assert!(std::time::Instant::now() < deadline, "the turn never ended");
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-
-        let refreshed = host
-            .refresh_models(ATLAS_AGENT_ID)
-            .await
-            .expect("nothing is running now");
-        assert!(refreshed.changed);
-        assert!(refreshed.reconnected);
-        assert!(
-            host.manager().connected(&Agent::Native).is_none(),
-            "the connection went, so the next spawn loads the new list",
-        );
-        assert!(
-            !host.sessions.contains("s-reconnect"),
-            "and its sessions with it, so each tab rebinds",
-        );
-        assert_eq!(live.asked(), 2);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A refresh the agent refuses reaches the frontend classified, so a
-    /// credential failure routes to sign-in and an empty grant reads as the
-    /// setup problem it is — never as "the button did nothing". An agent
-    /// with no catalogue to refresh says that, rather than nothing.
-    #[tokio::test]
-    async fn a_refused_refresh_is_classified_for_the_frontend() {
-        let refused = |failure| {
-            let native = ScriptedServer::with_stored_catalogue(
-                agent_script(ATLAS_AGENT_ID, "s-1").handle(),
-                Arc::new(ScriptedCatalogue::failing(failure)),
-            );
-            fresh_host_with_native(native)
-        };
-
-        let (host, dir) = refused(ScriptedFailure::Unauthorized);
-        let Err(denied) = host.refresh_models(ATLAS_AGENT_ID).await else {
-            panic!("a 401 is a refusal");
-        };
-        assert!(matches!(denied.class, ErrorClass::Auth), "{denied:?}");
-        let _ = std::fs::remove_dir_all(&dir);
-
-        let (host, dir) = refused(ScriptedFailure::Empty);
-        let Err(nothing) = host.refresh_models(ATLAS_AGENT_ID).await else {
-            panic!("a list with nothing entitled is no list");
-        };
-        assert!(matches!(nothing.class, ErrorClass::Fatal), "{nothing:?}");
-        assert!(nothing.message.contains("no models"), "{}", nothing.message);
-        let _ = std::fs::remove_dir_all(&dir);
-
-        let silent = ScriptedServer::new(agent_script(ATLAS_AGENT_ID, "s-1").handle());
-        let (host, dir) = fresh_host_with_native(silent);
-        let Err(unsupported) = host.refresh_models(ATLAS_AGENT_ID).await else {
-            panic!("no catalogue was advertised");
-        };
-        assert!(matches!(unsupported.class, ErrorClass::Fatal));
-        assert!(
-            unsupported.message.contains("cannot be refreshed"),
-            "{unsupported}"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     mod ending;
 
     /// Issue #56 (B1): the engine may answer a resume with a *different*
@@ -5691,15 +5130,15 @@ mod tests {
     /// orphaned on the dead id.
     #[tokio::test]
     async fn a_resume_that_comes_back_under_a_new_id_rebinds_the_row() {
-        let native = rebinding_native("engine-fresh-id");
-        let (host, dir) = fresh_host_with_native(native);
+        let native = rebinding_agent("engine-fresh-id");
+        let (host, dir) = fresh_host_with_agent(native);
         let history = host.history().expect("a fresh host has history");
 
         let thread = atlas_thread_metadata::ThreadMetadata {
             session_id: Some(acp::SessionId::new("pre-rename-id")),
             ..atlas_thread_metadata::ThreadMetadata::new(
                 atlas_thread_metadata::ThreadId::new(),
-                ATLAS_AGENT_ID.into(),
+                STAND_IN_ID.into(),
                 atlas_thread_metadata::PathList::new(&[PathBuf::from("/tmp/atlas")]),
             )
         };
@@ -5715,7 +5154,7 @@ mod tests {
         // The live feed's first write under the new id must land on the row
         // the user clicked, not mint a second one.
         history.record_connected(
-            &atlas_acp_thread::AgentId::new(ATLAS_AGENT_ID),
+            &atlas_acp_thread::AgentId::new(STAND_IN_ID),
             &acp::SessionId::new("engine-fresh-id"),
             atlas_thread_metadata::ThreadSnapshot {
                 is_draft: false,
@@ -5736,20 +5175,23 @@ mod tests {
     }
 
     /// The whole no-default-agents rule, checked at the only place that
-    /// enforces it. A fresh install must offer exactly one agent, and every
-    /// other id — including the ones the deleted `BUILTIN_AGENTS` table used to
-    /// name — must be refused rather than downloaded, discovered or guessed.
+    /// enforces it. A fresh install offers no agent, and every id — the ones
+    /// the deleted `BUILTIN_AGENTS` table used to name and the retired
+    /// built-in agent's included — is refused rather than downloaded,
+    /// discovered or guessed.
     #[tokio::test]
-    async fn a_fresh_install_can_run_only_the_native_agent() {
+    async fn a_fresh_install_can_run_no_agent() {
         let (host, dir) = fresh_host();
 
-        let plugins = host.list_plugins();
-        assert_eq!(plugins.len(), 1, "one agent, and it is the native one");
-        assert_eq!(plugins[0].plugin_id, ATLAS_AGENT_ID);
-        assert!(!plugins[0].external);
-
-        assert!(matches!(host.agent_for(ATLAS_AGENT_ID), Ok(Agent::Native)));
-        for id in ["claude-code-ts", "codex", "opencode", "cursor", "kilo"] {
+        assert!(host.list_plugins().is_empty());
+        for id in [
+            "atlas-agent",
+            "claude-code-ts",
+            "codex",
+            "opencode",
+            "cursor",
+            "kilo",
+        ] {
             let Err(err) = host.agent_for(id) else {
                 panic!("{id} must not be runnable");
             };
@@ -5758,15 +5200,7 @@ mod tests {
             assert_eq!(err.class, ErrorClass::Fatal, "for {id}");
             assert!(err.message.contains("not installed"), "for {id}: {err}");
         }
-
-        // Nothing has connected, so nothing is running and no capability is
-        // claimed — capabilities only exist after `initialize`.
         assert!(host.list_agents().is_empty());
-        let caps = host.capabilities(ATLAS_AGENT_ID);
-        assert!(caps.auth_kinds.is_empty());
-        assert!(!caps.supports_logout);
-        // Fork is the connection's to advertise, and there is none yet.
-        assert!(!caps.supports_fork);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5989,7 +5423,7 @@ mod tests {
             .into_iter()
             .map(|plugin| plugin.plugin_id)
             .collect();
-        assert_eq!(ids, [ATLAS_AGENT_ID, "some-agent"]);
+        assert_eq!(ids, ["some-agent"]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -6017,24 +5451,6 @@ mod tests {
         assert!(host.drop_session(&key.session_id).await.is_ok());
 
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Only the NATIVE agent keeps a record Atlas can read. Every external
-    /// one — Claude included, since Atlas stopped parsing `~/.claude/projects`
-    /// (ADR-0001) — gets Atlas's own recording, which is what makes its history
-    /// rows reopen at all.
-    #[test]
-    fn only_the_native_agent_keeps_its_own_readable_transcript() {
-        assert_eq!(transcript_kind_for(ATLAS_AGENT_ID), TranscriptKind::Native);
-        for id in [
-            "claude-code-ts",
-            "claude-code",
-            "codex",
-            "opencode",
-            "some-registry-agent",
-        ] {
-            assert_eq!(transcript_kind_for(id), TranscriptKind::None, "{id}");
-        }
     }
 
     #[test]
@@ -6096,7 +5512,7 @@ mod tests {
     /// memory Atlas prepends. The name is the user's first line.
     #[test]
     fn an_untitled_thread_is_named_after_the_user_not_the_injected_memory() {
-        let (connection, _fake) = FakeConnection::builder().agent(ATLAS_AGENT_ID).build();
+        let (connection, _fake) = FakeConnection::builder().agent(STAND_IN_ID).build();
         let thread = connection.open_thread(acp::SessionId::new("s"), Vec::new());
         lock_thread(&thread).push_user_content_block(
             None,
@@ -6311,12 +5727,12 @@ mod tests {
         AgentId,
         atlas_acp_thread::test_support::FakeHandle,
     ) {
-        let fake = agent_script(ATLAS_AGENT_ID, session_id)
+        let fake = agent_script(STAND_IN_ID, session_id)
             .supports_session_list()
             .supports_session_delete()
             .handle();
-        let (host, dir) = fresh_host_with_native(ScriptedServer::new(fake.clone()));
-        let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
+        let (host, dir) = fresh_host_with_agent(ScriptedServer::new(fake.clone()));
+        let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
         (host, dir, agent_id, fake)
     }
 
@@ -6337,9 +5753,9 @@ mod tests {
     /// one the user started elsewhere: an untitled "New session" row.
     #[tokio::test]
     async fn a_session_atlas_opened_is_never_imported_back() {
-        let native = ScriptedServer::new(agent_script(ATLAS_AGENT_ID, "s-opened").handle());
-        let (host, dir) = fresh_host_with_native(native);
-        let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
+        let native = ScriptedServer::new(agent_script(STAND_IN_ID, "s-opened").handle());
+        let (host, dir) = fresh_host_with_agent(native);
+        let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
         let init = host
             .new_session(agent_id, PathBuf::from("/tmp/atlas"), Vec::new())
             .await
@@ -6398,7 +5814,7 @@ mod tests {
                 thread_id,
                 is_draft: false,
                 session_id: Some(id.clone()),
-                agent_id: ATLAS_AGENT_ID.into(),
+                agent_id: STAND_IN_ID.into(),
                 title: None,
                 worktree_paths: Default::default(),
                 remote_connection: None,
@@ -6412,7 +5828,7 @@ mod tests {
 
         // Nor as a leftover in a later run, when its agent lists it.
         lock(&host.opened_this_run).clear();
-        host.delete_unused_listed(ATLAS_AGENT_ID, &[(id, Some(Utc::now()))])
+        host.delete_unused_listed(STAND_IN_ID, &[(id, Some(Utc::now()))])
             .await;
         assert!(deletes(&fake).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
@@ -6421,11 +5837,11 @@ mod tests {
     /// An agent that did not advertise `session/delete` is never sent one.
     #[tokio::test]
     async fn an_agent_that_cannot_delete_is_not_asked_to() {
-        let fake = agent_script(ATLAS_AGENT_ID, "s-kept")
+        let fake = agent_script(STAND_IN_ID, "s-kept")
             .supports_session_list()
             .handle();
-        let (host, dir) = fresh_host_with_native(ScriptedServer::new(fake.clone()));
-        let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
+        let (host, dir) = fresh_host_with_agent(ScriptedServer::new(fake.clone()));
+        let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
         let init = host
             .new_session(agent_id, PathBuf::from("/tmp/atlas"), Vec::new())
             .await
@@ -6454,7 +5870,7 @@ mod tests {
         let untouched = Some(Utc::now());
 
         host.delete_unused_listed(
-            ATLAS_AGENT_ID,
+            STAND_IN_ID,
             &[
                 (leftover.clone(), untouched),
                 (
@@ -6482,7 +5898,7 @@ mod tests {
         history.store().record_session_opened(&carried_on);
 
         let later = Utc::now() + chrono::Duration::minutes(10);
-        host.delete_unused_listed(ATLAS_AGENT_ID, &[(carried_on.clone(), Some(later))])
+        host.delete_unused_listed(STAND_IN_ID, &[(carried_on.clone(), Some(later))])
             .await;
         assert!(deletes(&fake).is_empty());
         assert!(!host.known_or_atlas_owned(history).contains(&carried_on));
@@ -6498,7 +5914,7 @@ mod tests {
         let leftover = acp::SessionId::new("s-no-time");
         history.store().record_session_opened(&leftover);
 
-        host.delete_unused_listed(ATLAS_AGENT_ID, &[(leftover.clone(), None)])
+        host.delete_unused_listed(STAND_IN_ID, &[(leftover.clone(), None)])
             .await;
         assert!(deletes(&fake).is_empty());
         assert!(host.known_or_atlas_owned(history).contains(&leftover));
@@ -6571,7 +5987,7 @@ mod tests {
     fn a_row_named_after_injected_memory_reads_as_the_default_title() {
         let mut row = ThreadMetadata::new(
             ThreadId::new(),
-            ThreadAgentId::new(ATLAS_AGENT_ID),
+            ThreadAgentId::new(STAND_IN_ID),
             PathList::default(),
         );
 
@@ -6623,7 +6039,8 @@ async fn delete_on_agent(connection: &Arc<dyn AgentConnection>, session_id: &acp
 pub(crate) mod test_support {
     use super::*;
     use atlas_acp_thread::test_support::FakeHandle;
-    use atlas_acp_thread::{AgentConnection, AgentModelCatalogue};
+    use atlas_acp_thread::AgentConnection;
+    use atlas_agent_servers::AgentServer;
     use atlas_agent_servers::AgentServerDelegate;
     use futures::future::BoxFuture;
     use futures::FutureExt;
@@ -6631,14 +6048,12 @@ pub(crate) mod test_support {
     /// An agent server over the shared scripted connection: every connect
     /// hands out a connection on `fake`'s script, so what the test scripted
     /// and what it reads back outlive a reconnect. It serves under the id the
-    /// script names, the native agent's or any other.
+    /// script names.
     pub(crate) struct ScriptedServer {
         pub(crate) fake: FakeHandle,
         /// Whether its threads report to the sink the host hands over at
         /// connect, as a real connection's do.
         reports_to_host: bool,
-        /// What the launcher answers a model refresh with while nothing runs.
-        stored_catalogue: Option<Arc<dyn AgentModelCatalogue>>,
     }
 
     impl ScriptedServer {
@@ -6647,7 +6062,6 @@ pub(crate) mod test_support {
             Arc::new(Self {
                 fake,
                 reports_to_host: true,
-                stored_catalogue: None,
             })
         }
 
@@ -6656,20 +6070,6 @@ pub(crate) mod test_support {
             Arc::new(Self {
                 fake,
                 reports_to_host: false,
-                stored_catalogue: None,
-            })
-        }
-
-        /// [`Self::new`], with a catalogue the launcher can refresh with no
-        /// connection open.
-        pub(crate) fn with_stored_catalogue(
-            fake: FakeHandle,
-            catalogue: Arc<dyn AgentModelCatalogue>,
-        ) -> Arc<Self> {
-            Arc::new(Self {
-                fake,
-                reports_to_host: true,
-                stored_catalogue: Some(catalogue),
             })
         }
     }
@@ -6694,20 +6094,29 @@ pub(crate) mod test_support {
         fn into_any(self: Arc<Self>) -> Arc<dyn std::any::Any + Send + Sync> {
             self
         }
+    }
 
-        fn model_catalogue(&self) -> Option<Arc<dyn AgentModelCatalogue>> {
-            self.stored_catalogue.clone()
-        }
+    /// The id the scripted agent of [`fresh_host_with_agent`] stands in under.
+    pub(crate) const STAND_IN_ID: &str = "stand-in";
+
+    /// The manager's key for [`STAND_IN_ID`].
+    pub(crate) fn stand_in() -> Agent {
+        Agent::custom(STAND_IN_ID)
+    }
+
+    struct Discard;
+    impl DeltaSink for Discard {
+        fn emit(&self, _envelope: atlas_agent_wire::SessionDeltaEnvelope) {}
     }
 
     /// A host with an empty installed map — a fresh install.
     pub(crate) fn fresh_host() -> (Arc<AgentHost>, PathBuf) {
+        host_with_sink(Arc::new(Discard))
+    }
+
+    fn host_with_sink(sink: Arc<dyn DeltaSink>) -> (Arc<AgentHost>, PathBuf) {
         let dir = std::env::temp_dir().join(format!("atlas-host-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        struct Discard;
-        impl DeltaSink for Discard {
-            fn emit(&self, _envelope: atlas_agent_wire::SessionDeltaEnvelope) {}
-        }
         // Offline by construction. A test must never depend on the registry
         // being reachable — `set_settings` refreshes the catalogue whenever the
         // map names a registry agent, and that would put a network round-trip
@@ -6735,79 +6144,23 @@ pub(crate) mod test_support {
             Arc::new(atlas_agent_store::InheritedProjectEnvironment),
             Some(registry.clone()),
         ));
-        let host = AgentHost::new(Arc::new(Discard), dir.clone(), store, registry);
+        let host = AgentHost::new(sink, dir.clone(), store, registry);
         (host, dir)
     }
 
-    /// [`fresh_host`], but the native agent is the caller's scripted stand-in
-    /// rather than the real engine.
-    pub(crate) fn fresh_host_with_native(
-        native: Arc<dyn AgentServer>,
-    ) -> (Arc<AgentHost>, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("atlas-host-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        struct Discard;
-        impl DeltaSink for Discard {
-            fn emit(&self, _envelope: atlas_agent_wire::SessionDeltaEnvelope) {}
-        }
-        struct Offline;
-        impl atlas_agent_store::HttpClient for Offline {
-            fn get(
-                &self,
-                _url: &str,
-            ) -> futures::future::BoxFuture<'static, anyhow::Result<atlas_agent_store::HttpResponse>>
-            {
-                use futures::FutureExt;
-                async { Err(anyhow::anyhow!("offline in tests")) }.boxed()
-            }
-        }
-        let http: Arc<dyn atlas_agent_store::HttpClient> = Arc::new(Offline);
-        let registry = Arc::new(atlas_agent_store::AgentRegistryStore::new(
-            dir.clone(),
-            http.clone(),
-        ));
-        let store = Arc::new(AgentServerStore::new(
-            dir.clone(),
-            http,
-            atlas_agent_store::NodeRuntime::unavailable("not needed in this test"),
-            Arc::new(atlas_agent_store::InheritedProjectEnvironment),
-            Some(registry.clone()),
-        ));
-        let host = AgentHost::with_native(Arc::new(Discard), dir.clone(), store, registry, native);
-        (host, dir)
+    /// [`fresh_host`], with the caller's scripted server standing in for the
+    /// agent [`STAND_IN_ID`]: in-process, and runnable with no installed entry.
+    pub(crate) fn fresh_host_with_agent(agent: Arc<dyn AgentServer>) -> (Arc<AgentHost>, PathBuf) {
+        fresh_host_with_agent_and_sink(agent, Arc::new(Discard))
     }
 
-    /// [`fresh_host_with_native`], with the deltas going to the caller's sink.
-    pub(crate) fn fresh_host_with_native_and_sink(
-        native: Arc<dyn AgentServer>,
+    /// [`fresh_host_with_agent`], with the deltas going to the caller's sink.
+    pub(crate) fn fresh_host_with_agent_and_sink(
+        agent: Arc<dyn AgentServer>,
         sink: Arc<dyn DeltaSink>,
     ) -> (Arc<AgentHost>, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("atlas-host-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        struct Offline;
-        impl atlas_agent_store::HttpClient for Offline {
-            fn get(
-                &self,
-                _url: &str,
-            ) -> futures::future::BoxFuture<'static, anyhow::Result<atlas_agent_store::HttpResponse>>
-            {
-                use futures::FutureExt;
-                async { Err(anyhow::anyhow!("offline in tests")) }.boxed()
-            }
-        }
-        let http: Arc<dyn atlas_agent_store::HttpClient> = Arc::new(Offline);
-        let registry = Arc::new(atlas_agent_store::AgentRegistryStore::new(
-            dir.clone(),
-            http.clone(),
-        ));
-        let store = Arc::new(AgentServerStore::new(
-            dir.clone(),
-            http,
-            atlas_agent_store::NodeRuntime::unavailable("not needed in this test"),
-            Arc::new(atlas_agent_store::InheritedProjectEnvironment),
-            Some(registry.clone()),
-        ));
-        let host = AgentHost::with_native(sink, dir.clone(), store, registry, native);
+        let (host, dir) = host_with_sink(sink);
+        host.manager().stand_in(STAND_IN_ID, agent);
         (host, dir)
     }
 }

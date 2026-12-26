@@ -40,9 +40,8 @@ use tokio::sync::{oneshot, watch, Notify};
 
 use crate::{
     event_channel, AcpThread, AcpThreadEvent, AcpThreadHandle, AgentConnection, AgentId,
-    AgentModelCatalogue, AgentModelSelector, AgentSessionConfigOptions, AgentSessionEffort,
-    AgentSessionFork, AgentSessionList, AgentSessionListRequest, AgentSessionListResponse,
-    EventSink, EventStream,
+    AgentModelSelector, AgentSessionConfigOptions, AgentSessionFork, AgentSessionList,
+    AgentSessionListRequest, AgentSessionListResponse, EventSink, EventStream,
 };
 
 /// Where a session's thread reports, by its agent and session id: the shape
@@ -68,7 +67,6 @@ pub enum FakeCall {
     },
     Cancel(String),
     Fork(String),
-    SetEffort(Option<String>),
 }
 
 impl FakeCall {
@@ -83,7 +81,6 @@ impl FakeCall {
             Self::Prompt { .. } => "prompt",
             Self::Cancel(_) => "cancel",
             Self::Fork(_) => "fork",
-            Self::SetEffort(_) => "set_effort",
         }
     }
 }
@@ -114,11 +111,9 @@ struct Script {
     hold_authenticate: bool,
     turn: Turn,
     fork: Option<String>,
-    effort: bool,
     session_list: bool,
     session_delete: bool,
     model_selector: Option<Arc<dyn AgentModelSelector>>,
-    model_catalogue: Option<Arc<dyn AgentModelCatalogue>>,
     config_options: Option<Arc<dyn AgentSessionConfigOptions>>,
 }
 
@@ -263,13 +258,6 @@ impl FakeConnectionBuilder {
         self
     }
 
-    /// Offer a per-session effort control. [`FakeHandle::efforts`] has every
-    /// level it was handed.
-    pub fn supports_effort(mut self) -> Self {
-        self.script.effort = true;
-        self
-    }
-
     /// Advertise `session/list`: an empty list that cannot delete.
     pub fn supports_session_list(mut self) -> Self {
         self.script.session_list = true;
@@ -285,11 +273,6 @@ impl FakeConnectionBuilder {
 
     pub fn model_selector(mut self, selector: Arc<dyn AgentModelSelector>) -> Self {
         self.script.model_selector = Some(selector);
-        self
-    }
-
-    pub fn model_catalogue(mut self, catalogue: Arc<dyn AgentModelCatalogue>) -> Self {
-        self.script.model_catalogue = Some(catalogue);
         self
     }
 
@@ -387,17 +370,6 @@ impl FakeHandle {
             .into_iter()
             .filter_map(|call| match call {
                 FakeCall::CloseSession(id) => Some(id),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// Every effort level a session's control was handed, in order.
-    pub fn efforts(&self) -> Vec<Option<String>> {
-        self.calls()
-            .into_iter()
-            .filter_map(|call| match call {
-                FakeCall::SetEffort(level) => Some(level),
                 _ => None,
             })
             .collect()
@@ -512,12 +484,10 @@ impl FakeConnection {
                 hold_authenticate: false,
                 turn: Turn::Ends,
                 fork: None,
-                effort: false,
                 session_list: false,
                 session_delete: false,
                 model_selector: None,
                 config_options: None,
-                model_catalogue: None,
             },
             closes: false,
         }
@@ -766,18 +736,6 @@ impl AgentConnection for FakeConnection {
             forked,
         }))
     }
-
-    fn session_effort(&self, _session_id: &acp::SessionId) -> Option<Arc<dyn AgentSessionEffort>> {
-        self.shared.script.effort.then(|| {
-            Arc::new(FakeEffort {
-                shared: self.shared.clone(),
-            }) as Arc<dyn AgentSessionEffort>
-        })
-    }
-
-    fn model_catalogue(&self) -> Option<Arc<dyn AgentModelCatalogue>> {
-        self.shared.script.model_catalogue.clone()
-    }
 }
 
 // -------------------------------------------------------------- capabilities
@@ -820,16 +778,5 @@ impl AgentSessionFork for FakeFork {
         self.shared.record(FakeCall::Fork(self.from.clone()));
         let forked = acp::SessionId::new(self.forked.clone());
         async move { Ok(forked) }.boxed()
-    }
-}
-
-struct FakeEffort {
-    shared: Arc<Shared>,
-}
-
-impl AgentSessionEffort for FakeEffort {
-    fn set_effort(&self, level: Option<String>) -> Result<()> {
-        self.shared.record(FakeCall::SetEffort(level));
-        Ok(())
     }
 }

@@ -198,8 +198,7 @@ impl Harness {
         let thread_events: ThreadEventSink =
             Arc::new(|_agent, _session_id| atlas_acp_thread::event_channel().0);
         let manager = AgentManager::new(
-            Arc::new(FakeCatalog(id)),
-            server,
+            Arc::new(FakeCatalog(id.clone())),
             ConnectOptions {
                 root_dir: None,
                 defaults: AcpConnectionDefaults::default(),
@@ -212,9 +211,10 @@ impl Harness {
                 client_version: "0.0.0".to_string(),
             },
         );
+        manager.stand_in(id.clone(), server);
         Self {
             manager,
-            agent: Agent::Native,
+            agent: Agent::custom(id),
             fake,
             spawns,
         }

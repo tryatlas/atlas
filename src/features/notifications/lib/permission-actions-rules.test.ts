@@ -78,7 +78,7 @@ describe("permissionBannerActions", () => {
     expect(permissionBannerActions({ ...base, caps: NO_NATIVE_CAPABILITIES })).toEqual([]);
   });
 
-  it("does not answer plans, questions or outward actions from a banner", () => {
+  it("does not answer plans or questions from a banner", () => {
     expect(bannerAnswerable({ kind: "execute", rawInput: { command: "ls" } })).toBe(true);
     expect(bannerAnswerable({ kind: "switch_mode", rawInput: { plan: "1. do it" } })).toBe(false);
     expect(bannerAnswerable({ rawInput: { questions: [{ question: "q", options: [] }] } })).toBe(

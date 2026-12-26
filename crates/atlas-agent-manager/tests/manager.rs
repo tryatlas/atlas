@@ -210,8 +210,18 @@ fn connect_options() -> ConnectOptions {
     }
 }
 
-fn manager(catalog: Arc<FakeCatalog>, native: Arc<dyn AgentServer>) -> Arc<AgentManager> {
-    AgentManager::new(catalog, native, connect_options())
+fn manager(catalog: Arc<FakeCatalog>, server: Arc<dyn AgentServer>) -> Arc<AgentManager> {
+    let manager = AgentManager::new(catalog, connect_options());
+    manager.stand_in(STAND_IN, server);
+    manager
+}
+
+/// The id the scripted in-process agent stands in under.
+const STAND_IN: &str = "stand-in";
+
+/// The key of the scripted in-process agent [`manager`] registers.
+fn stand_in() -> Agent {
+    custom(STAND_IN)
 }
 
 fn custom(id: &str) -> Agent {
@@ -428,7 +438,7 @@ async fn an_agent_nobody_installed_cannot_be_connected_to() {
     // ladder to fall back to, so an agent that is not in the installed map does
     // not exist.
     let catalog = FakeCatalog::new(&[]);
-    let (server, attempts) = FakeServer::new("atlas-agent", vec![]);
+    let (server, attempts) = FakeServer::new(STAND_IN, vec![]);
     let manager = manager(catalog, server.clone());
 
     let error = settle(manager.connect_to(custom("claude-code")))
@@ -439,29 +449,28 @@ async fn an_agent_nobody_installed_cannot_be_connected_to() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_native_agent_is_always_connectable() {
-    // No installed map, no registry: the native agent is still there. This is
-    // the fresh-install shape.
+async fn a_stand_in_agent_connects_with_no_installed_entry() {
+    // No installed map, no registry: a stand-in needs neither.
     let catalog = FakeCatalog::new(&[]);
-    let (server, _) = FakeServer::new("atlas-agent", vec![]);
+    let (server, _) = FakeServer::new(STAND_IN, vec![]);
     let manager = manager(catalog, server.clone());
 
-    let state = settle(manager.request_connection(Agent::Native, server.clone()))
+    let state = settle(manager.request_connection(stand_in(), server.clone()))
         .await
-        .expect("the native agent connects");
-    assert_eq!(state.connection.agent_id().as_str(), "atlas-agent");
+        .expect("the stand-in connects");
+    assert_eq!(state.connection.agent_id().as_str(), STAND_IN);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_opens_and_closes_around_the_prompt() {
     let catalog = FakeCatalog::new(&[]);
-    let (server, _) = FakeServer::new("atlas-agent", vec![]);
+    let (server, _) = FakeServer::new(STAND_IN, vec![]);
     let manager = manager(catalog, server.clone());
 
     let thread = manager
-        .new_session(Agent::Native, vec![PathBuf::from("/tmp")])
+        .new_session(stand_in(), vec![PathBuf::from("/tmp")])
         .await
-        .expect("a session opens on the native agent");
+        .expect("a session opens on the stand-in");
     let session_id = thread.lock().unwrap().session_id().clone();
     assert!(
         manager.session(&session_id).is_some(),
@@ -493,11 +502,11 @@ async fn a_turn_opens_and_closes_around_the_prompt() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_turn_marks_the_thread_instead_of_leaving_it_generating() {
     let catalog = FakeCatalog::new(&[]);
-    let server = FakeServer::failing_turns("atlas-agent");
+    let server = FakeServer::failing_turns(STAND_IN);
     let manager = manager(catalog, server.clone());
 
     let thread = manager
-        .new_session(Agent::Native, vec![PathBuf::from("/tmp")])
+        .new_session(stand_in(), vec![PathBuf::from("/tmp")])
         .await
         .expect("a session opens");
     let session_id = thread.lock().unwrap().session_id().clone();

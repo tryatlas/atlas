@@ -11,7 +11,7 @@
  *    description is capped well inside what macOS shows (80 chars + the
  *    "Needs approval — " lead ≈ 97 chars, two lines of banner body). A request
  *    whose command is cut, multi-line or unnamed gets Deny only.
- *  - Plan reviews, agent questions and outward organisation actions are never
+ *  - Plan reviews and agent questions are never
  *    answered from a banner: their approval carries side effects (a mode
  *    switch), needs typed answers, or is a deliberate click by design.
  *  - Both actions require an unlocked device.
@@ -19,7 +19,6 @@
 import type { PermissionDecision, ToolCallRef } from "@/types/acp";
 import { extractPlanMarkdown } from "@/features/chat/lib/plans";
 import { extractQuestions } from "@/features/chat/lib/questions";
-import { isOutwardCall } from "@/features/org-actions/lib/outward-approval";
 import { offerableActions, type NativeCapabilities } from "./native-capabilities";
 import type { SystemNotificationAction } from "./notifier-api";
 
@@ -55,7 +54,7 @@ function onceOption(options: readonly OptionLike[], which: "allow" | "deny"): st
 export function bannerAnswerable(toolCall: unknown): boolean {
   if (typeof toolCall !== "object" || toolCall === null) return true;
   const tc = toolCall as ToolCallRef;
-  return !extractPlanMarkdown(tc) && !extractQuestions(tc) && !isOutwardCall(tc);
+  return !extractPlanMarkdown(tc) && !extractQuestions(tc);
 }
 
 export interface PermissionActionInput {

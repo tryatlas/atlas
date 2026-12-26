@@ -264,30 +264,27 @@ describe("the config-option cache the composer reads at boot (#36)", () => {
 // ── A model set through the host, by anyone ──────────────────────────────────
 // The host announces every `set_model` through its steering entry as
 // `model_changed` — this window's pick, or a remote driver's (Universal RC).
-// The reducer used to ignore the kind for the native agent (a guard against
-// the BYOK `provider/model` re-push loop), so a remote switch on a native
-// session ran the next turn on a model the desktop pill did not show.
 
-describe("model_changed on a native session", () => {
-  const NATIVE_TAB = "tab-native";
-  const NATIVE_SESSION = "native-session-1";
+describe("model_changed from the host", () => {
+  const HOST_TAB = "tab-host";
+  const HOST_SESSION = "host-session-1";
 
-  function boundNative() {
+  function boundTab() {
     const { actions } = useChatStore.getState();
-    actions.createSession(NATIVE_TAB, "atlas-agent");
-    actions.setAcpBinding(NATIVE_TAB, "agent-native", NATIVE_SESSION, "/tmp");
-    actions.setAcpModels(NATIVE_TAB, "sonnet", [
+    actions.createSession(HOST_TAB, "codex");
+    actions.setAcpBinding(HOST_TAB, "agent-host", HOST_SESSION, "/tmp");
+    actions.setAcpModels(HOST_TAB, "sonnet", [
       { id: "sonnet", name: "Sonnet" },
       { id: "opus", name: "Opus" },
     ]);
-    return () => useChatStore.getState().sessions[NATIVE_TAB];
+    return () => useChatStore.getState().sessions[HOST_TAB];
   }
 
   function modelChanged(model_id: string, origin?: Origin): AgentDelta {
     return {
       kind: "model_changed",
-      agent_id: "agent-native",
-      session_id: NATIVE_SESSION,
+      agent_id: "agent-host",
+      session_id: HOST_SESSION,
       model_id,
       ...(origin ? { origin } : {}),
     } as AgentDelta;
@@ -302,7 +299,7 @@ describe("model_changed on a native session", () => {
   });
 
   it("follows a model a remote driver switched to, when the catalogue lists it", () => {
-    const session = boundNative();
+    const session = boundTab();
     expect(session().acpCurrentModel).toBe("sonnet");
 
     useChatStore
@@ -315,23 +312,6 @@ describe("model_changed on a native session", () => {
   /// The BYOK pills push `provider/model` with a bare id in the store; the
   /// echo of that push is the prefixed form, which the catalogue does not
   /// list. Taking it would re-prefix the value on every re-push.
-  it("ignores an id the catalogue does not list", () => {
-    const session = boundNative();
-
-    useChatStore.getState().actions.applyAgentDelta(modelChanged("google/sonnet"));
-
-    expect(session().acpCurrentModel).toBe("sonnet");
-  });
-
-  it("takes nothing while the catalogue is empty", () => {
-    const { actions } = useChatStore.getState();
-    actions.createSession(NATIVE_TAB, "atlas-agent");
-    actions.setAcpBinding(NATIVE_TAB, "agent-native", NATIVE_SESSION, "/tmp");
-
-    actions.applyAgentDelta(modelChanged("opus"));
-
-    expect(useChatStore.getState().sessions[NATIVE_TAB].acpCurrentModel).toBeUndefined();
-  });
 
   it("an ACP agent's model_changed is taken as before, listed or not", () => {
     const session = boundSession();

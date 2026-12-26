@@ -14,7 +14,6 @@
  * than the dialog again: the loop `session-bind.ts`'s `signInAttempted` stops.
  */
 import { bindFailureAction, errInfo, promptSignIn } from "./agent-signin";
-import { promptAtlasSignIn } from "./atlas-sign-in-prompt";
 
 /**
  * When `err` is an auth refusal, offer sign-in and answer true: the caller
@@ -31,10 +30,6 @@ export function offerSignInOnRefusal(
   const action = bindFailureAction({ agentType, err, alreadyAttempted: attempted });
   if (action === "sign-in" && agentType) {
     promptSignIn(agentType, { reason: errInfo(err).message, onSignedIn: retry });
-    return true;
-  }
-  if (action === "atlas-sign-in") {
-    promptAtlasSignIn();
     return true;
   }
   return false;

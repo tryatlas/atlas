@@ -24,7 +24,6 @@ import {
   exitPlanOptions,
   LONG_COMMAND,
   LONG_COMMAND_RESULT,
-  outwardOptions,
   PLAN_MARKDOWN,
   permissionToolCall,
   standardOptions,
@@ -252,7 +251,7 @@ function sessionOrThrow(key: SessionKey): FakeSession {
   return s;
 }
 
-/** The native agent's approval presets, so the composer's mode pill has a
+/** An agent's approval presets, so the composer's mode pill has a
  *  mode to name instead of sitting on "Loading…". */
 const MODES: SessionModeInfo[] = [
   {
@@ -681,9 +680,9 @@ export async function raisePermission(opts: {
   title: string;
   kind: string;
   rawInput: unknown;
-  /** An organisation tool's own name — makes it an outward action's card. */
+  /** The tool's own name, when the wire sends one beside the title. */
   toolName?: string;
-  /** The call's text blocks: an outward card's recipient, then its body. */
+  /** The call's text blocks. */
   content?: string[];
   options: PermissionOptionRef[];
   result: OpenPermission["result"];
@@ -1027,77 +1026,6 @@ export function requestPermissionQuestionMulti(): Promise<void> {
   });
 }
 
-const OUTWARD_REPLY_BODY = [
-  "Thanks Sam, good catch. The retry loop only covers the first request,",
-  "so a dropped connection on the second one still surfaces as an error.",
-  "I'll move the retry into the client wrapper and add a test for it.",
-].join("\n");
-
-/** An outward action (ADR-0014): a reply on a teammate's comment, posted in
- *  the user's name. Enter and the Allow digits do nothing on this card
- *  (`__atlasMock.actions.requestPermissionOutward`). */
-export function requestPermissionOutward(): Promise<void> {
-  const id = permId();
-  const input = { thread_id: "thr_42", body: OUTWARD_REPLY_BODY };
-  return raisePermission({
-    transcriptCall: tool.other("atlas_org.org_comment_reply", input, { id, status: "pending" }),
-    title: "Reply on Sam Lee's comment",
-    kind: "other",
-    rawInput: input,
-    toolName: "atlas_org.org_comment_reply",
-    content: ["Sam Lee · on src/features/sync/client.ts:118", OUTWARD_REPLY_BODY],
-    options: outwardOptions(),
-    result: (allowed) => (allowed ? "Reply posted." : "Declined."),
-    reply: (decision, option) =>
-      decision.kind === "cancelled" || !option || !isAllowKind(option.kind)
-        ? "Okay, I won't post that."
-        : "Posted the reply.",
-  });
-}
-
-/** An outward message with only Allow and Decline — no primary, no ↵
- *  (`__atlasMock.actions.requestPermissionOutwardMessage`). */
-export function requestPermissionOutwardMessage(): Promise<void> {
-  const id = permId();
-  const body =
-    "The staging deploy is green. I'll start the migration at 3pm unless anyone objects.";
-  const input = { channel: "eng-platform", body };
-  return raisePermission({
-    transcriptCall: tool.other("atlas_org.org_send", input, { id, status: "pending" }),
-    title: "Send a message to #eng-platform",
-    kind: "other",
-    rawInput: input,
-    toolName: "atlas_org.org_send",
-    content: ["#eng-platform · 14 members", body],
-    options: [
-      { optionId: "allow_once", name: "Send", kind: "allow_once" },
-      { optionId: "reject_once", name: "Decline", kind: "reject_once" },
-    ],
-    result: (allowed) => (allowed ? "Message sent." : "Declined."),
-    reply: (decision, option) =>
-      decision.kind === "cancelled" || !option || !isAllowKind(option.kind)
-        ? "Okay, I won't send it."
-        : "Sent.",
-  });
-}
-
-/** An outward action's card while the host is still describing it: only
- *  Decline, no body (`__atlasMock.actions.requestPermissionOutwardPreparing`). */
-export function requestPermissionOutwardPreparing(): Promise<void> {
-  const id = permId();
-  const input = { thread_id: "thr_42" };
-  return raisePermission({
-    transcriptCall: tool.other("atlas_org.org_comment_reply", input, { id, status: "pending" }),
-    title: "Preparing the approval…",
-    kind: "other",
-    rawInput: input,
-    toolName: "atlas_org.org_comment_reply",
-    options: [{ optionId: "reject_once", name: "Decline", kind: "reject_once" }],
-    result: () => "Declined.",
-    reply: () => "Okay, I won't post anything.",
-  });
-}
-
 /** Raise a session elicitation (`elicitation_requested`) on the latest
  *  session, the way the agent host does for ACP `elicitation/create`. */
 function raiseElicitation(
@@ -1202,24 +1130,11 @@ export function requestElicitationQuestion(): Promise<void> {
  *  (`__atlasMock.actions.requestSignInElicitation`). */
 export function requestSignInElicitation(): Promise<void> {
   return emit("atlas:agent-elicitation", {
-    agentId: "agent-atlas-agent",
+    agentId: "agent-codex-acp",
     requestId: `signin-elicit-${++seq}`,
     mode: "url",
     message: "Finish signing in in your browser. Your code is WDJB-MJHT.",
     url: "https://example.invalid/device",
-  });
-}
-
-/** The native agent's no-grant state on the composer
- *  (`__atlasMock.actions.aiGrantNoGrant`). */
-export async function aiGrantNoGrant(): Promise<void> {
-  const { useAiGrantStore } = await import("@/features/chat/stores/ai-grant-store");
-  useAiGrantStore.setState({
-    entitlement: {
-      state: "noGrant",
-      message: "Organisation 01JC9Z3Q6V8K2M4N5P7R9T1W3Y has no AI grant.",
-    },
-    dismissed: false,
   });
 }
 
@@ -1329,7 +1244,7 @@ export const agentHandlers: TypedHandlers<AgentResponses> = {
   agents_spawn: ({ pluginId }): AgentInfo => ({
     agent_id: `agent-${pluginId}`,
     spec_id: pluginId,
-    display_name: displayNameFor?.(String(pluginId)) ?? "Atlas Agent",
+    display_name: displayNameFor?.(String(pluginId)) ?? "Codex",
   }),
   agents_new_session: ({ agentId, cwd }): SessionInit => {
     const key = { agent_id: agentId, session_id: `sess-${++seq}` };

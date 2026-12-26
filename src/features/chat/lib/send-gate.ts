@@ -32,17 +32,14 @@
  * - **The remote driver is the composer's and the retry's gate only.** A send
  *   from outside the composer does not check it (Rust refuses it); the queue
  *   release skips the drain for it.
- * - **The grant hold pauses the queue but not the held first message.** A
- *   message held for the bind goes out when the bind lands, grant or no grant.
- * - **A retry does not check the grant hold**, and sends without passing the
- *   send gates.
  */
-import { isBusyAgentStatus, type ChatSession } from "@/types/agent";
+import { hasNoAgent, isBusyAgentStatus, type ChatSession } from "@/types/agent";
 
 /** The session's own fields a send decision reads. A `ChatSession` is one. */
 export type SendSession = Partial<
   Pick<
     ChatSession,
+    | "agentType"
     | "acpAgentId"
     | "acpSessionId"
     | "resumePending"
@@ -59,9 +56,6 @@ export interface SendState {
   session: SendSession | undefined;
   /** How many prompts the strip shows queued. */
   queued: number;
-  /** The no-AI-grant answer on the agent that bills the gateway: what the
-   *  composer lock would be with no turn running (`grantLocksComposer`). */
-  grantHold: boolean;
   /** Someone else holds the session's remote-control seat. */
   remoteDriving: boolean;
   /** An agent switch is waiting on its `/remember` turn (`switch-agent.ts`). */
@@ -76,7 +70,6 @@ export function sendStateOf(
   return {
     session,
     queued: rest.queued ?? 0,
-    grantHold: rest.grantHold ?? false,
     remoteDriving: rest.remoteDriving ?? false,
     switchPending: rest.switchPending ?? false,
   };
@@ -85,13 +78,13 @@ export function sendStateOf(
 // ── The gate ────────────────────────────────────────────────────────────────
 
 /** Why a send cannot go to the agent now, in the order a send meets them. */
-export type GateReason = "mode-unrestored" | "no-grant" | "resuming" | "starting";
+export type GateReason = "mode-unrestored" | "no-agent" | "resuming" | "starting";
 
 export interface SendGate {
   /** A resume could not restore the user's mode; no send until they pick one. */
   modeUnrestored: boolean;
-  /** The gateway agent has no AI grant. */
-  noGrant: boolean;
+  /** The user has no agent installed for it to run on (`hasNoAgent`). */
+  noAgent: boolean;
   /** A resume is still loading: the session id is optimistic. */
   resuming: boolean;
   /** No agent or no session yet. */
@@ -106,7 +99,7 @@ export interface SendGate {
    */
   closed: boolean;
   /**
-   * Rust's queue for the session is paused: `closed`, or the grant hold. Rust
+   * Rust's queue for the session is paused while `closed`. Rust
    * drains nothing while held, and drains an idle session's head the moment
    * the last hold lifts.
    */
@@ -119,22 +112,22 @@ export interface SendGate {
 export function sendGate(state: SendState): SendGate {
   const s = state.session;
   const modeUnrestored = !!s?.unrestoredModeId;
-  const noGrant = state.grantHold;
+  const noAgent = hasNoAgent(s?.agentType);
   const resuming = !!s?.resumePending;
   const unbound = !s?.acpAgentId || !s.acpSessionId;
   const closed = resuming || modeUnrestored;
   return {
     modeUnrestored,
-    noGrant,
+    noAgent,
     resuming,
     unbound,
     remoteDriver: state.remoteDriving,
     closed,
-    holdsQueue: closed || noGrant,
+    holdsQueue: closed,
     reason: modeUnrestored
       ? "mode-unrestored"
-      : noGrant
-        ? "no-grant"
+      : noAgent
+        ? "no-agent"
         : resuming
           ? "resuming"
           : unbound
@@ -148,21 +141,20 @@ export function sendGate(state: SendState): SendGate {
  * take (`composer-submit.ts`).
  *
  * `running` is the composer's own reading of a turn in progress: busy, or tool
- * calls still in flight. The grant lock waits for it — never while a turn
- * runs: the lock used to disable the Stop button of a turn already admitted
- * when the answer turned to no (`grantLocksComposer`).
+ * calls still in flight. A lock never lands on a running turn: it would
+ * disable its Stop button.
  */
 export function composerGates(
   state: SendState,
   running: boolean,
 ): {
-  blockedByGrant: boolean;
+  blockedByNoAgent: boolean;
   modeUnrestored: boolean;
   remoteDriving: boolean;
 } {
   const gate = sendGate(state);
   return {
-    blockedByGrant: gate.noGrant && !running,
+    blockedByNoAgent: gate.noAgent && !running,
     modeUnrestored: gate.modeUnrestored,
     remoteDriving: gate.remoteDriver,
   };
@@ -275,15 +267,6 @@ export function sessionCanRetry(
  * still loading, or one that could not restore the user's mode. The gate's
  * falling edge — either cause clearing — is the release.
  *
- * The grant hold is the same shape for the native agent's no-AI-grant answer
- * (`grantLocksComposer`). That answer can land mid-turn, and the lock waits
- * for the turn to end so its Stop stays live — but a message queued during
- * that turn would then drain at the turn's end straight into a gateway that
- * refuses it. So the queue is held while the composer would be locked, and
- * released on the hold's falling edge (a Refresh that finds a grant, an org
- * switch to one that has it) on the SAME session. An agent switch is not that
- * edge: its own bind (`justBound`) drains the queue into the new agent.
- *
  * `prev` is `null` on a panel's first tick: nothing was bound before it, so a
  * panel that mounts onto a bound session reads as `justBound`. That is what
  * hands a remounted tab's local items to its session.
@@ -296,8 +279,6 @@ export interface DrainEdges {
   justResumed: boolean;
   /** A real turn ended on a bound session. */
   turnFinished: boolean;
-  /** The grant hold lifted on an idle, bound session. */
-  grantReleased: boolean;
   /** A dead agent came back (the Restart banner, or a send's restart) on an
    *  idle session: a message held through a restart that failed goes out,
    *  and what queued behind it follows. Not while a turn runs — a send's own
@@ -312,7 +293,6 @@ export function drainEdges(prev: SendState | null, cur: SendState): DrainEdges {
   const curStatus = cur.session?.status ?? "idle";
   const prevGated = prev ? sendGate(prev).closed : false;
   const curGated = sendGate(cur).closed;
-  const prevGrantHold = prev ? prev.grantHold : cur.grantHold;
   // `status === "running"`, not `isBusyAgentStatus`: see the file header.
   const wasRunning = prevStatus === "running";
   const isRunning = curStatus === "running";
@@ -322,8 +302,6 @@ export function drainEdges(prev: SendState | null, cur: SendState): DrainEdges {
     // `curAcp` is the gate: with no session there is nothing a turn could
     // have finished on, and nothing the next message could go to.
     turnFinished: wasRunning && !isRunning && !!curAcp && !curGated,
-    grantReleased:
-      prevGrantHold && !cur.grantHold && !!curAcp && prevAcp === curAcp && !isRunning && !curGated,
     reconnected:
       !!prev?.session?.disconnected &&
       !cur.session?.disconnected &&
@@ -388,15 +366,12 @@ export function decide(state: SendState, intent: SendIntent): SendDecision {
       return {
         do: "drain",
         // The first message held while the session was starting goes out
-        // ahead of the queue. Not held back by the grant hold or a pending
+        // ahead of the queue. Not held back by a pending
         // switch: see the file header.
         held: opened,
         // A switch waiting on `/remember` holds the queue: what was typed
         // during the save is for the agent the tab switches to.
-        queue:
-          !state.grantHold &&
-          !state.switchPending &&
-          (edges.turnFinished || opened || edges.grantReleased),
+        queue: !state.switchPending && (edges.turnFinished || opened),
         edges,
       };
     }
@@ -411,6 +386,10 @@ function decideSend(state: SendState, recorded: boolean, rebound: boolean): Send
   const s = state.session;
   const gate = sendGate(state);
   const busy = isBusyAgentStatus(s?.status);
+  // No agent to run it on. The composer is locked, but a next-step chip or a
+  // handoff is not the composer: park it, and the bind of the agent the user
+  // installs drains it.
+  if (gate.noAgent && !recorded && !busy) return { do: "queue", why: "no-agent" };
   // Dead agent process: respawn + resume first, then send (H4). Explicitly
   // user-initiated — this is the "next send lazily rebinds" path.
   if (s?.disconnected && !rebound) return { do: "rebind" };
@@ -418,13 +397,6 @@ function decideSend(state: SendState, recorded: boolean, rebound: boolean): Send
   // sends it once the user has picked a mode. The composer already refuses;
   // this catches every other sender (chips, handoffs).
   if (gate.modeUnrestored) return { do: "queue", why: "mode-unrestored" };
-  // The same for the no-AI-grant hold: the composer is locked, but a
-  // next-step chip or a handoff is not the composer. Park it with the rest
-  // of the held queue rather than send it to a gateway that will refuse it;
-  // the hold's release drains it. Not mid-turn — an answer to the running
-  // turn's own question belongs to the turn already admitted, and a message
-  // held for the bind (`recorded`) already has its bubble.
-  if (gate.noGrant && !recorded && !busy) return { do: "queue", why: "no-grant" };
   // `resumePending` is the resume-path equivalent of "not bound yet": the
   // transcript has painted from disk but the agent spawn + ACP `session/load`
   // haven't landed, so the optimistic `acpSessionId` points at a session the

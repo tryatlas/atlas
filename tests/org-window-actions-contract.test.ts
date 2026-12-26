@@ -46,7 +46,7 @@ function dispatchedTools(): string[] {
 describe("organisation window action contract", () => {
   it("finds the tools on both sides", () => {
     expectFloor("tools WINDOW_TOOLS declares", windowTools().length, 1);
-    expectFloor("tools the organisation tool server offers", offeredTools().length, 12);
+    expectFloor("tools the organisation tool server offers", offeredTools().length, 11);
     expectFloor("cases in the window's dispatcher", dispatchedTools().length, 1);
   });
 

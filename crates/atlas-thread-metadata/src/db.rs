@@ -336,10 +336,23 @@ fn optional(list: &PathList) -> Option<SerializedPathList> {
 /// state before anything touched it, and a later open from the same version
 /// keeps it rather than overwriting it. Failing to take the copy fails the
 /// open — the error reaches the sidebar — rather than migrating without one.
+///
+/// Dropping the built-in agent's rows deletes history, and a copy from an
+/// earlier migration at the same version would not hold the latest of it, so
+/// that step also gets a copy of its own (`threads.db.bak-drop_builtin_agent`).
 fn backup_before_migrating(conn: &Connection, db_path: &Path) -> Result<()> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    copy_aside(conn, db_path, &format!("v{version}"))?;
+    if schema::drops_builtin_agent_rows(conn)? {
+        copy_aside(conn, db_path, schema::DROP_BUILTIN_AGENT_NAME)?;
+    }
+    Ok(())
+}
+
+/// Copy the database to `<db_path>.bak-<label>`, unless that copy exists.
+fn copy_aside(conn: &Connection, db_path: &Path, label: &str) -> Result<()> {
     let mut name = db_path.as_os_str().to_owned();
-    name.push(format!(".bak-v{version}"));
+    name.push(format!(".bak-{label}"));
     let backup = std::path::PathBuf::from(name);
     if backup.exists() {
         return Ok(());

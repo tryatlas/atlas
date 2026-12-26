@@ -63,7 +63,7 @@ import {
   startCatalogListener,
 } from "@/features/agents/stores/agent-registry-store";
 import { AgentOAuthModalHost } from "@/features/agents/components/agent-oauth-modal";
-import { watchRemovedAgents } from "@/features/chat/lib/removed-agents";
+import { watchInstalledAgents } from "@/features/chat/lib/removed-agents";
 import { watchTurnBranchChanges } from "@/features/chat/lib/branch-change-watch";
 import { AgentElicitationHost } from "@/features/chat/components/agent-elicitation-host";
 import { UiActionBridge } from "@/features/ui-actions/components/ui-action-bridge";
@@ -230,8 +230,7 @@ export function App() {
   // (ADR-0002). The one caller that still needs the answer — the post-auth
   // re-check in `agent-auth-hooks` — asks for it itself.
   useEffect(() => {
-    // Agent identity registry (the native agent + registry-installed
-    // externals):
+    // Agent identity registry (the agents the user installed):
     // hydrate once so pickers/glyphs/memory dropdown resolve external
     // metadata; the marketplace re-hydrates after installs.
     void hydrateAgentRegistry();
@@ -239,8 +238,9 @@ export function App() {
     // acquisitions / settings toggles all change how an agent launches.
     startCatalogListener();
     // An uninstall drops the agent's connection with no delta to any tab on
-    // it; the catalog shrinking is what settles those tabs.
-    const unwatchRemoved = watchRemovedAgents();
+    // it; the catalog shrinking is what settles those tabs. The first install
+    // (and the first catalog load) gives a tab with no agent one.
+    const unwatchRemoved = watchInstalledAgents();
     // A turn that moves its checkout to another branch, for the composer's
     // "Branch changed" strip.
     const unwatchBranches = watchTurnBranchChanges();

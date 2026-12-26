@@ -184,7 +184,6 @@ export const baseHandlers: MockHandlers = {
 
   // ── agents ──────────────────────────────────────────────────────────────
   ...agentHandlers,
-  agents_set_effort: nothing,
 
   // ── everything else, one fixture file per surface ───────────────────────
   //

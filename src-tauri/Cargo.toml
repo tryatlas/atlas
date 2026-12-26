@@ -24,14 +24,11 @@ tauri-build = { version = "2", features = [] }
 
 [features]
 default = []
-# The `ported-engine` switch is gone with the path it switched away from (#54).
-# The engine is now the only implementation of the native agent, so
-# there is nothing left to select and every build contains it.
 
 [dependencies]
 # The OS credential store for agent variables marked sensitive
-# (`crate::commands::agent_secrets`): the API only. The store itself is installed by
-# `atlas_native_agent::ensure_credential_store`, the engine's own installer.
+# (`crate::commands::agent_secrets`): the API. The per-platform stores that
+# `agent_secrets::ensure_credential_store` installs are in the target tables below.
 keyring-core = { workspace = true }
 atlas-process = { path = "../crates/atlas-process" }
 # Whose data this process owns — the released app's or the dev profile's.
@@ -124,7 +121,6 @@ atlas-agent-manager = { path = "../crates/atlas-agent-manager" }
 atlas-agent-delta = { path = "../crates/atlas-agent-delta" }
 atlas-agent-wire = { path = "../crates/atlas-agent-wire" }
 atlas-agent-transcript = { path = "../crates/atlas-agent-transcript" }
-atlas-native-agent = { path = "../crates/atlas-native-agent" }
 # Atlas's session history — the only source for the sidebar (ADR-0001).
 atlas-thread-metadata = { path = "../crates/atlas-thread-metadata" }
 atlas-bus = { path = "../crates/atlas-bus" }
@@ -237,9 +233,7 @@ rig-core = { version = "0.45.0", features = ["reqwest"] }
 semver = "1"
 posthog-rs = "0.30"
 # The memory tool server (`commands::memory_server`): MCP over streamable HTTP
-# on loopback. Both crates are already linked into this binary through the
-# engine (`atlas-engine-rmcp-client` enables exactly these rmcp
-# features; `atlas-engine-app-server` these axum ones), so this adds no resolution.
+# on loopback.
 rmcp = { workspace = true, features = ["server", "transport-streamable-http-server"] }
 axum = { workspace = true, features = ["http1", "tokio"] }
 # NFC-folding names for a case-only rename (`commands::fs`): macOS hands back
@@ -247,8 +241,7 @@ axum = { workspace = true, features = ["http1", "tokio"] }
 # this adds no resolution.
 unicode-normalization = "0.1"
 # A rename that refuses to replace its target (`renamex_np(RENAME_EXCL)`,
-# `renameat2(RENAME_NOREPLACE)`) in `commands::fs`. The workspace's libc,
-# already linked through the engine.
+# `renameat2(RENAME_NOREPLACE)`) in `commands::fs`. The workspace's libc.
 libc = { workspace = true }
 # Private, self-cleaning build directories for knowledge-server exports.
 tempfile = "3"
@@ -256,10 +249,9 @@ tempfile = "3"
 [dev-dependencies]
 # The shared scripted `AgentConnection`; the feature is for tests only.
 atlas-acp-thread = { path = "../crates/atlas-acp-thread", features = ["test-support"] }
+# `modelchat`'s fake provider answers JSON.
+axum = { workspace = true, features = ["json"] }
 # An in-process MCP client for the memory tool server's loopback tests.
-# `transport-streamable-http-client-reqwest` is only the union of two features
-# `atlas-engine-rmcp-client` already turns on (`transport-streamable-http-client`, and
-# `__reqwest` through `auth`), so it compiles nothing new.
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
 # `tauri::test`: the mock runtime the command-seam tests build their app on
 # (`src/command_seam/`). A feature of the dependency above, for tests only:
@@ -267,6 +259,8 @@ rmcp = { workspace = true, features = ["client", "transport-streamable-http-clie
 tauri = { version = "2", features = ["test"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# Credential Manager, behind `agent_secrets::ensure_credential_store`.
+windows-native-keyring-store = { workspace = true }
 # Read the Windows Installer's uninstall entry for Atlas: the auto-updater
 # relaunches from (and only upgrades) the MSI's `InstallLocation`. See
 # `crate::commands::updater`. Already in the tree transitively.
@@ -286,6 +280,8 @@ windows = { version = "0.62", features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The Secret Service, behind `agent_secrets::ensure_credential_store`.
+zbus-secret-service-keyring-store = { workspace = true }
 # Native notifications over the freedesktop D-Bus interface
 # (`crate::notifier::freedesktop`). 5.14 is the zbus `notify-rust` already
 # resolves (the lockfile also holds a 4.x for other crates), default features
@@ -298,6 +294,8 @@ zbus = "5"
 gtk = "0.18"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The login keychain, behind `agent_secrets::ensure_credential_store`.
+apple-native-keyring-store = { workspace = true }
 # Native NSWindow access for the titlebar double-click "zoom" (AppKit
 # performZoom:), which Tauri's cross-platform maximize API doesn't cover.
 # Already in the tree transitively; pinned here for the direct msg_send.

@@ -967,11 +967,11 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// The native agent has no dedicated corpus reader (its previous runtime's session
-    /// reader is gone), so its conversations reach the corpus the same way every
-    /// other capture-only agent's do: through Atlas's own capture store.
+    /// An agent with no dedicated corpus reader reaches the corpus through
+    /// Atlas's own capture store — sessions the retired built-in agent left
+    /// behind included, under the id they were recorded with.
     #[test]
-    fn a_native_agent_session_reaches_the_corpus_through_capture() {
+    fn a_retired_agents_session_still_reaches_the_corpus_through_capture() {
         use atlas_checkpoint::{model::ProjectMode, Capture, SessionKey, Source, Store};
 
         let dir = scratch();
@@ -988,7 +988,7 @@ mod tests {
                     },
                     "refactor the retry loop in the gateway client",
                     1,
-                    Some(atlas_native_agent::ATLAS_AGENT_ID),
+                    Some("atlas-agent"),
                     None,
                     Some(&project),
                 )
@@ -999,7 +999,7 @@ mod tests {
         let doc = docs
             .iter()
             .find(|d| d.id == "atlas-agent:native-1")
-            .expect("the native session is in the corpus");
+            .expect("the session is in the corpus");
         assert_eq!(doc.source, "atlas-agent");
         assert!(doc
             .text
@@ -1032,7 +1032,7 @@ mod tests {
                     },
                     "find the flaky retry test",
                     1,
-                    Some(atlas_native_agent::ATLAS_AGENT_ID),
+                    Some("atlas-agent"),
                     None,
                     Some(&canonical),
                 )

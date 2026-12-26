@@ -24,7 +24,6 @@ import type {
   ThreadProject,
   ThreadRow,
 } from "@/features/chat/lib/history-api";
-import type { Entitlement } from "@/features/chat/stores/ai-grant-store";
 import type { PlanRecord } from "@/features/chat/lib/plans";
 import type { AppSettings } from "@/features/settings/lib/app-settings";
 import { DEFAULT_SETTINGS } from "@/features/settings/lib/app-settings";
@@ -32,7 +31,6 @@ import type { UpdateOutcome } from "@/features/settings/lib/atlas-config-api";
 import type { ProjectSettingsInfo } from "@/features/settings/lib/project-settings-api";
 import type { ModelStatus, SelectResult } from "@/features/settings/lib/models-api";
 import type { UpdateStatus } from "@/features/updater/lib/updater-api";
-import type { NativeModelsRefresh } from "@/types/agents";
 import type {
   ProjectScript,
   SessionEnvironment,
@@ -73,7 +71,7 @@ const THREADS: ThreadRow[] = [
   {
     threadId: "th-01",
     sessionId: "sess-01",
-    agentId: "atlas-agent",
+    agentId: "codex-acp",
     title: "Move the user reads onto /v2 and keep the retry helper",
     updatedAt: ago(5 * 60_000),
     createdAt: ago(3 * 3_600_000),
@@ -111,7 +109,7 @@ const THREADS: ThreadRow[] = [
     threadId: "th-02",
     // No session yet: the composer is open but nothing has been sent.
     sessionId: null,
-    agentId: "atlas-agent",
+    agentId: "codex-acp",
     title: "New conversation",
     updatedAt: ago(40 * 60_000),
     createdAt: ago(40 * 60_000),
@@ -169,7 +167,7 @@ const THREADS: ThreadRow[] = [
   {
     threadId: "th-05",
     sessionId: "sess-05",
-    agentId: "atlas-agent",
+    agentId: "codex-acp",
     title: "Spike: swap HashMap for BTreeMap in the cache",
     updatedAt: ago(9 * 86_400_000),
     createdAt: ago(9 * 86_400_000),
@@ -233,7 +231,7 @@ const THREADS: ThreadRow[] = [
   {
     threadId: "th-08",
     sessionId: "sess-08",
-    agentId: "atlas-agent",
+    agentId: "codex-acp",
     title: "Explain the delta wire's additive-only rule",
     updatedAt: ago(19 * 3_600_000),
     createdAt: ago(19 * 3_600_000),
@@ -295,7 +293,7 @@ const THREADS: ThreadRow[] = [
   {
     threadId: "th-11",
     sessionId: "sess-11",
-    agentId: "atlas-agent",
+    agentId: "codex-acp",
     // Older than a week, so `timeAgo` falls back to a date: "Done · 20 May".
     title: "First pass at the memory briefing",
     updatedAt: ago(12 * 86_400_000),
@@ -599,7 +597,7 @@ export const miscHandlers: MockHandlers = {
       key,
       // The agent could only continue, not replay — the state the UI has to
       // tell the user about, and the one nothing else here exercises.
-      resumedWithoutHistory: thread.agentId !== "atlas-agent",
+      resumedWithoutHistory: thread.agentId !== "codex-acp",
     };
   },
   threads_delete: ({ threadId }): null => {
@@ -609,7 +607,7 @@ export const miscHandlers: MockHandlers = {
   },
   // Projects attached to a session (`session_projects.rs`). Keyed by the live
   // session id; a session with a history row keeps the list on the row. The
-  // fake agent takes a change from the next turn, as the native agent does.
+  // fake agent takes a change from the next turn, as an agent does.
   session_projects_list: ({ sessionId }): AttachedProject[] => sessionProjects(String(sessionId)),
   session_projects_attach: ({
     sessionId,
@@ -802,38 +800,6 @@ export const miscHandlers: MockHandlers = {
     return { needsReindex: previous?.dim !== next.dim };
   },
   force_reindex: nothing,
-
-  // ── the native agent's entitlement ──────────────────────────────────────
-  // `localOrg` is the honest answer for the fake project's local-only org,
-  // and it is the one state that needs no gateway to be plausible.
-  native_agent_entitlement: (): Entitlement => ({ state: "localOrg" }),
-  native_agent_refresh_models: (): NativeModelsRefresh => ({
-    // Stated providers, new models, several legacy ones in a provider and one
-    // model with no stated provider, so the picker's rail, "New" badge,
-    // Legacy fold ("N models") and agent-filed group all have something to
-    // show.
-    models: [
-      {
-        id: "gpt-5",
-        name: "GPT-5",
-        description: "The default for new sessions.",
-        provider: "openai",
-      },
-      { id: "gpt-5.5", name: "GPT-5.5", description: null, provider: "openai", is_new: true },
-      { id: "gpt-5-mini", name: "GPT-5 mini", description: null, provider: "openai" },
-      { id: "o3", name: "o3", description: null, provider: "openai", legacy: true },
-      { id: "o4-mini", name: "o4-mini", description: null, provider: "openai", legacy: true },
-      { id: "gpt-4.1", name: "GPT-4.1", description: null, provider: "openai", legacy: true },
-      { id: "claude-opus-5", name: "Claude Opus 5", provider: "anthropic", is_new: true },
-      { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "anthropic" },
-      { id: "claude-sonnet-4", name: "Claude Sonnet 4", provider: "anthropic", legacy: true },
-      { id: "gemini-3.6-pro", name: "Gemini 3.6 Pro", provider: "google" },
-      { id: "house-coder", name: "House coder", description: "A self-hosted model." },
-    ],
-    defaultModel: "gpt-5",
-    changed: false,
-    reconnected: false,
-  }),
 
   // ── leftover agent verbs ────────────────────────────────────────────────
   // Every one of these sits behind a menu item in the agent picker or the

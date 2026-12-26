@@ -76,7 +76,7 @@ skills-lock.json
 !docs/requests/*.md
 # The bundled `atlas-self-configure` skill's content — `include_str!`'d into
 # the binary at compile time (`commands/skills.rs`), so it has to ship from a
-# fresh clone the same way the vendored Atlas Agent prompts below do.
+# fresh clone.
 !src-tauri/resources/**/*.md
 # Third-party notices that travel with what we took from them (Apache-2.0
 # §4(d)), e.g. the Pierre syntax colours in the Atlas theme.
@@ -90,16 +90,6 @@ scripts/release-macos.sh
 # Stakpak session files
 .stakpak/session*
 
-# The vendored Atlas Agent engine is committed verbatim (#42). Without this, the
-# broad `*.md` rule above silently drops the engine's baked system prompts
-# (`core/*_prompt.md`), its guardian policy templates and its skill samples —
-# 35 paths, most of them `include_str!`d at compile time. The tree would build
-# from a working copy and fail from a fresh clone, which is the worst shape a
-# vendoring bug can take.
-!vendor/atlas-engine/**
-# ...except build output, if anyone ever builds in-tree there.
-vendor/atlas-engine/**/target/
-
 # design-sync (claude.ai/design)
 .ds-sync/
 ds-bundle/
@@ -107,7 +97,7 @@ ds-bundle/
 # Python bytecode.
 __pycache__/
 
-# Built by scripts/linux/build-bwrap.sh for the AppImage; never committed.
+# Sidecar binaries older Linux builds left here; never committed.
 src-tauri/binaries/
 
 # `bun run test:coverage` report

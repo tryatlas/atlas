@@ -31,10 +31,11 @@ Glossary of domain terms as this project uses them. Decisions with lasting conse
 ## Adjacent subsystems
 
 - **Project** — a folder opened in Atlas, tagged to an organisation and shown in the sidebar. The unit almost everything else is scoped to: the editor state, the file index, the git watcher, the knowledge base, the capture store. _Avoid: workspace._ The stored names still say `workspace` — `state.json`'s `workspaces` / `activeWorkspaceId`, the `workspace_id` columns in `sessions.db`, the `workspaceId` argument of the fileindex / recent-files / git-watch / mention commands and the events that carry it, the `"workspace"` mention tag, and the `workspace.*` keybinding action ids. Those are **storage keys**, not the concept: renaming one is a data migration that breaks existing installs, not a rename. Every such site carries a comment saying so.
-- **Atlas Agent** — the native agent: the single first-party agent that ships with Atlas rather than being installed from the Marketplace. Its engine was ported once from an Apache-2.0 project; it lives in this repo under `vendor/atlas-engine`, is Atlas's own, and is maintained by us (ADR-0003, ADR-0011). Exactly one native agent exists at a time; every other agent is an ACP agent. "Native agent" and "Atlas Agent" are synonyms. Its threads live in the same thread-metadata store as external agents', distinguished only by agent id, and that stored agent id is the literal string `"atlas-agent"` (`ATLAS_AGENT_ID` in Rust, `NATIVE_AGENT_ID` in TypeScript): a **storage key** every recorded thread resolves through. It was renamed once (ADR-0011) and the rows under the retired id were dropped rather than aliased; changing it again is a data migration, not a rename.
+- **Atlas Agent** — retired: the built-in agent Atlas shipped until ADR-0032. Its id, the literal string `"atlas-agent"` (`RETIRED_AGENT_ID` in TypeScript), stays readable in captured sessions and memory; nothing runs under it and nothing writes it. _Avoid: native agent._
+- **No agent** — what a session is on while the user has no agent installed (`NO_AGENT_ID`). Its composer does not send and its empty view suggests agents to install; it moves to the first one installed.
 - **Timeline / checkpoint** — the per-project observational record (`atlas-checkpoint`). Separate from the thread-metadata store; its importer may read CLIs' transcript files under its own contract, which the history model explicitly preserves.
 - **Marketplace / registry** — where agents are installed from; the installed-agents map is what import enumerates.
-- **Installed-agents map** — the one record of which ACP agents exist. Installing writes an entry, uninstalling removes it, and nothing else makes an agent runnable. A fresh install has an empty map and offers only the native agent. See ADR-0002.
+- **Installed-agents map** — the one record of which ACP agents exist. Installing writes an entry, uninstalling removes it, and nothing else makes an agent runnable. A fresh install has an empty map, and so no agent. See ADR-0002.
 - **Detection** — an agent found on the user's `PATH` that Atlas has _not_ installed. An offer, never a spawn candidate: **accepting a detection** is a user action that writes an installed-agents-map entry pointing at their own binary, downloading nothing. Finding a binary installs nothing by itself.
 
 ## Window layout
@@ -51,7 +52,7 @@ Glossary of domain terms as this project uses them. Decisions with lasting conse
 
 ## Shared memory domain
 
-**Shared memory** is the one record every agent on a project reads and writes, native and ACP alike, so that a second agent inherits what the first learned. It is Atlas-owned; no agent's private store is shared memory. It holds exactly seven kinds of entry (six decided 2026-09-17; preference added 2026-10-06):
+**Shared memory** is the one record every agent on a project reads and writes, so that a second agent inherits what the first learned. It is Atlas-owned; no agent's private store is shared memory. It holds exactly seven kinds of entry (six decided 2026-09-17; preference added 2026-10-06):
 
 - **Active plan** — the agent's own structured plan list. One per project; a newer plan replaces the older one, and a plan that is done or abandoned clears it.
 - **Decision** — a choice made and why. Keyed; a newer decision with the same key replaces the older one. Shown capped; never evicted.
@@ -75,7 +76,7 @@ Shared memory also records **session lifecycle** (session start and end, todo ad
 
 Terms that are _not_ shared memory: **capture** (raw transcripts, see Timeline), **knowledge notes** (user-written pages in the Knowledge panel), the project's **indexed documents** (derived from its files), and any agent's own memory files (`CLAUDE.md`, `AGENTS.md`, Claude's auto-memory directory). These may be _sources_ shared memory cites or imports, but an entry in them is not an entry in shared memory.
 
-Shared memory reaches an agent one way only: it **pulls** it through the **memory tool server**, the in-process MCP server Atlas hands every session that can take it (ADR-0010). Nothing is prepended to a user's message; the text goes to the agent exactly as typed. The server's **instructions** are the protocol — read first, write as you learn — and its tools are, in that order: **`memory_briefing`** (the first look of a session: preferences, working memory, the **durable index**, the **curated pack**, the **recent-session handoff** and the **handoff note**), **`memory_changes`** (what _other_ sessions recorded since this session's **last look**; it can wait up to 30 seconds for the next such write, and every other result says, as `changedSince`, when there is one), **`memory_search`** (the record plus the project's indexed documents), **`memory_get`**, **`memory_list`**, **`memory_history`** (every revision of one entry), **`memory_why`** (the recorded sessions behind a file or a commit), **`memory_remember`**, **`memory_feedback`** (useful, wrong or stale) and **`memory_forget`**. Every ACP agent, whatever it advertises, reaches the same server through the **stdio bridge**, the Atlas binary run as `atlas mcp-bridge`, its token in a private file and never in the MCP entry (ADR-0019, ADR-0020); only the in-process native agent gets it over HTTP.
+Shared memory reaches an agent one way only: it **pulls** it through the **memory tool server**, the in-process MCP server Atlas hands every session that can take it (ADR-0010). Nothing is prepended to a user's message; the text goes to the agent exactly as typed. The server's **instructions** are the protocol — read first, write as you learn — and its tools are, in that order: **`memory_briefing`** (the first look of a session: preferences, working memory, the **durable index**, the **curated pack**, the **recent-session handoff** and the **handoff note**), **`memory_changes`** (what _other_ sessions recorded since this session's **last look**; it can wait up to 30 seconds for the next such write, and every other result says, as `changedSince`, when there is one), **`memory_search`** (the record plus the project's indexed documents), **`memory_get`**, **`memory_list`**, **`memory_history`** (every revision of one entry), **`memory_why`** (the recorded sessions behind a file or a commit), **`memory_remember`**, **`memory_feedback`** (useful, wrong or stale) and **`memory_forget`**. Every ACP agent, whatever it advertises, reaches the same server through the **stdio bridge**, the Atlas binary run as `atlas mcp-bridge`, its token in a private file and never in the MCP entry (ADR-0019, ADR-0020).
 
 - The **durable index** is one capped line per durable entry, each kind's best up to its display cap, ranked by recency (two-week half-life), use count and confidence; `memory_get` expands a line. It lists shared-memory entries; it is not the index of project documents `memory_search` also searches.
 - The **curated pack** is the high-signal part of the project's foreign memory files (Claude's memory directory, `CLAUDE.md`, `AGENTS.md`), recency-ranked and budget-bounded. The **recent-session handoff** is the tail of the most recent other session in the scope, whichever agent ran it, read from capture (or, where capture was never enabled, from Atlas's own session transcripts) — never from an agent's own files.
@@ -83,30 +84,9 @@ Shared memory reaches an agent one way only: it **pulls** it through the **memor
 
 The **injected-context envelope** — `<atlas-memory>` … `</atlas-memory>` — is what Atlas _used to_ prepend. Every Atlas reader still strips it (`atlas_agent_transcript::strip_injected_context`): the Claude memory directory, capture transcripts, the session handoff, the chat's echoed prompts. Files written while Atlas pushed still carry it, and the loop it once caused (an agent saved Atlas's block into its own memory file and Atlas read the copy back in as a new fact) must stay closed.
 
-## Talking to a model (Atlas Agent)
+## UI actions
 
-- **Atlas gateway** — Atlas's own LLM broker (`docs/reference/atlas-ai-api.md`), an
-  OpenAI-Chat-Completions-compatible front door to Google Vertex. It is the _only_ provider the
-  native agent talks to: it holds the provider credentials, meters usage, and enforces the spend
-  cap, so no provider key is ever on the device. Not to be confused with **BYOK**, which is a
-  user's own key for a _non-native_ agent and is untouched by any of this.
-- **Wire dialect** — the request-and-response grammar a provider speaks. The engine was forked
-  speaking exactly one, the **Responses** dialect; the port authors a second, **Chat Completions**
-  against the gateway contract (`atlas_engine_api::atlas_chat`, spec D3). The two share the engine's
-  internal item and event vocabulary and nothing below it — different route, different body,
-  different stream grammar, different error table. A green suite on one says nothing about the
-  other.
-- **Spend cap** — the ceiling on what an account may spend, denominated in weighted tokens and
-  reserved _before_ the provider is called. A filled cap answers `402`, deliberately not `429`,
-  because stock SDKs auto-retry `429` and a monthly ceiling cannot clear for weeks.
-- **Disposition** — what the client should do about a gateway error, as decided from its status
-  and `error.code` (`atlas_engine_api::atlas_gateway`, spec D13): stop, wait a stated interval, refresh
-  the credential and try once, or retry cautiously. Deliberately not a boolean — "retryable"
-  collapses three behaviours the gateway keeps apart.
-
-## UI actions (Atlas Agent)
-
-- **UI action** — one request from Atlas Agent to do one thing in the Atlas window: open a file at a
+- **UI action** — one request from an agent to do one thing in the Atlas window: open a file at a
   line, open a diff or a settings section, show a panel, activate or close a tab, run a keybinding
   action, steer a chat composer, type a line into a terminal, or report what the window shows. Each
   is performed by the app and answered with a result the agent reads; an action the window never
@@ -115,16 +95,16 @@ The **injected-context envelope** — `<atlas-memory>` … `</atlas-memory>` —
   action: anything the agent does to files or shells through its own tools.
 - **UI tool server** — the second in-process tool server Atlas hands a session that carries UI
   control, beside the memory tool server (ADR-0010). Its tools are the only way an agent acts on the
-  window. Auto-approved because Atlas itself offers it; switched off for everyone by the user's
-  "Let Atlas Agent navigate the app" setting.
+  window. Auto-approved because Atlas itself offers it; switched off for everyone by
+  `agentUiNavigation`. No agent is offered it today (see UI control).
 - **Tool server host** — the one module that serves and offers Atlas's in-process tool servers
   (memory, UI, organisation, code). It owns what they share: the loopback listener, the session's
   one token, the session policy, the transport and the offer. Each server is a **tenant** of it,
   supplying only its name and path, its tools, the connections it is for and the setting that turns
   it on.
 - **UI control** — what a _connection_ carries to be offered the UI tool server: that its agent runs
-  inside the Atlas process, so Atlas vouches for what its tool calls may do. Today only the native
-  connection carries it. Like every other per-agent behaviour it is never decided by agent identity;
+  inside the Atlas process, so Atlas vouches for what its tool calls may do. No connection
+  carries it since ADR-0032. Like every other per-agent behaviour it is never decided by agent identity;
   letting an ACP agent act on the window would mean that connection carrying UI control, not a
   check on who it is. See ADR-0012.
 - **Project-scoped** — a UI action acts on the view of whichever project is active in the window,
@@ -137,7 +117,7 @@ The **injected-context envelope** — `<atlas-memory>` … `</atlas-memory>` —
   an editor with unsaved changes is refused the same way. These are refusals, not prompts: there is
   no override.
 
-## Organisation actions (Atlas Agent)
+## Organisation actions
 
 _Decided 2026-09-26. The cloud-side words are the server's own (its `CONTEXT.md`, §Session Artifacts), so the two glossaries do not drift._
 
@@ -150,65 +130,9 @@ _Decided 2026-09-26. The cloud-side words are the server's own (its `CONTEXT.md`
 - **Member** — a user in an organisation's roster, with exactly one **role**: `admin`, `product_owner`, `developer` or `member`. The member who created the organisation is an admin and also its **Owner**. On the recorded-work surface roles are flat: anyone who can see a Workspace can read, comment, resolve and search it. Admin is only for managing the organisation, its members and its Workspaces.
 - **Owner** — not a role: the one member who created the organisation, while they are still a member. They hold a role like anyone else (admin, as created) plus the powers no role grants — today, erasing recorded Sessions. The server refuses to remove the Owner or let them leave, and ownership cannot be transferred yet. The desktop learns who it is from the server's roster (`ownerId`) and marks that member Owner in the members list. _Avoid: owner as a fifth role._
 - **Chat** — the organisation's messaging: **conversations** (a _channel_, a _DM_ or a _group DM_), their messages, and **Spaces**. This is what "the teams API" meant. A **Space** belongs to a conversation and holds **pages**: canvases of nodes (note, text, shape, media, group) joined by edges. _Avoid: teams, workspace chat._
-- **Organisation tool server** — the third in-process tool server (after memory, ADR-0010, and UI, ADR-0012), `atlas_org`, through which Atlas Agent reads the organisation (recorded sessions, comments, members, conversations) and acts in it (posts, DMs, resolves comments, writes Space pages). Mounted on the same listener and the same per-session token as the other two; offered only to a connection that carries **organisation access** (a connection property, like UI control, never an agent-id check), switched by one setting, and only when the session's Project is cloud-bound. A tool call acts in the organisation the session's Project is bound to, never in whichever organisation the window is showing.
-- **Outward action** — a tool call that reaches another person: sending a message, creating a DM or channel, posting. An outward action asks the user first (allow once / allow for this session / reject — a message offers no "for this session"; ADR-0014 amendment), in the user's name, like a shell command. Its card is described before anything can be allowed: it shows "Preparing the approval…" with only Decline until the recipient and full body are known. Resolving a comment and creating a page are _not_ outward actions: visible, reversible, auto-approved with an audit row.
-- **Session report** — a prose summary Atlas Agent writes from a recorded session, plus the link to it on the timeline, sent as one chat message. It is written, not rendered: it is not a page and not a file.
-- **Clarifying question** — a structured question Atlas Agent puts to the user mid-turn, with options, when a request is ambiguous ("four comments match; which?"). Blocks the turn; rendered on the same question card ACP agents already use. A capability of Atlas Agent in every mode, not of the organisation tools alone.
+- **Organisation tool server** — the third in-process tool server (after memory, ADR-0010, and UI, ADR-0012), `atlas_org`, through which an agent reads the organisation (recorded sessions, comments, members, conversations) and acts in it (resolves comments, writes Space pages). Mounted on the same listener and the same per-session token as the other two; offered only to a connection that carries **organisation access** (a connection property, like UI control, never an agent-id check), switched by one setting, and only when the session's Project is cloud-bound. No connection carries organisation access since ADR-0032. A tool call acts in the organisation the session's Project is bound to, never in whichever organisation the window is showing.
+- **Outward action** — a tool call that reaches another person: sending a message, replying, creating a DM. Atlas offers none (removed in ADR-0032): each has to ask the user first, and an ACP connection cannot ask per tool. Resolving a comment and creating a page are _not_ outward actions: visible, reversible, audited.
 - **Member activity** — what an admin can ask for about a member: the recorded sessions, checkpoints, insertions, deletions and Atlas-recorded tokens attributed to that member over a window. Folded on the client from the recorded sessions; the server has no per-member metric. _Avoid: performance, productivity, code shipped_ — it counts what was recorded through Atlas and nothing else.
-
-## Engine licensing (Apache-2.0)
-
-`vendor/atlas-engine/` is Atlas's own engine, ported once from an **Apache-2.0** project (ADR-0003;
-renamed in ADR-0011 — the original project's name appears in this tree only where the licence
-requires it). Atlas's own code is **MIT** (`LICENSE`). The two do not merge: Apache-2.0 code
-stays Apache-2.0 however it is bundled, so its obligations travel with every build rather than
-being absorbed by Atlas's licence. `tests/vendor-licensing.test.ts` enforces what follows; the
-attribution work landed first (D11) so that the rename sweep was trivially compliant.
-
-- **Ship the licence and the notice (§4(a), §4(d)).** `vendor/atlas-engine/LICENSE` and
-  `vendor/atlas-engine/NOTICE` are bundled into the app at `Contents/Resources/licenses/`, alongside
-  Atlas's own. The obligation runs to _recipients_, so a file that only exists in the repo does
-  not discharge it. The NOTICE keeps its Ratatui lines even though the TUI is dropped — §4(d)
-  would permit removing them, simplicity favours leaving them — and travels **verbatim**,
-  including the U+00A0 non-breaking spaces its original authors put in it.
-
-- **Mark what you changed (§4(b)).** Every engine file Atlas modifies carries this line, first
-  line of the file, before any module docs:
-
-  ```
-  // Modified by Atlas from upstream OpenAI Codex (Apache-2.0). See CONTEXT.md.
-  ```
-
-  `<!-- … -->` in Markdown; a root `"$comment"` in JSON. Add it in the same commit as the edit —
-  the test compares every file against the fork commit's tree by blob hash, so it notices on
-  the next run either way. Since the ADR-0011 sweep touched nearly every file, nearly every
-  file carries it. Files with no comment syntax (insta snapshots, the compressed schema blobs,
-  images, fixtures read verbatim) are listed in `vendor/atlas-engine/ATLAS-CHANGES.md` instead,
-  which is the tree-level notice for them; the test holds those to that list.
-  _(Caveat: `core/config.schema.json` is generated by schemars, and regenerating it drops the
-  `$comment`. Re-add it if that ever happens.)_
-
-- **Never strip attribution (§4(c)).** Copyright and attribution notices inside engine sources
-  are **not** touched by rename sweeps. The rule is: rename product branding, keep attribution.
-  The ADR-0011 sweep was exactly the operation that could have violated this, which is why the
-  rule was written down before it ran; it protected the LICENSE, the NOTICE, the §4(b) notice
-  line, every URL and every OpenAI model id.
-
-- **Trademarks are a removal, not a preference (§6).** Apache-2.0 grants no trademark licence, so
-  the rebrand _must_ drop the original product's name and "OpenAI" as product-facing names —
-  including the baked system prompt and the catalog `instructions_template` strings that
-  self-identified as the original product.
-  Required by the licence, not merely by taste. **Done (#55).** Two prompts reach a shipped
-  turn — `models-manager/prompt.md` and `protocol/src/prompts/base_instructions/default.md` —
-  and both now say Atlas Agent. Their §4(b) notices are HTML comments on line 1, **stripped when
-  the file is read**: the notice must be in the file, and must not be in the model'''s context.
-  The model-specific GPT-5 prompts under `core/` are left untouched: Atlas'''s catalogue serves
-  no GPT-5 row, so they reach no user-facing surface, and §4(c) says leave what you do not need
-  to change.
-
-- **Atlas may claim its own modifications (§4).** Permitted, and it is not the same act as
-  stripping the original authors' — an added Atlas copyright line sits beside theirs, never replacing
-  it.
 
 ## Theming
 

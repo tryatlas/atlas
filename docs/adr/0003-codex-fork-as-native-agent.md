@@ -1,6 +1,6 @@
 # ADR-0003: A one-time port of Codex replaces the Cersei SDK as the native agent's engine
 
-**Status:** Accepted (2026-08-27). The names here predate ADR-0011, which renamed the engine to `vendor/atlas-engine` and its crates to `atlas-engine-*`.
+**Status:** Superseded by ADR-0032 (the native agent is removed). Was: Accepted (2026-08-27). The names here predate ADR-0011, which renamed the engine to `vendor/atlas-engine` and its crates to `atlas-engine-*`.
 
 ## Context
 
