@@ -1469,3 +1469,7 @@ reason = "The AI grant bar's Request button now opens the credits page instead o
 [[retired]]
 name = "code_review_completed"
 reason = "Sent by the old review command (commands/review.rs), removed with it."
+
+[[retired]]
+name = "outward_action_decided"
+reason = "The outward organisation actions it counted were removed with the built-in agent (ADR-0032)."
