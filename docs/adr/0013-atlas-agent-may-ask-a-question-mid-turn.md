@@ -1,6 +1,6 @@
 # ADR-0013: Atlas Agent may ask the user a question mid-turn
 
-**Status:** Accepted (2026-09-26)
+**Status:** Superseded by ADR-0032 (the native agent is removed). Was: Accepted (2026-09-26)
 
 ## Context
 
