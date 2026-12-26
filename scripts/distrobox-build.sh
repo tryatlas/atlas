@@ -27,8 +27,7 @@ BOX="${DISTROBOX_NAME:-atlas-ubuntu2404}"
 IMAGE="${DISTROBOX_IMAGE:-docker.io/library/ubuntu:24.04}"
 ARCH="$(uname -m)"
 case "$ARCH" in
-  x86_64) TRIPLE="x86_64-unknown-linux-gnu" ;;
-  aarch64) TRIPLE="aarch64-unknown-linux-gnu" ;;
+  x86_64 | aarch64) ;;
   *) echo "unsupported arch: $ARCH" >&2; exit 2 ;;
 esac
 
