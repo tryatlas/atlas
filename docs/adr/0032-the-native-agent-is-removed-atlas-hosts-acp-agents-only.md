@@ -38,10 +38,13 @@ the time that work needs.
 - **Atlas no longer calls the model gateway.** The entitlement check, the gateway model
   catalogue and its cache, and the gateway route of memory extraction are removed. Memory
   extraction runs on the provider the user configured, or not at all.
-- **Outward organisation actions are removed for now.** They asked the user before each tool
-  ran, which only the native connection could do; an ACP connection cannot ask per tool, so it
-  was never offered a server with such tools. Bringing them back needs a per-tool approval path
-  for ACP and is separate work.
+- **Outward organisation actions are removed for now.** `org_send` and `org_comment_reply` asked
+  the user before each call, which only the native connection could do: an ACP connection cannot
+  ask per tool. Bringing them back needs a per-tool approval path for ACP and is separate work.
+- **The UI and organisation tool servers stay, offered to no one.** Only the in-process
+  connection carried UI control and organisation access; an ACP connection carries neither, on
+  purpose (ADR-0012, ADR-0014). Offering either to a third-party agent is a permission decision
+  this ADR does not make. Their two settings are kept, out of the Settings window.
 - **Old `atlas-agent` threads are dropped from the thread list** by a thread-metadata migration,
   as ADR-0011's V3 step did for the id before it. Their transcripts were engine rollouts that
   only engine code could replay. The engine's home directory is left on disk untouched; Atlas

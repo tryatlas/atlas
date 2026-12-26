@@ -32,7 +32,7 @@ Each project has a lead, a summary, a status, a **Pillar** label and, where one 
 
 | project                         | pillar                    | holds                                                                                                     |
 | ------------------------------- | ------------------------- | --------------------------------------------------------------------------------------------------------- |
-| **Agents & ACP**                | 1 · Any agent             | the native engine, installed ACP agents, the agent store, MCP; milestone **Claude Code parity** (ATL-845) |
+| **Agents & ACP**                | 1 · Any agent             | installed ACP agents, the agent store, MCP; milestone **Claude Code parity** (ATL-845)    |
 | **AI Gateway & metering**       | 1 · Any agent             | model access, entitlements, metering, the catalogue, spend alarms, model runbooks                         |
 | **Atlas Sync/Project Unison**   | 2 · Timeline              | session capture, sync and the Timeline                                                                    |
 | **Atlas Shared Threads**        | 2 · Timeline              | live multiplayer agent threads                                                                            |

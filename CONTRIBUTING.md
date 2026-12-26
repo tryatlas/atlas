@@ -111,7 +111,7 @@ A husky pre-commit hook runs `lint-staged` (oxfmt + oxlint on staged files) plus
 
 The fake backend is never part of a build, and it switches itself off inside the Tauri window. It can't fake drag-and-drop from Finder or native window controls, and Chrome doesn't render exactly like the app's WebKit view. Check your change in `bun run dev:app` before opening the PR.
 
-If you're working on the **Claude Code** agent specifically, you also need the `claude` CLI on your `PATH`. The native Atlas agent needs nothing extra.
+If you're working on the **Claude Code** agent specifically, you also need the `claude` CLI on your `PATH`.
 
 `.env` is optional — copy `.env.example` only if you want to point telemetry at your own PostHog project. Left blank, telemetry is permanently inert.
 
@@ -375,11 +375,8 @@ ATLAS_CI_LINUX = "needed"
 | `needed`         | the ones that need Linux itself in the container, only when the plan has one |
 | `all`            | every one in the container (what `--linux` does)                             |
 
-The jobs that need Linux itself are `atlas-native-agent`, whose suites drive
-the engine's sandbox, and the app's Linux compile check. On Linux the sandbox
-is bubblewrap, landlock and seccomp; on a Mac it's seatbelt, which allows what
-landlock denies, so a macOS run can pass where Linux fails. Under `native` the
-summary names those jobs, and CI is what checks their Linux behaviour. A mode
+The job that needs Linux itself is the app's Linux compile check. Under `native`
+the summary names it, and CI is what runs it. A mode
 that wants the container stops with an error when no runtime is running; it
 never falls back to your machine.
 
@@ -411,9 +408,7 @@ live in Docker volumes, so only the first run is cold. Your checkout's own
   arch-specific code, and a run there is useful in its own right: Linux
   releases ship x86-64 builds, which no CI job tests.
 - **Linux hosts** already run the crate jobs natively. `--linux` still buys
-  CI's exact toolchain and Ubuntu userland, and installs bubblewrap for you.
-  On Linux, Docker needs AppArmor and seccomp relaxed for the sandbox, which
-  `ci:local` does per container.
+  CI's exact toolchain and Ubuntu userland.
 
 Volumes are named `atlas-ci-<hash>-*`. The build cache (`-cache`) is one per
 clone, shared by its worktrees, so a new worktree starts warm; `-node-modules`
@@ -463,9 +458,9 @@ anywhere — as does running from inside the crate's own directory, which is wha
 CI does:
 
 ```bash
-cargo test -p atlas-native-agent                          # the native agent
-cargo test -p atlas-native-agent --test engine_turn       # a single file
-cd crates/atlas-native-agent && cargo test                # same thing, from the crate
+cargo test -p atlas-agent-manager                         # one crate
+cargo test -p atlas-agent-manager --test sessions         # a single file
+cd crates/atlas-agent-manager && cargo test               # same thing, from the crate
 ```
 
 Run `bun run test:rust` from the repository root to test every crate and the

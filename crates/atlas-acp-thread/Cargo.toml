@@ -9,8 +9,8 @@ edition = "2021"
 # moved between 1.4 and 2.0.
 #
 # The pin's original justification — "nothing else links this crate" — expired.
-# Seven packages link it today: atlas-agent-manager, atlas-agent-servers,
-# atlas-agent-store, atlas-agent-delta, atlas-native-agent,
+# Six packages link it today: atlas-agent-manager, atlas-agent-servers,
+# atlas-agent-store, atlas-agent-delta,
 # atlas-thread-metadata, and src-tauri. So the pin no longer isolates anything;
 # it now FIXES the schema revision for everything downstream of this crate, and
 # moving it is a change to all seven. What keeps that tractable is that each

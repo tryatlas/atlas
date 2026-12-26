@@ -108,7 +108,7 @@ You don't have to read the raw transcript to get the context back: select a chec
 
 Atlas runs your agents as they are, and enriches what they see.
 
-Claude Code and Codex run as external subprocesses over [ACP](https://github.com/zed-industries/agent-client-protocol) and get the most support due to their popularity. Atlas Agent (the native one) runs in-process on its own engine.
+Claude Code and Codex run as external subprocesses over [ACP](https://github.com/zed-industries/agent-client-protocol) and get the most support due to their popularity.
 
 Atlas can also spawn any agent in the ACP registry (Cursor, OpenCode, Kilo Code, and more), pulling in each one's official binary automatically. All of them go through the same send path, so everything below applies to whichever one you pick.
 
@@ -138,7 +138,7 @@ Atlas never rewrites your prompt. Here is what reaches the agent, and how:
 
 | Capability           | Description                                                                                                                                                                          | Link                                                              |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| Multi-agent sessions | Claude Code, Codex, and Atlas's native agent, selectable per session and running in parallel across tabs. Sessions are independent of tabs, so switching never drops a run in flight | [Chat & Sessions](https://docs.tryatlas.cc/docs/product/chat)     |
+| Multi-agent sessions | Claude Code, Codex, and any other ACP agent, selectable per session and running in parallel across tabs. Sessions are independent of tabs, so switching never drops a run in flight | [Chat & Sessions](https://docs.tryatlas.cc/docs/product/chat)     |
 | Shared agent memory  | On-device semantic index (local embeddings, HNSW search) that every agent reads from and writes to                                                                                   | [Memory](https://docs.tryatlas.cc/docs/context/memory)            |
 | @ mentions           | Local resolution of files, folders, symbols, branches, commits, notes, skills, and past sessions                                                                                     | [Chat & Sessions](https://docs.tryatlas.cc/docs/product/chat)     |
 | Skills               | SKILL.md files scoped globally or per project, enabled per agent by symlinking into that agent's own skills directory                                                                | [Skills](https://docs.tryatlas.cc/docs/context/skills)            |
@@ -187,7 +187,7 @@ Grab the latest build from [tryatlas.cc](https://www.tryatlas.cc/) or the [relea
 
 ## Local by default
 
-- **Your code, notes, and sessions stay on your machine.** External agents talk to their own providers as they normally would; Atlas Agent runs through the Atlas gateway on your account.
+- **Your code, notes, and sessions stay on your machine.** Agents talk to their own providers as they normally would.
 - **Secrets are scrubbed before anything is written to disk.** Not before upload, before persistence.
 - **Captured sessions stay local.** The [Checkpoints](#checkpoints) record is written to `.atlas/sessions.db` and stays there. No account required, and nothing sent anywhere until you explicitly opt in to sync.
 - **Accounts are opt-in.** Sign in to create an organization and sync across devices and teammates.
@@ -198,7 +198,7 @@ Grab the latest build from [tryatlas.cc](https://www.tryatlas.cc/) or the [relea
 
 ## Build from source
 
-Agents such as Claude Code and Codex install from the ACP registry inside Atlas, so you don't need their CLIs. Atlas Agent needs a signed-in, synced organization.
+Agents such as Claude Code and Codex install from the ACP registry inside Atlas, so you don't need their CLIs.
 
 Requires **[Bun](https://bun.sh/)** and **Rust** (stable, via [rustup](https://rustup.rs/)), plus **Xcode Command Line Tools** on macOS or the **MSVC build tools** (Visual Studio Build Tools with the C++ workload) on Windows.
 

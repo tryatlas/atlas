@@ -77,35 +77,12 @@ the Atlas CLI.
 | `tryatlas_<ver>_<arch>.deb`                                  | system-wide, by `apt install ./…`                 | declared, from `scripts/linux/runtime-deps.sh`                          |
 | `tryatlas-<ver>-1.<arch>.rpm`                                | system-wide, by `dnf install ./…`                 | declared, plus every linked library read from the binary                |
 | `tryatlas-bin-<ver>-1-x86_64.pkg.tar.zst` and the AUR recipe | system-wide, by pacman                            | declared, from the same list                                            |
-| `tryatlas_<ver>_<arch>.AppImage`                             | nowhere; runs in place                            | must already be present, except bubblewrap, which it carries            |
-| `atlas-<ver>-linux-<arch>.tar.gz`                            | `install.sh`: `~/.local`, or `/usr/local` as root | must already be present; the installer warns when bubblewrap is missing |
+| `tryatlas_<ver>_<arch>.AppImage`                             | nowhere; runs in place                            | must already be present                                  |
+| `atlas-<ver>-linux-<arch>.tar.gz`                            | `install.sh`: `~/.local`, or `/usr/local` as root | must already be present                                  |
 
 `scripts/linux/runtime-deps.sh` is the one list of runtime dependencies, one row per
 capability in each family's names; `tests/linux-packaging.test.ts` keeps every package
 builder reading it.
-
-## The agent's sandbox: bubblewrap
-
-The native agent runs every command it executes inside the engine's Linux sandbox:
-seccomp in-process, and bubblewrap (`bwrap`) for the filesystem and network. Without a
-working bubblewrap, those commands fail. The packages depend on it; the AppImage carries
-a copy (`scripts/linux/build-bwrap.sh`), used only when the system has none.
-
-At engine start Atlas checks that bubblewrap can create the namespaces the sandbox needs,
-and logs a warning that says why when it cannot. The two usual causes:
-
-- **bubblewrap is not installed.** Install the distro's `bubblewrap` package.
-- **Unprivileged user namespaces are restricted.** Ubuntu 24.04 and later set
-  `kernel.apparmor_restrict_unprivileged_userns=1` and allow namespaces only to programs
-  with an AppArmor profile. The distro's `/usr/bin/bwrap` has one, so the deb and a
-  system-installed bubblewrap work; the AppImage's bundled copy does not, which is why
-  the system one is preferred. On distros that disable user namespaces outright
-  (`kernel.unprivileged_userns_clone=0`, or `user.max_user_namespaces=0`), the sandbox
-  cannot run at all.
-
-Known issue: on at least one Ubuntu 26.04 machine, stopping a turn does not stop a
-sandboxed command that is already running. See finding L1 in
-[`docs/qa/linux-smoke-matrix.md`](../qa/linux-smoke-matrix.md).
 
 ## CPU at idle
 
@@ -156,9 +133,9 @@ Every release carries two kinds of integrity evidence.
   `actions/attest-build-provenance`, tying it to the workflow run that built it. Anyone
   can check a download with:
 
-  ```bash
+```bash
   gh attestation verify tryatlas_0.4.2_amd64.deb --repo tryatlas/atlas
-  ```
+```
 
 - **GPG-signed rpms**, once the release key exists. `scripts/linux/sign-release.sh`
   signs each rpm in place; the public key ships on the release as
