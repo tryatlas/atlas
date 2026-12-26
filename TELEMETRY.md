@@ -637,16 +637,6 @@ Use of the organisation agent. Never the message. **Sent when:** A message is se
 
 No properties beyond the common ones.
 
-### org-actions
-
-#### `outward_action_decided`
-
-How often people let an agent act toward another person in their name. **Sent when:** An outward action's approval card is approved or denied. **By:** UI, through Rust.
-
-| Property   | Type                  | What it holds          |
-| ---------- | --------------------- | ---------------------- |
-| `decision` | `approved` / `denied` | What the user decided. |
-
 ### spaces
 
 #### `spaces_connected`

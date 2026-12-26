@@ -25,10 +25,8 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use atlas_artifacts::{
-    AnchorKind, Comment, EntryPayload, InboxPage, SessionBoardPage, SessionDetailPage,
-};
-use atlas_comms::wire::{ConversationKind, SessionReference};
+use atlas_artifacts::{Comment, EntryPayload, InboxPage, SessionBoardPage, SessionDetailPage};
+use atlas_comms::wire::ConversationKind;
 use atlas_comms::CommsError;
 
 use super::OrgScope;
@@ -251,20 +249,6 @@ pub struct CommentRef<'a> {
     pub comment_id: &'a str,
 }
 
-/// A reply about to be posted on a comment thread: under the thread's first
-/// comment (the server keeps replies one level deep), on that comment's
-/// anchor, as the caller. The body is exactly what will be stored, mentions
-/// already written as `<@user-id>`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NewReply<'a> {
-    /// The thread's first comment, which the reply hangs off.
-    pub root: CommentRef<'a>,
-    /// The root's anchor, copied: a reply sits where its thread does.
-    pub anchor_kind: AnchorKind,
-    pub anchor_id: &'a str,
-    pub body: &'a str,
-}
-
 /// A page about to be created at the root of a conversation's Space, as the
 /// caller. The name is exactly what the page will be called: trimmed, never
 /// empty, and within the contract's 200-unit bound.
@@ -274,36 +258,6 @@ pub struct NewPage<'a> {
     /// The conversation whose Space holds the page — one the caller is in.
     pub conversation_id: &'a str,
     pub name: &'a str,
-}
-
-/// A chat message about to be sent into a conversation, as the caller. The
-/// body is exactly what will be posted — mentions already written as
-/// `<@user-id>`, a recorded session's link already appended where its
-/// reference could not ride, within the contract's byte cap — and nothing is
-/// added to it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NewMessage<'a> {
-    pub org_id: &'a str,
-    /// The conversation it goes into — one the caller is in.
-    pub conversation_id: &'a str,
-    pub body: &'a str,
-    /// The **Session References** it carries: recorded sessions in
-    /// Workspaces chat said a message may reference
-    /// ([`OrganisationCloud::referenceable_workspaces`]). Empty for a plain
-    /// message.
-    pub artifact_refs: &'a [SessionReference],
-}
-
-/// A chat message handed to chat's socket: the id this client gave it, and
-/// the server's id for it once the server acknowledged it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SentMessage {
-    /// The id the send was written under; the server answers with it.
-    pub client_msg_id: String,
-    /// The server's id for the stored message, from its `ack`; `None` when no
-    /// `ack` arrived in time — the message is then still queued on chat's
-    /// socket, which resends it until the server takes it.
-    pub message_id: Option<String>,
 }
 
 /// Everything the organisation tools do remotely.
@@ -350,12 +304,6 @@ pub trait OrganisationCloud: Send + Sync {
         resolved: bool,
     ) -> CloudFuture<'a, Comment>;
 
-    /// Posts a reply on a thread as the caller, and answers the comment as the
-    /// server stored it. An **outward action** (ADR-0014): the server tells
-    /// the thread's first author (unless that is the caller) and everyone the
-    /// body mentions, so the tool that calls this is projected to ask first.
-    fn reply<'a>(&'a self, reply: NewReply<'a>) -> CloudFuture<'a, Comment>;
-
     /// One page of the recorded sessions on `org_id`'s board, most recently
     /// active first, narrowed to one Workspace and, when asked, the server's
     /// keyword search.
@@ -382,30 +330,4 @@ pub trait OrganisationCloud: Send + Sync {
     /// the call is audited. Like every chat call, refused with
     /// [`CloudError::ChatElsewhere`] while chat is not connected to `org_id`.
     fn create_page<'a>(&'a self, page: NewPage<'a>) -> CloudFuture<'a, String>;
-
-    /// The caller's DM with `user_id`, created when there is none, and
-    /// whether it was just created (the server answers an existing DM rather
-    /// than a second one). Refused with [`CloudError::ChatElsewhere`] while
-    /// chat is not connected to `org_id`.
-    fn dm_with<'a>(
-        &'a self,
-        org_id: &'a str,
-        user_id: &'a str,
-    ) -> CloudFuture<'a, (OrgConversation, bool)>;
-
-    /// The Workspaces a chat message in `org_id` may reference, by id: the
-    /// ones the organisation owns that are visible to all of it and not
-    /// archived (chat's `GET /workspaces`). Chat refuses a message whose
-    /// reference names any other — a restricted Workspace even to its own
-    /// members, since a channel is readable organisation-wide — and one such
-    /// reference refuses the whole message, so a sender asks this first.
-    /// Refused with [`CloudError::ChatElsewhere`] while chat is not connected
-    /// to `org_id`.
-    fn referenceable_workspaces<'a>(&'a self, org_id: &'a str) -> CloudFuture<'a, Vec<String>>;
-
-    /// Sends a chat message as the caller. An **outward action** (ADR-0014):
-    /// everyone in the conversation sees it and everyone it mentions is told,
-    /// so the tool that calls this is projected to ask first. Refused with
-    /// [`CloudError::ChatElsewhere`] while chat is not connected to `org_id`.
-    fn send<'a>(&'a self, message: NewMessage<'a>) -> CloudFuture<'a, SentMessage>;
 }

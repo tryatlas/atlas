@@ -7,8 +7,8 @@
 //! Atlas binary's own `mcp-bridge` forwarding to the loopback listener
 //! (ADR-0019), with the token in a private file the entry names, never in the
 //! entry itself: an adapter may put the entry on a command line (ADR-0020).
-//! The native agent, in this process, gets each as a StreamableHttp entry
-//! with the token in its header. The token is minted for the *request*,
+//! An agent in this process would get each as a StreamableHttp entry with the
+//! token in its header; there is none today (ADR-0032). The token is minted for the *request*,
 //! before a new session's id exists, and bound to the id once the agent
 //! answers; an offer that never binds is revoked. Each decision is logged,
 //! one line per tenant per session request.
@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use agent_client_protocol::schema::v1 as acp;
-use atlas_agent_servers::{AskFirst, SessionMcpOffer, SessionMcpRequest, SessionMcpServers};
+use atlas_agent_servers::{AdvertisedTools, SessionMcpOffer, SessionMcpRequest, SessionMcpServers};
 
 use super::host::ToolServerHost;
 use super::tenant::{OfferDecision, Tenant, Transport};
@@ -173,38 +173,6 @@ impl SessionOffers {
 }
 
 impl SessionMcpServers for SessionOffers {
-    /// A waiting outward call, described by the tenant that will answer it,
-    /// under the grant the session's token carries — so the card reads the
-    /// same organisation and Workspace the call acts in.
-    fn describe_call(
-        &self,
-        call: atlas_agent_servers::CallToApprove<'_>,
-    ) -> futures::future::BoxFuture<'static, Option<atlas_agent_servers::CallDescription>> {
-        let outward = self
-            .host
-            .tenant(call.server)
-            .and_then(Tenant::outward)
-            .cloned();
-        let grant = self
-            .host
-            .tokens()
-            .grant_for_session(&call.session_id.to_string());
-        let tool = call.tool.to_string();
-        let arguments = call.arguments.clone();
-        Box::pin(async move {
-            let (outward, grant) = (outward?, grant?);
-            outward.describe(grant, tool, arguments).await
-        })
-    }
-
-    /// An approved outward call, recorded where the tenant that answers it
-    /// checks for the user's approval (ADR-0014).
-    fn approved_call(&self, call: atlas_agent_servers::CallToApprove<'_>) {
-        if let Some(outward) = self.host.tenant(call.server).and_then(Tenant::outward) {
-            outward.approved(call);
-        }
-    }
-
     fn offer(&self, request: &SessionMcpRequest) -> SessionMcpOffer {
         let Decided {
             transport,
@@ -217,9 +185,8 @@ impl SessionMcpServers for SessionOffers {
             .map(ToString::to_string)
             .unwrap_or_default();
         let mut entries: Vec<(&str, String)> = Vec::new();
-        // The tenants' outward actions ask first (ADR-0014); the host
-        // declares them, the connection projects them.
-        let mut ask_first = AskFirst::none();
+        // What each server advertises, which is what gets pre-approved.
+        let mut advertised = AdvertisedTools::none();
         for (tenant, decision) in decisions {
             tracing::info!(
                 target: "atlas::tool_servers",
@@ -229,7 +196,7 @@ impl SessionMcpServers for SessionOffers {
             );
             if let (true, Some(url)) = (decision.includes(), self.host.url_at(tenant.path())) {
                 entries.push((tenant.name(), url));
-                ask_first = tenant.declare_ask_first(ask_first);
+                advertised = advertised.with(tenant.name(), tenant.tools());
             }
         }
         if entries.is_empty() {
@@ -289,7 +256,7 @@ impl SessionMcpServers for SessionOffers {
                 }
             }
         })
-        .asking_first(ask_first)
+        .advertising(advertised)
     }
 }
 

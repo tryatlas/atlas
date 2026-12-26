@@ -51,11 +51,6 @@ export interface UiEvents {
     /** What was done. Never the file's name or path. */
     action: "create_file" | "create_dir" | "rename" | "move" | "duplicate" | "copy" | "delete";
   };
-  /** How often people let an agent act toward another person in their name. Sent when: An outward action's approval card is approved or denied. */
-  outward_action_decided: {
-    /** What the user decided. */
-    decision: "approved" | "denied";
-  };
   /** Keyboard-first navigation: how often each mode is used. Sent when: The ⌘K command palette or ⌘P file search opens. */
   command_palette_opened: {
     /** ⌘K commands or ⌘P files. */

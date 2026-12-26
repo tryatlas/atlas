@@ -949,18 +949,6 @@ pub(crate) static EVENTS: &[EventDef] = &[
         properties: &[],
     },
     EventDef {
-        name: "outward_action_decided",
-        sender: Sender::Ui,
-        properties: &[
-            PropertyDef {
-                name: "decision",
-                ty: PropertyType::String,
-                values: &["approved", "denied"],
-                optional: false,
-            },
-        ],
-    },
-    EventDef {
         name: "spaces_connected",
         sender: Sender::Rust,
         properties: &[],

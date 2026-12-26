@@ -83,42 +83,6 @@ afterEach(() => {
 });
 
 describe("keys on the permission card", () => {
-  /// L7: the keys listen on the whole window, so an Enter meant for the
-  /// composer as an outward card appeared would have posted in the user's
-  /// name. Allow on that card is a click.
-  it("an outward card is never allowed by Enter or its digit", () => {
-    pending("atlas_org.org_send", "Message #general");
-    fireEvent.keyDown(window, { key: "Enter" });
-    fireEvent.keyDown(window, { key: "1" });
-    expect(respondPermission).not.toHaveBeenCalled();
-    expect(screen.queryByText("↵")).toBeNull();
-  });
-
-  /// Found in the live run: with Enter no longer taken as Allow, it fell
-  /// through to the composer, where Enter on an empty field is Stop — the
-  /// card was cancelled and the turn ended. The card keeps its keys.
-  it("an outward card's Enter and Allow digit never reach the composer", () => {
-    const composer = pendingAboveComposer("atlas_org.org_send", "Message #general");
-    const reached = vi.fn();
-    composer.addEventListener("keydown", reached);
-    expect(fireEvent.keyDown(composer, { key: "Enter" })).toBe(false);
-    expect(fireEvent.keyDown(composer, { key: "1" })).toBe(false);
-    expect(reached).not.toHaveBeenCalled();
-    expect(respondPermission).not.toHaveBeenCalled();
-  });
-
-  it("an outward card is allowed by a click, and declined by its digit", () => {
-    pending("atlas_org.org_send", "Message #general");
-    fireEvent.keyDown(window, { key: "2" });
-    expect(picked()).toEqual(["reject"]);
-  });
-
-  it("an outward card's Allow button still works", () => {
-    pending("atlas_org.org_send", "Message #general");
-    fireEvent.click(screen.getByText("Allow"));
-    expect(picked()).toEqual(["allow-once"]);
-  });
-
   /// The window handler steps aside only while the "tell the agent" field
   /// holds focus, which it knows by the ref the view forwards to its
   /// textarea. Lose that ref and typing "1" there would approve option 1.
@@ -133,7 +97,7 @@ describe("keys on the permission card", () => {
     expect(respondPermission).not.toHaveBeenCalled();
   });
 
-  it("any other card keeps Enter for Allow", () => {
+  it("Enter is Allow", () => {
     pending("shell", "rm -rf build");
     fireEvent.keyDown(window, { key: "Enter" });
     expect(picked()).toEqual(["allow-once"]);

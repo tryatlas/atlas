@@ -20,8 +20,8 @@ use tauri::{AppHandle, Manager};
 
 use super::cloud::{
     BoardQuery, Caller, CloudError, CloudFuture, CommentRef, CurrentSessionQuery, InboxQuery,
-    Member, NewMessage, NewPage, NewReply, OrgConversation, OrganisationCloud, PayloadRef,
-    RecordedSession, SentMessage, TimelineQuery,
+    Member, NewPage, OrgConversation, OrganisationCloud, PayloadRef, RecordedSession,
+    TimelineQuery,
 };
 use super::offers::SessionOrgs;
 use super::OrgScope;
@@ -259,27 +259,6 @@ impl OrganisationCloud for AppOrganisationCloud {
         })
     }
 
-    /// The comment route's create half through the Timeline's artifacts
-    /// client: `parent_id` the thread's root, the root's anchor, the body as
-    /// given. The server derives the author and the mentions.
-    fn reply<'a>(&'a self, reply: NewReply<'a>) -> CloudFuture<'a, atlas_artifacts::Comment> {
-        Box::pin(async move {
-            let artifacts = self.artifacts()?;
-            let at = atlas_artifacts::CommentTarget {
-                org_id: reply.root.org_id,
-                project_id: reply.root.workspace_id,
-                session_id: reply.root.session_id,
-            };
-            let new = atlas_artifacts::NewComment {
-                anchor_kind: reply.anchor_kind,
-                anchor_id: reply.anchor_id,
-                parent_id: Some(reply.root.comment_id),
-                body: reply.body,
-            };
-            Ok(artifacts.client.create_comment(at, new).await?)
-        })
-    }
-
     /// One board page through the Timeline's artifacts client, in the
     /// grant's Workspace, at the server's largest page so a scan spends as
     /// few requests (and minted tokens) as it can.
@@ -382,121 +361,6 @@ impl OrganisationCloud for AppOrganisationCloud {
             Ok(spaces
                 .create_page(page.org_id, page.conversation_id, &frame)
                 .await?)
-        })
-    }
-
-    fn dm_with<'a>(
-        &'a self,
-        org_id: &'a str,
-        user_id: &'a str,
-    ) -> CloudFuture<'a, (OrgConversation, bool)> {
-        self.open_dm(org_id, user_id)
-    }
-
-    fn referenceable_workspaces<'a>(&'a self, org_id: &'a str) -> CloudFuture<'a, Vec<String>> {
-        Box::pin(async move {
-            let comms = self.chat_in(org_id)?;
-            let list = comms.rest().workspaces(org_id).await?;
-            Ok(list.workspaces.into_iter().map(|w| w.id).collect())
-        })
-    }
-
-    fn send<'a>(&'a self, message: NewMessage<'a>) -> CloudFuture<'a, SentMessage> {
-        self.post(message)
-    }
-}
-
-/// How long a send waits for the server's `ack` before answering with the
-/// client's id alone. The socket keeps the message and resends it until the
-/// server takes it, so a slow `ack` is not a failed send.
-const ACK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
-
-impl AppOrganisationCloud {
-    /// Chat's one manager, when it is connected to `org_id` — the
-    /// organisation the user has chat open in — and why not otherwise.
-    fn chat_in(&self, org_id: &str) -> Result<atlas_comms::CommsManager, CloudError> {
-        let comms = crate::commands::comms::manager(&self.app).map_err(CloudError::Unavailable)?;
-        let chat_org = comms.org_id();
-        if chat_org.as_deref() != Some(org_id) {
-            return Err(CloudError::ChatElsewhere {
-                grant_org: org_id.to_string(),
-                chat_org,
-            });
-        }
-        Ok(comms)
-    }
-
-    /// `POST /conversations {kind: "dm", user_id}` through chat's REST client,
-    /// as the chat pane's "Message" does (`comms_create_dm`): the server
-    /// answers the DM that exists (200) or the one it just made (201).
-    fn open_dm<'a>(
-        &'a self,
-        org_id: &'a str,
-        user_id: &'a str,
-    ) -> CloudFuture<'a, (OrgConversation, bool)> {
-        Box::pin(async move {
-            let comms = self.chat_in(org_id)?;
-            let dm = comms.rest().create_dm(org_id, user_id).await?;
-            let c = dm.conversation;
-            let conversation = OrgConversation {
-                id: c.id,
-                kind: c.kind,
-                name: c.name,
-                member_ids: c.member_ids,
-                caller_is_member: true,
-            };
-            Ok((conversation, dm.created))
-        })
-    }
-
-    /// One `send` frame on chat's own socket, through the manager the chat
-    /// pane sends with (`comms_send`), so the message shows in the window as
-    /// the user's own and is resent across a reconnect like theirs — never a
-    /// second socket. There is no REST send. The `ack` names only the
-    /// client's id, the server's id and the sequence; the manager turns it
-    /// into the optimistic row's update, which is what this waits for, at
-    /// most [`ACK_WAIT`].
-    fn post<'a>(&'a self, message: NewMessage<'a>) -> CloudFuture<'a, SentMessage> {
-        Box::pin(async move {
-            let comms = self.chat_in(message.org_id)?;
-            // Subscribed before the frame is written, so the ack cannot be
-            // missed between the two.
-            let mut events = comms.subscribe();
-            let client_msg_id = comms.send(
-                message.conversation_id,
-                message.body.to_string(),
-                None,
-                Vec::new(),
-                message.artifact_refs.to_vec(),
-            )?;
-            let optimistic = atlas_comms::state::optimistic_id(&client_msg_id);
-            let acked = tokio::time::timeout(ACK_WAIT, async {
-                loop {
-                    match events.recv().await {
-                        Ok(envelope) => {
-                            if let atlas_comms::CommsEvent::MessageUpdated {
-                                replaced_id: Some(replaced),
-                                message,
-                                ..
-                            } = envelope.ev
-                            {
-                                if replaced == optimistic {
-                                    return Some(message.id);
-                                }
-                            }
-                        }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
-                    }
-                }
-            })
-            .await
-            .ok()
-            .flatten();
-            Ok(SentMessage {
-                client_msg_id,
-                message_id: acked,
-            })
         })
     }
 }

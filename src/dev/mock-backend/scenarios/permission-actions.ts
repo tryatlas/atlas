@@ -12,9 +12,6 @@ import {
   requestPermissionLongArgs,
   requestPermissionLongTitle,
   requestPermissionNext,
-  requestPermissionOutward,
-  requestPermissionOutwardMessage,
-  requestPermissionOutwardPreparing,
   requestPermissionPlan,
   requestPermissionQuestion,
   requestPermissionQuestionMulti,
@@ -25,7 +22,7 @@ export const permissionActions = {
   // `permission-modal.tsx`: a plain command, a long/multi-line one (as the
   // input, and as the title), the
   // ExitPlanMode review, Claude's AskUserQuestion bridge (single and
-  // multi-question), and the outward action's three cards (ADR-0014).
+  // multi-question).
   requestPermission,
   requestPermissionLongArgs,
   requestPermissionLongTitle,
@@ -34,9 +31,6 @@ export const permissionActions = {
   requestPermissionPlan,
   requestPermissionQuestion,
   requestPermissionQuestionMulti,
-  requestPermissionOutward,
-  requestPermissionOutwardMessage,
-  requestPermissionOutwardPreparing,
   // `session-elicitation.tsx`: a form (the dialog), a URL, and an
   // AskUserQuestion-shaped form (the question card with Decline).
   requestElicitationForm,

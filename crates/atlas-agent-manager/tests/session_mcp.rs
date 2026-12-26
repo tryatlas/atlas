@@ -10,7 +10,7 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::schema::v1 as acp;
-use atlas_agent_servers::{AskFirst, SessionMcpOffer, SessionMcpRequest, SessionMcpServers};
+use atlas_agent_servers::{AdvertisedTools, SessionMcpOffer, SessionMcpRequest, SessionMcpServers};
 use serde_json::json;
 
 use support::custom;
@@ -45,15 +45,15 @@ impl SessionMcpServers for TokenOffering {
                 .unwrap()
                 .push((token, session.map(std::string::ToString::to_string)));
         })
-        .asking_first(memory_tools())
+        .advertising(memory_tools())
     }
 }
 
 /// The one tool the offered server advertises: only it is pre-approved, never
 /// the whole server (`mcp__atlas_memory`), which a user's own server of the
 /// same name would inherit.
-fn memory_tools() -> AskFirst {
-    AskFirst::none().advertising("atlas_memory", &["memory_search"])
+fn memory_tools() -> AdvertisedTools {
+    AdvertisedTools::none().with("atlas_memory", &["memory_search"])
 }
 
 fn http_capable(extra: serde_json::Value) -> serde_json::Value {
@@ -179,7 +179,7 @@ impl SessionMcpServers for BridgeOffering {
                 "/private/atlas/mcp-bridge/l/t.token".into(),
             ]),
         );
-        SessionMcpOffer::new(vec![server], |_| {}).asking_first(memory_tools())
+        SessionMcpOffer::new(vec![server], |_| {}).advertising(memory_tools())
     }
 }
 

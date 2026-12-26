@@ -256,12 +256,12 @@ impl SessionDirectories {
     pub fn into_new_session_request(
         self,
         mcp_servers: Vec<acp::McpServer>,
-        ask_first: &crate::session_mcp::AskFirst,
+        advertised: &crate::session_mcp::AdvertisedTools,
     ) -> acp::NewSessionRequest {
         let mut request = acp::NewSessionRequest::new(self.cwd);
         request.meta = Some(crate::session_mcp::claude_code_meta(
             &mcp_servers,
-            ask_first,
+            advertised,
         ));
         request.mcp_servers = mcp_servers;
         if !self.additional_directories.is_empty() {

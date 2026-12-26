@@ -1220,22 +1220,6 @@ sender = "rust"
 when = "A message is sent to the organisation agent."
 description = "Use of the organisation agent. Never the message."
 
-# ═══ org-actions ═════════════════════════════════════════════════════════════
-
-[[event]]
-name = "outward_action_decided"
-feature = "org-actions"
-sender = "ui"
-when = "An outward action's approval card is approved or denied."
-description = "How often people let an agent act toward another person in their name."
-
-[[property]]
-event = "outward_action_decided"
-name = "decision"
-type = "string"
-values = ["approved", "denied"]
-description = "What the user decided."
-
 # ═══ spaces ══════════════════════════════════════════════════════════════════
 
 [[event]]
@@ -1459,6 +1443,10 @@ values = ["terminal", "session", "atlas-sign-in", "agent-sign-in", "chat-convers
 description = "The kind of thing the notification points at, never which one."
 
 # ═══ exemptions ══════════════════════════════════════════════════════════════
+
+[[exemption]]
+feature = "org-actions"
+reason = "Log rows for the organisation tool server; no agent is offered it today (ADR-0032)."
 
 [[exemption]]
 feature = "monitor"
