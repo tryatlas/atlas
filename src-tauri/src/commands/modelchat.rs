@@ -437,7 +437,15 @@ fn fallback_models(provider: &str) -> Vec<&'static str> {
             "anthropic/claude-sonnet-4.6",
             "openai/gpt-5.5",
         ],
-        "aigrow" => vec!["claude-haiku-5.5", "claude-sonnet-5.5", "gpt-6.2-sol"],
+        "aigrow" => vec![
+            "claude-haiku-5.5",
+            "claude-sonnet-5.6",
+            "claude-sonnet-5.5",
+            "claude-opus-5.6",
+            "gpt-6.3-astra",
+            "gpt-6.2-sol",
+            "glm-5.4",
+        ],
         _ => vec![],
     }
 }
@@ -804,7 +812,15 @@ mod tests {
         let models = fallback_models("aigrow");
         assert_eq!(
             models,
-            vec!["claude-haiku-5.5", "claude-sonnet-5.5", "gpt-6.2-sol"]
+            vec![
+                "claude-haiku-5.5",
+                "claude-sonnet-5.6",
+                "claude-sonnet-5.5",
+                "claude-opus-5.6",
+                "gpt-6.3-astra",
+                "gpt-6.2-sol",
+                "glm-5.4",
+            ]
         );
     }
 }
