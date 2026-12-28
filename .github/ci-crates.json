@@ -54,6 +54,10 @@
     "cross": true
   },
   {
+    "crate": "atlas-endpoints",
+    "clippy": true
+  },
+  {
     "crate": "atlas-checkpoint",
     "clippy": true
   },

@@ -367,6 +367,7 @@ dependencies = [
  "atlas-checkpoint",
  "atlas-comms",
  "atlas-embed",
+ "atlas-endpoints",
  "atlas-fs",
  "atlas-gh",
  "atlas-git",
@@ -572,6 +573,7 @@ dependencies = [
 name = "atlas-artifacts"
 version = "0.1.0"
 dependencies = [
+ "atlas-endpoints",
  "futures-util",
  "reqwest",
  "serde",
@@ -610,6 +612,7 @@ dependencies = [
 name = "atlas-comms"
 version = "0.1.0"
 dependencies = [
+ "atlas-endpoints",
  "base64 0.23.1",
  "futures-util",
  "reqwest",
@@ -637,6 +640,16 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokenizers",
+]
+
+[[package]]
+name = "atlas-endpoints"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tracing",
+ "url",
 ]
 
 [[package]]
@@ -751,6 +764,7 @@ version = "0.1.0"
 dependencies = [
  "atlas-agent-wire",
  "atlas-artifacts",
+ "atlas-endpoints",
  "atlas-redact",
  "chrono",
  "futures-util",
