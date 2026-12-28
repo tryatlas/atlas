@@ -24,6 +24,7 @@ wouldn't surface it: a ban with no exit, or a decision whose rule isn't in its t
 | tokens, type/radius/elevation/z-index/motion scales, primitives             | `docs/reference/design-system.md`                                                                                |
 | theme keys, theme import, icon themes, config, keybindings                  | `docs/reference/`                                                                                                |
 | Linux packages, supported distros, release signing                          | `docs/reference/linux-support.md`                                                                                |
+| what a self-hosted server is, has and expects of the app                    | `docs/client-contract.md` in `tryatlas/community`, ADR-0033                                                                    |
 | the browser mock backend                                                    | `src/dev/mock-backend/README.md`                                                                                 |
 | what a contract suite guards, and why nothing else can                      | that suite's docblock in `tests/`                                                                                |
 | what the web app, the org agent (Atlas), ROI or RC do; their wire contracts | `../server/docs/api/` (pull first)                                                                               |
