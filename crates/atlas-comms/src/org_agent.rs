@@ -26,7 +26,7 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use crate::conn::{ticket_request, ExitReason};
 use crate::rest::RestClient;
-use crate::{agent_base, ws_scheme, CommsError, TokenSource};
+use crate::{ws_scheme, CommsError, TokenSource};
 
 /// The web's keepalive (`lib/atlas/socket.ts`): the Workers runtime drops an
 /// idle socket, and a `ping` is answered `pong` without waking anything.
@@ -161,7 +161,6 @@ struct Slot {
 
 struct Inner {
     tokens: Arc<dyn TokenSource>,
-    base: String,
     rest: RestClient,
     events: broadcast::Sender<AgentEnvelope>,
     current: Mutex<Option<Arc<Slot>>>,
@@ -177,18 +176,11 @@ pub struct OrgAgentManager {
 
 impl OrgAgentManager {
     pub fn new(tokens: Arc<dyn TokenSource>) -> Self {
-        Self::with_base(tokens, agent_base())
-    }
-
-    /// Against another host: a local server, or a test's.
-    pub fn with_base(tokens: Arc<dyn TokenSource>, base: String) -> Self {
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
-        let base = base.trim_end_matches('/').to_string();
         Self {
             inner: Arc::new(Inner {
-                rest: RestClient::new(base.clone(), tokens.clone()),
+                rest: RestClient::agent(tokens.clone()),
                 tokens,
-                base,
                 events,
                 current: Mutex::new(None),
                 epoch: AtomicU64::new(0),
@@ -360,8 +352,8 @@ impl OrgAgentManager {
 
     /// One dial-to-close cycle: why it ended, and whether it ever opened.
     async fn attempt_once(&self, slot: &Arc<Slot>) -> (ExitReason, bool) {
-        let token = match self.inner.tokens.mint().await {
-            Ok(t) => t,
+        let access = match self.inner.tokens.mint().await {
+            Ok(access) => access,
             Err(CommsError::Token(e)) => {
                 // No credential at all (signed out mid-flight): a verdict.
                 tracing::warn!(target: "atlas_comms::org_agent", "no token: {e}");
@@ -372,7 +364,8 @@ impl OrgAgentManager {
                 return (ExitReason::Transport("mint".into()), false);
             }
         };
-        let request = match ticket_request(socket_url_at(&self.inner.base, &slot.org_id), &token) {
+        let url = socket_url_at(&access.endpoints.agent, &slot.org_id);
+        let request = match ticket_request(url, &access.token) {
             Ok(r) => r,
             Err(e) => {
                 tracing::error!(target: "atlas_comms::org_agent", "bad request: {e}");
@@ -459,11 +452,12 @@ mod tests {
     use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
     use tokio_tungstenite::tungstenite::http::HeaderValue;
 
-    struct Fixed(&'static str);
+    /// One token, for the server at this base.
+    struct Fixed(&'static str, String);
     impl TokenSource for Fixed {
-        fn mint(&self) -> Pin<Box<dyn Future<Output = crate::Result<String>> + Send + '_>> {
-            let t = self.0.to_string();
-            Box::pin(async move { Ok(t) })
+        fn mint(&self) -> Pin<Box<dyn Future<Output = crate::Result<crate::Access>> + Send + '_>> {
+            let endpoints = Arc::new(atlas_endpoints::Endpoints::stub(&self.1));
+            Box::pin(async move { Ok(crate::Access::new(endpoints, self.0)) })
         }
     }
 
@@ -570,7 +564,7 @@ mod tests {
 
     #[test]
     fn nothing_is_sent_without_a_socket() {
-        let mgr = OrgAgentManager::with_base(Arc::new(Fixed("t")), "http://127.0.0.1:9".into());
+        let mgr = OrgAgentManager::new(Arc::new(Fixed("t", "http://127.0.0.1:9".into())));
         assert!(!mgr.send("{\"t\":\"ping\"}".into()));
         assert_eq!(mgr.status().2, AgentConnState::Disconnected);
     }
@@ -669,7 +663,7 @@ mod tests {
     #[tokio::test]
     async fn dials_with_the_ticket_relays_frames_and_sends() {
         let (base, mut seen) = serve(100, None).await;
-        let mgr = OrgAgentManager::with_base(Arc::new(Fixed("jwt-1")), base);
+        let mgr = OrgAgentManager::new(Arc::new(Fixed("jwt-1", base)));
         let mut rx = mgr.subscribe();
         mgr.set_target(Some("org_a".into()));
         let open = next_where(&mut rx, is_state(AgentConnState::Open)).await;
@@ -695,7 +689,7 @@ mod tests {
     #[tokio::test]
     async fn a_dropped_socket_redials_and_announces_open_again() {
         let (base, _seen) = serve(1, None).await;
-        let mgr = OrgAgentManager::with_base(Arc::new(Fixed("jwt")), base);
+        let mgr = OrgAgentManager::new(Arc::new(Fixed("jwt", base)));
         let mut rx = mgr.subscribe();
         mgr.set_target(Some("org_a".into()));
         next_where(&mut rx, is_state(AgentConnState::Open)).await;
@@ -708,7 +702,7 @@ mod tests {
     #[tokio::test]
     async fn a_revoked_socket_stops_dialling_until_asked() {
         let (base, mut seen) = serve(1, Some(1008)).await;
-        let mgr = OrgAgentManager::with_base(Arc::new(Fixed("jwt")), base);
+        let mgr = OrgAgentManager::new(Arc::new(Fixed("jwt", base)));
         let mut rx = mgr.subscribe();
         mgr.set_target(Some("org_a".into()));
         next_where(&mut rx, is_state(AgentConnState::Open)).await;
@@ -727,7 +721,7 @@ mod tests {
     #[tokio::test]
     async fn retargeting_moves_the_epoch_and_the_same_org_keeps_the_socket() {
         let (base, mut seen) = serve(100, None).await;
-        let mgr = OrgAgentManager::with_base(Arc::new(Fixed("jwt")), base);
+        let mgr = OrgAgentManager::new(Arc::new(Fixed("jwt", base)));
         let mut rx = mgr.subscribe();
         mgr.set_target(Some("org_a".into()));
         let first = next_where(&mut rx, is_state(AgentConnState::Open)).await;
@@ -752,7 +746,7 @@ mod tests {
 
     #[tokio::test]
     async fn rest_refuses_an_unknown_door_before_any_request() {
-        let mgr = OrgAgentManager::with_base(Arc::new(Fixed("jwt")), "http://127.0.0.1:9".into());
+        let mgr = OrgAgentManager::new(Arc::new(Fixed("jwt", "http://127.0.0.1:9".into())));
         mgr.set_target(None);
         let err = mgr.rest("GET", "/ws", None).await.unwrap_err();
         assert!(matches!(err, CommsError::Protocol(_)));

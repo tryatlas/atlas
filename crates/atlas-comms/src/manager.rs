@@ -29,7 +29,7 @@ use crate::wire::{
     ClientFrame, Message, ReactionRow, ServerFrame, SessionReference, CHAT_TYPING_INTERVAL_MS,
 };
 use crate::CommsError;
-use crate::{chat_base, socket_url, OrgTarget, TokenSource};
+use crate::{socket_url, OrgTarget, TokenSource};
 
 const RECONNECT_BASE_MS: u64 = 1_000;
 const RECONNECT_MAX_MS: u64 = 30_000;
@@ -140,7 +140,7 @@ impl CommsManager {
                 state: Mutex::new(ChatState::default()),
                 pending: Mutex::new(HashMap::new()),
                 store: Mutex::new(store),
-                rest: RestClient::new(chat_base(), tokens.clone()),
+                rest: RestClient::chat(tokens.clone()),
                 tokens,
                 events,
                 target: Mutex::new(None),
@@ -466,8 +466,8 @@ impl CommsManager {
     /// attempt with nothing to do.
     async fn attempt_once(&self, session: &Session) -> ExitReason {
         let generation = session.generation;
-        let token = match self.inner.tokens.mint().await {
-            Ok(t) => t,
+        let access = match self.inner.tokens.mint().await {
+            Ok(access) => access,
             // Never reached the token endpoint. That is a transport failure and
             // must back off forever, NOT retire the session: a laptop changing
             // network fails its mint for a few seconds, and reading that as an
@@ -501,8 +501,8 @@ impl CommsManager {
             return ExitReason::Closed;
         }
 
-        let url = socket_url(&session.org_id);
-        tokio::spawn(conn::run(url, token, watermark, out_rx, ev_tx));
+        let url = socket_url(&access, &session.org_id);
+        tokio::spawn(conn::run(url, access.token, watermark, out_rx, ev_tx));
 
         // The replay between `hello` and `resumed` is applied quietly.
         self.begin_quiet(generation);
@@ -1965,8 +1965,9 @@ mod tests {
     impl TokenSource for NoToken {
         fn mint(
             &self,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::Result<String>> + Send + '_>>
-        {
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = crate::Result<crate::Access>> + Send + '_>,
+        > {
             Box::pin(async { Err(crate::CommsError::Token("test".into())) })
         }
     }
@@ -1976,8 +1977,9 @@ mod tests {
     impl TokenSource for UnreachableToken {
         fn mint(
             &self,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::Result<String>> + Send + '_>>
-        {
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = crate::Result<crate::Access>> + Send + '_>,
+        > {
             Box::pin(async { Err(crate::CommsError::Transport("no route to host".into())) })
         }
     }

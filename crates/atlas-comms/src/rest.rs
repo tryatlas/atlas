@@ -15,15 +15,26 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CommsError, Result};
 use crate::wire::{Attachment, Conversation, Message, Pin, ReactionRow, ReadState};
-use crate::TokenSource;
+use atlas_endpoints::Endpoints;
+
+use crate::{Access, TokenSource};
 
 pub struct RestClient {
     http: reqwest::Client,
-    base: String,
+    /// Which of the server's services this client speaks to.
+    service: fn(&Endpoints) -> &str,
     tokens: Arc<dyn TokenSource>,
-    /// The last token minted and when; see [`RestClient::token`].
-    cached: std::sync::Mutex<Option<(String, std::time::Instant)>>,
+    /// The last token minted and when; see [`RestClient::access`].
+    cached: std::sync::Mutex<Option<Cached>>,
     token_epoch: std::sync::atomic::AtomicU64,
+}
+
+/// A minted token, the credential it came from ([`TokenSource::credential`]),
+/// and when.
+struct Cached {
+    access: Access,
+    credential: u64,
+    minted: std::time::Instant,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -119,10 +130,20 @@ pub struct ConversationPatch {
 const TOKEN_REUSE: std::time::Duration = std::time::Duration::from_secs(240);
 
 impl RestClient {
-    pub fn new(base: String, tokens: Arc<dyn TokenSource>) -> Self {
+    /// Team chat, calls and Spaces.
+    pub fn chat(tokens: Arc<dyn TokenSource>) -> Self {
+        Self::new(|at| &at.chat, tokens)
+    }
+
+    /// The Organisation's agent.
+    pub fn agent(tokens: Arc<dyn TokenSource>) -> Self {
+        Self::new(|at| &at.agent, tokens)
+    }
+
+    fn new(service: fn(&Endpoints) -> &str, tokens: Arc<dyn TokenSource>) -> Self {
         Self {
             http: reqwest::Client::new(),
-            base,
+            service,
             tokens,
             cached: std::sync::Mutex::new(None),
             token_epoch: std::sync::atomic::AtomicU64::new(0),
@@ -133,29 +154,35 @@ impl RestClient {
     /// call — each mint is a `GET /token` against the auth server, which
     /// rate-limits it, and a busy chat panel alongside a Cloud Timeline was
     /// enough to exhaust the limit for every other caller too.
-    async fn token(&self) -> Result<String> {
+    async fn access(&self) -> Result<Access> {
         let epoch = self.token_epoch.load(std::sync::atomic::Ordering::SeqCst);
+        let credential = self.tokens.credential();
         {
             let cached = self
                 .cached
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some((token, minted)) = cached.as_ref() {
-                if minted.elapsed() < TOKEN_REUSE {
-                    return Ok(token.clone());
+            if let Some(held) = cached.as_ref() {
+                if held.credential == credential && held.minted.elapsed() < TOKEN_REUSE {
+                    return Ok(held.access.clone());
                 }
             }
         }
-        let token = self.tokens.mint().await?;
+        let access = self.tokens.mint().await?;
+        let changed = self.tokens.credential() != credential;
         let mut cached = self
             .cached
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.token_epoch.load(std::sync::atomic::Ordering::SeqCst) != epoch {
+        if changed || self.token_epoch.load(std::sync::atomic::Ordering::SeqCst) != epoch {
             return Err(CommsError::Unauthorized);
         }
-        *cached = Some((token.clone(), std::time::Instant::now()));
-        Ok(token)
+        *cached = Some(Cached {
+            access: access.clone(),
+            credential,
+            minted: std::time::Instant::now(),
+        });
+        Ok(access)
     }
 
     /// Drop the cached token on a `401`/`403`, so a rejected one is never reused.
@@ -195,10 +222,10 @@ impl RestClient {
         body: Option<serde_json::Value>,
         timeout: Option<std::time::Duration>,
     ) -> Result<reqwest::Response> {
-        let token = self.token().await?;
+        let access = self.access().await?;
         let sep = if path.contains('?') { '&' } else { '?' };
-        let url = format!("{}{path}{sep}org={org}", self.base);
-        let mut req = self.http.request(method, url).bearer_auth(token);
+        let url = format!("{}{path}{sep}org={org}", (self.service)(&access.endpoints));
+        let mut req = self.http.request(method, url).bearer_auth(&access.token);
         if let Some(timeout) = timeout {
             req = req.timeout(timeout);
         }
@@ -702,16 +729,20 @@ impl RestClient {
     /// resolved against the recordings route itself), so it is made absolute
     /// here — nothing downstream should ever see a URL reqwest cannot GET.
     pub async fn call_recordings(&self, org: &str, call_id: &str) -> Result<RecordingsResponse> {
-        let mut out: RecordingsResponse = self
-            .json(
+        let res = Self::check(
+            self.request(
                 reqwest::Method::GET,
                 &format!("/calls/{call_id}/recordings"),
                 org,
                 None,
             )
-            .await?;
-        let route = reqwest::Url::parse(&format!("{}/calls/{call_id}/recordings", self.base))
-            .map_err(|e| CommsError::Protocol(format!("bad recordings base: {e}")))?;
+            .await?,
+        )
+        .await?;
+        // The route that answered, which is the server this call was made to
+        // whatever the account has done since.
+        let route = res.url().clone();
+        let mut out: RecordingsResponse = res.json().await?;
         for track in &mut out.tracks {
             if let Ok(abs) = route.join(&track.url) {
                 track.url = abs.to_string();
@@ -781,15 +812,15 @@ impl RestClient {
         part_number: u32,
         bytes: Vec<u8>,
     ) -> Result<UploadedPart> {
-        let token = self.tokens.mint().await?;
+        let access = self.tokens.mint().await?;
         let url = format!(
             "{}/files/uploads/{file_id}/parts/{part_number}?org={org}",
-            self.base
+            (self.service)(&access.endpoints)
         );
         let res = self
             .http
             .put(url)
-            .bearer_auth(token)
+            .bearer_auth(&access.token)
             .header(reqwest::header::CONTENT_LENGTH, bytes.len())
             .body(bytes)
             // A 32 MiB part on a poor connection is not a 20-second request.
@@ -953,15 +984,15 @@ impl RestClient {
         mime: &str,
         bytes: Vec<u8>,
     ) -> Result<()> {
-        let token = self.tokens.mint().await?;
+        let access = self.tokens.mint().await?;
         let url = format!(
             "{}/spaces/media/{content_hash}?conv={conv_id}&org={org}",
-            self.base
+            (self.service)(&access.endpoints)
         );
         let res = self
             .http
             .put(url)
-            .bearer_auth(token)
+            .bearer_auth(&access.token)
             .header(reqwest::header::CONTENT_TYPE, mime)
             .timeout(std::time::Duration::from_secs(300))
             .body(bytes)
@@ -999,6 +1030,10 @@ impl RestClient {
 mod call_tests {
     use super::*;
 
+    fn stub(base: &str, token: impl Into<String>) -> Access {
+        Access::new(Arc::new(Endpoints::stub(base)), token)
+    }
+
     struct ChangingToken {
         account: std::sync::atomic::AtomicUsize,
         pause_first: std::sync::atomic::AtomicBool,
@@ -1009,7 +1044,7 @@ mod call_tests {
     impl TokenSource for ChangingToken {
         fn mint(
             &self,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send + '_>>
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Access>> + Send + '_>>
         {
             Box::pin(async move {
                 let account = self.account.load(std::sync::atomic::Ordering::SeqCst);
@@ -1020,7 +1055,7 @@ mod call_tests {
                     self.entered.notify_one();
                     self.release.notified().await;
                 }
-                Ok(format!("account-{account}"))
+                Ok(stub("http://unused", format!("account-{account}")))
             })
         }
     }
@@ -1034,10 +1069,10 @@ mod call_tests {
             entered: tokio::sync::Notify::new(),
             release: tokio::sync::Notify::new(),
         });
-        let client = Arc::new(RestClient::new("http://unused".to_string(), source.clone()));
+        let client = Arc::new(RestClient::chat(source.clone()));
         let first = tokio::spawn({
             let client = client.clone();
-            async move { client.token().await }
+            async move { client.access().await }
         });
         source.entered.notified().await;
         source.account.store(2, Ordering::SeqCst);
@@ -1047,24 +1082,25 @@ mod call_tests {
             first.await.unwrap(),
             Err(CommsError::Unauthorized)
         ));
-        assert_eq!(client.token().await.unwrap(), "account-2");
+        assert_eq!(client.access().await.unwrap().token, "account-2");
         source.account.store(3, Ordering::SeqCst);
         assert_eq!(
-            client.token().await.unwrap(),
+            client.access().await.unwrap().token,
             "account-2",
             "the cache still avoids needless token mints"
         );
         client.invalidate_token();
-        assert_eq!(client.token().await.unwrap(), "account-3");
+        assert_eq!(client.access().await.unwrap().token, "account-3");
     }
 
-    struct Token;
+    /// A token for the server at this base.
+    struct Token(String);
     impl TokenSource for Token {
         fn mint(
             &self,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send + '_>>
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Access>> + Send + '_>>
         {
-            Box::pin(async { Ok("test".to_string()) })
+            Box::pin(async { Ok(stub(&self.0, "test")) })
         }
     }
 
@@ -1088,7 +1124,7 @@ mod call_tests {
         });
         let first_chunk = std::sync::Arc::new(tokio::sync::Notify::new());
         let received = first_chunk.clone();
-        let client = RestClient::new(base, std::sync::Arc::new(Token));
+        let client = RestClient::chat(std::sync::Arc::new(Token(base)));
         let download = tokio::spawn(async move {
             client
                 .download_file_with("org", "file", &mut move |got, _| {

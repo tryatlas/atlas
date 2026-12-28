@@ -8,6 +8,7 @@ description = "Team chat against the `atlas-chat` API: one WebSocket per active 
 name = "atlas_comms"
 
 [dependencies]
+atlas-endpoints = { path = "../atlas-endpoints" }
 tokio = { version = "1", features = ["sync", "time", "rt", "macros", "fs", "io-util"] }
 # The workspace pin, which resolves to the openai-oss-forks 0.28 fork already in
 # the graph via the engine — rustls, and no new resolution. The

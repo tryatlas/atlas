@@ -56,7 +56,9 @@ use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::board::{CloudBoard, ProjectKey};
 use crate::socket::{self, ClientFrame, ConnEvent, ExitReason, Keepalive, ServerFrame};
-use crate::{socket_url, socket_url_at, TokenSource};
+use atlas_endpoints::{ws_scheme, Access};
+
+use crate::{socket_url_at, TokenSource};
 
 /// Event fan-out capacity. A lagging subscriber drops rather than blocking the
 /// producer; the host turns a lag into one resync rather than replaying.
@@ -502,10 +504,10 @@ impl ArtifactsManager {
             .is_ok_and(|r| r.connections.contains_key(&Slot::board(key.clone())))
     }
 
-    fn url_for(&self, key: &ProjectKey) -> String {
+    fn url_for(&self, access: &Access, key: &ProjectKey) -> String {
         match self.config.ws_base.as_deref() {
             Some(base) => socket_url_at(base, &key.0, &key.1),
-            None => socket_url(&key.0, &key.1),
+            None => socket_url_at(&ws_scheme(&access.endpoints.ingest), &key.0, &key.1),
         }
     }
 
@@ -571,10 +573,10 @@ impl ArtifactsManager {
                     return;
                 }
 
-                let token = tokio::select! {
+                let access = tokio::select! {
                     _ = stop_rx.changed() => return,
                     minted = manager.tokens.mint() => match minted {
-                        Ok(token) => token,
+                        Ok(access) => access,
                         Err(e) => {
                             // Could be "signed out" or "the auth service
                             // blinked", and the two are not distinguishable
@@ -607,8 +609,8 @@ impl ArtifactsManager {
                 drop(tx);
 
                 let dial = tokio::spawn(socket::run(
-                    manager.url_for(&key),
-                    token,
+                    manager.url_for(&access, &key),
+                    access.token,
                     rx,
                     conn_tx,
                     cfg.keepalive,
@@ -817,8 +819,13 @@ mod tests {
 
     struct Tok;
     impl TokenSource for Tok {
-        fn mint(&self) -> Pin<Box<dyn Future<Output = crate::Result<String>> + Send + '_>> {
-            Box::pin(async { Ok("tok".to_string()) })
+        fn mint(&self) -> Pin<Box<dyn Future<Output = crate::Result<Access>> + Send + '_>> {
+            Box::pin(async {
+                Ok(Access::new(
+                    Arc::new(atlas_endpoints::Endpoints::stub("http://unused")),
+                    "tok",
+                ))
+            })
         }
     }
 

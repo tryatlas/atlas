@@ -8,6 +8,7 @@ description = "The read half of the Atlas artifacts API: remote Sessions, commen
 name = "atlas_artifacts"
 
 [dependencies]
+atlas-endpoints = { path = "../atlas-endpoints" }
 tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
 # The workspace pin, for the same reason `atlas-comms` gives: it resolves to the
 # openai-oss-forks 0.28 fork already in the graph via the engine.

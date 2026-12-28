@@ -22,7 +22,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use atlas_artifacts::TokenSource;
+use atlas_artifacts::{Access, TokenSource};
+use atlas_endpoints::Endpoints;
 use serde::{Deserialize, Serialize};
 
 use crate::wire::{Capability, EndReason, Tier};
@@ -142,6 +143,8 @@ pub struct CreatedRoom {
     /// `None` on the idempotent `200` — this desktop no longer has the
     /// secret, so it must close the room and create another.
     pub host_secret: Option<String>,
+    /// The page a phone opens to watch the room, on the server it is on.
+    pub viewer_url: String,
 }
 
 impl std::fmt::Debug for CreatedRoom {
@@ -215,35 +218,25 @@ struct ErrorInner {
 /// The RC doors on the ingest service.
 pub struct RcClient {
     http: reqwest::Client,
-    base: String,
     tokens: Arc<dyn TokenSource>,
 }
 
 impl RcClient {
-    /// Against the ingest base (`ATLAS_INGEST_URL`, else production).
+    /// Each call goes to the ingest service of the server its token is from.
     pub fn new(tokens: Arc<dyn TokenSource>) -> Result<Self, RestError> {
-        Self::at(&atlas_artifacts::ingest_base(), tokens)
-    }
-
-    /// Against an explicit base — what the tests answer on loopback.
-    pub fn at(base: &str, tokens: Arc<dyn TokenSource>) -> Result<Self, RestError> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
             .build()
             .map_err(|e| RestError::Transport(format!("building http client: {e}")))?;
-        Ok(Self {
-            http,
-            base: base.trim_end_matches('/').to_string(),
-            tokens,
-        })
+        Ok(Self { http, tokens })
     }
 
     /// Open (or find) the room for one session.
     pub async fn create_room(&self, body: &CreateRoomRequest) -> Result<CreatedRoom, RestError> {
-        let url = self.url(&["rc", "rooms"])?;
-        let response = self
-            .send(
-                |http, token| http.post(url.clone()).bearer_auth(token).json(body),
+        let (response, endpoints) = self
+            .send_from(
+                &["rc", "rooms"],
+                |http, url, token| http.post(url).bearer_auth(token).json(body),
                 "create room",
             )
             .await?;
@@ -252,6 +245,7 @@ impl RcClient {
             .await
             .map_err(|e| RestError::Protocol(format!("create room: {e}")))?;
         Ok(CreatedRoom {
+            viewer_url: crate::viewer_url(&endpoints.web, &wire.room.id),
             room: wire.room,
             host_secret: wire.host_secret,
         })
@@ -263,9 +257,9 @@ impl RcClient {
         room_id: &str,
         body: &UpdateRoomRequest,
     ) -> Result<(), RestError> {
-        let url = self.url(&["rc", "rooms", room_id])?;
         self.send(
-            |http, token| http.patch(url.clone()).bearer_auth(token).json(body),
+            &["rc", "rooms", room_id],
+            |http, url, token| http.patch(url).bearer_auth(token).json(body),
             "update room",
         )
         .await
@@ -274,9 +268,9 @@ impl RcClient {
 
     /// End a room. Idempotent: an ended room answers `204` again.
     pub async fn close_room(&self, room_id: &str) -> Result<(), RestError> {
-        let url = self.url(&["rc", "rooms", room_id, "close"])?;
         self.send(
-            |http, token| http.post(url.clone()).bearer_auth(token),
+            &["rc", "rooms", room_id, "close"],
+            |http, url, token| http.post(url).bearer_auth(token),
             "close room",
         )
         .await
@@ -287,10 +281,10 @@ impl RcClient {
     /// WAKES the room's object on the server, so this is for a panel being
     /// opened, never a poll.
     pub async fn room_members(&self, room_id: &str) -> Result<Vec<Member>, RestError> {
-        let url = self.url(&["rc", "rooms", room_id])?;
         let response = self
             .send(
-                |http, token| http.get(url.clone()).bearer_auth(token),
+                &["rc", "rooms", room_id],
+                |http, url, token| http.get(url).bearer_auth(token),
                 "read room",
             )
             .await?;
@@ -305,11 +299,11 @@ impl RcClient {
     /// answers `409 rc_no_scope` on a solo room and `409 limit_reached` past
     /// the room's member cap.
     pub async fn invite(&self, room_id: &str, user_id: &str) -> Result<Member, RestError> {
-        let url = self.url(&["rc", "rooms", room_id, "invites"])?;
         let body = InviteRequest { user_id };
         let response = self
             .send(
-                |http, token| http.post(url.clone()).bearer_auth(token).json(&body),
+                &["rc", "rooms", room_id, "invites"],
+                |http, url, token| http.post(url).bearer_auth(token).json(&body),
                 "invite",
             )
             .await?;
@@ -323,9 +317,9 @@ impl RcClient {
     /// Withdraw an invite (owner only). The server also cuts that person's
     /// open sockets, so a revoked teammate watching now is dropped.
     pub async fn revoke_invite(&self, room_id: &str, user_id: &str) -> Result<(), RestError> {
-        let url = self.url(&["rc", "rooms", room_id, "invites", user_id])?;
         self.send(
-            |http, token| http.delete(url.clone()).bearer_auth(token),
+            &["rc", "rooms", room_id, "invites", user_id],
+            |http, url, token| http.delete(url).bearer_auth(token),
             "revoke invite",
         )
         .await
@@ -338,9 +332,9 @@ impl RcClient {
     /// desktop no longer holds the room id. Idempotent: `204` when there is
     /// nothing.
     pub async fn delete_session_room(&self, session_id: &str) -> Result<(), RestError> {
-        let url = self.url(&["rc", "sessions", session_id, "room"])?;
         self.send(
-            |http, token| http.delete(url.clone()).bearer_auth(token),
+            &["rc", "sessions", session_id, "room"],
+            |http, url, token| http.delete(url).bearer_auth(token),
             "delete room",
         )
         .await
@@ -349,25 +343,23 @@ impl RcClient {
 
     /// `segments` as one path segment each (an id can never add a segment or
     /// start a query). No query: the doors are the account's.
-    fn url(&self, segments: &[&str]) -> Result<reqwest::Url, RestError> {
+    fn url(base: &str, segments: &[&str]) -> Result<reqwest::Url, RestError> {
         if let Some(bad) = segments
             .iter()
             .find(|s| s.is_empty() || **s == "." || **s == "..")
         {
             return Err(RestError::BadRequest(format!("\"{bad}\" is not an id")));
         }
-        let mut url = reqwest::Url::parse(&self.base)
-            .map_err(|e| RestError::Transport(format!("the ingest base {}: {e}", self.base)))?;
+        let mut url = reqwest::Url::parse(base)
+            .map_err(|e| RestError::Transport(format!("the ingest base {base}: {e}")))?;
         url.path_segments_mut()
-            .map_err(|()| {
-                RestError::Transport(format!("the ingest base {} takes no path", self.base))
-            })?
+            .map_err(|()| RestError::Transport(format!("the ingest base {base} takes no path")))?
             .pop_if_empty()
             .extend(segments);
         Ok(url)
     }
 
-    async fn mint(&self) -> Result<String, RestError> {
+    async fn mint(&self) -> Result<Access, RestError> {
         self.tokens.mint().await.map_err(|e| match e {
             atlas_artifacts::Error::Unauthorized(m) => RestError::Unauthorized(m),
             other => RestError::Transport(other.to_string()),
@@ -378,13 +370,25 @@ impl RcClient {
     /// status before anything reads the body.
     async fn send(
         &self,
-        build: impl Fn(&reqwest::Client, &str) -> reqwest::RequestBuilder,
+        path: &[&str],
+        build: impl Fn(&reqwest::Client, reqwest::Url, &str) -> reqwest::RequestBuilder,
         what: &str,
     ) -> Result<reqwest::Response, RestError> {
+        self.send_from(path, build, what).await.map(|(res, _)| res)
+    }
+
+    /// [`Self::send`], and the addresses of the server that answered.
+    async fn send_from(
+        &self,
+        path: &[&str],
+        build: impl Fn(&reqwest::Client, reqwest::Url, &str) -> reqwest::RequestBuilder,
+        what: &str,
+    ) -> Result<(reqwest::Response, Arc<Endpoints>), RestError> {
         let mut reminted = false;
         loop {
-            let token = self.mint().await?;
-            let response = build(&self.http, &token)
+            let access = self.mint().await?;
+            let url = Self::url(&access.endpoints.ingest, path)?;
+            let response = build(&self.http, url, &access.token)
                 .send()
                 .await
                 .map_err(|e| RestError::Transport(format!("{what}: {}", e.without_url())))?;
@@ -394,7 +398,7 @@ impl RcClient {
                 continue;
             }
             if (200..300).contains(&status) {
-                return Ok(response);
+                return Ok((response, access.endpoints));
             }
             return Err(classify(status, response, what).await);
         }
@@ -550,19 +554,9 @@ mod tests {
 
     #[test]
     fn the_doors_carry_no_org_query() {
-        struct NoToken;
-        impl TokenSource for NoToken {
-            fn mint(
-                &self,
-            ) -> std::pin::Pin<
-                Box<dyn std::future::Future<Output = atlas_artifacts::Result<String>> + Send + '_>,
-            > {
-                Box::pin(async { Ok(String::new()) })
-            }
-        }
-        let client = RcClient::at("http://127.0.0.1:1/", Arc::new(NoToken)).unwrap();
-        let url = client.url(&["rc", "rooms", "01ROOM", "close"]).unwrap();
+        let base = "http://127.0.0.1:1/";
+        let url = RcClient::url(base, &["rc", "rooms", "01ROOM", "close"]).unwrap();
         assert_eq!(url.as_str(), "http://127.0.0.1:1/rc/rooms/01ROOM/close");
-        assert!(client.url(&["rc", "rooms", ""]).is_err());
+        assert!(RcClient::url(base, &["rc", "rooms", ""]).is_err());
     }
 }

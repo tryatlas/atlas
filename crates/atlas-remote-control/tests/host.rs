@@ -39,8 +39,14 @@ const FAR_FUTURE_MS: u64 = 100_000_000_000_000;
 struct StaticToken;
 
 impl atlas_artifacts::TokenSource for StaticToken {
-    fn mint(&self) -> Pin<Box<dyn Future<Output = atlas_artifacts::Result<String>> + Send + '_>> {
-        Box::pin(async { Ok("tok".to_string()) })
+    fn mint(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = atlas_artifacts::Result<atlas_artifacts::Access>> + Send + '_>>
+    {
+        Box::pin(async {
+            let endpoints = atlas_endpoints::Endpoints::stub("http://unused");
+            Ok(atlas_artifacts::Access::new(Arc::new(endpoints), "tok"))
+        })
     }
 }
 
@@ -192,7 +198,7 @@ fn config(base: String, capabilities: Vec<Capability>) -> HostConfig {
         Some("claude-opus-5".into()),
         capabilities,
     );
-    cfg.ws_base = base;
+    cfg.ws_base = Some(base);
     cfg
 }
 
