@@ -385,6 +385,9 @@ impl SessionOrgs for AppSessionOrgs {
     fn bound_to(&self, cwd: &str) -> Option<OrgScope> {
         let store = crate::commands::capture::open_reader(cwd).ok().flatten()?;
         let binding = store.binding().ok().flatten()?;
+        if !crate::commands::capture::sends_here(&self.app, cwd, &binding) {
+            return None;
+        }
         scope_of(&binding)
     }
 }

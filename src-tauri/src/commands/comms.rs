@@ -13,8 +13,9 @@ use atlas_comms::manager::to_wire;
 use atlas_comms::rest::ConversationPatch;
 use atlas_comms::wire::{Conversation, ReactionRow, ReadState};
 use atlas_comms::{
-    chat_base, CommsError, CommsManager, CommsStore, ConnectionState, OrgTarget, TokenSource,
+    Access, CommsError, CommsManager, CommsStore, ConnectionState, OrgTarget, TokenSource,
 };
+use atlas_endpoints::feature;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -33,14 +34,14 @@ struct AppTokenSource {
 }
 
 impl TokenSource for AppTokenSource {
-    fn mint(&self) -> Pin<Box<dyn Future<Output = atlas_comms::Result<String>> + Send + '_>> {
+    fn mint(&self) -> Pin<Box<dyn Future<Output = atlas_comms::Result<Access>> + Send + '_>> {
         let app = self.app.clone();
         Box::pin(async move {
             let Some(state) = app.try_state::<crate::commands::auth::AuthState>() else {
                 return Err(CommsError::Token("auth is not ready".into()));
             };
             let core = state.core();
-            core.mint_access_token().await.map_err(|e| match e {
+            core.mint_access().await.map_err(|e| match e {
                 // INDETERMINATE — a transport failure, DNS, a timeout, a 5xx:
                 // we learned NOTHING about the credential. It has to reach the
                 // manager as a transport failure, because the reconnect
@@ -57,6 +58,12 @@ impl TokenSource for AppTokenSource {
                 other => CommsError::Token(format!("{other:?}")),
             })
         })
+    }
+
+    fn credential(&self) -> u64 {
+        self.app
+            .try_state::<crate::commands::auth::AuthState>()
+            .map_or(0, |state| state.core().credential_key())
     }
 }
 
@@ -225,8 +232,18 @@ pub fn retarget(app: &AppHandle, snapshot: &crate::auth::AuthSnapshot) {
             spaces.0.disconnect_all();
         }
     }
-    crate::commands::org_agent::retarget(app, target.as_ref().map(|t| t.org_id.clone()));
-    state.0.set_target(target);
+    // A self-hosted server without one of these answers its socket with a
+    // refusal. It is not asked.
+    let has = |feature: &str| match snapshot {
+        crate::auth::AuthSnapshot::SignedIn { server, .. } => server.has(feature),
+        _ => true,
+    };
+    let agent = target
+        .as_ref()
+        .filter(|_| has(feature::AGENT))
+        .map(|t| t.org_id.clone());
+    crate::commands::org_agent::retarget(app, agent);
+    state.0.set_target(target.filter(|_| has(feature::CHAT)));
 }
 
 pub(crate) fn manager(app: &AppHandle) -> Result<CommsManager, String> {
@@ -1043,12 +1060,6 @@ pub async fn comms_fetch_recording(
 
 /// Byte ceiling for the call-recording playback cache.
 const RECORDING_CACHE_MAX_BYTES: u64 = 1024 * 1024 * 1024;
-
-/// The base the renderer would show in a diagnostics panel. Never a token.
-#[tauri::command]
-pub fn comms_base_url() -> String {
-    chat_base()
-}
 
 /// Ensure an attachment is in the local cache and return its path.
 ///

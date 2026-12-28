@@ -2,7 +2,7 @@
 //! that follows from it.
 //!
 //! An account lives on Atlas Cloud or on a server somebody runs themselves
-//! (`docs/reference/client-contract.md`). Atlas Cloud is several hosts, a
+//! (`docs/client-contract.md` in `tryatlas/community`). Atlas Cloud is several hosts, a
 //! self-hosted server is one, and nothing outside this crate builds an address
 //! for either: a client asks for the [`Endpoints`] of the credential it is
 //! about to send.

@@ -38,6 +38,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use atlas_endpoints::Server;
 use serde::{Deserialize, Serialize};
 
 /// File name inside the app config directory.
@@ -194,13 +195,56 @@ pub struct PinnedOrg {
     pub org_id: Option<String>,
 }
 
+/// A session token and the server that issued it, which is the only server it
+/// may ever be sent to. One value, so no code can hold the two apart.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Credential {
+    pub server: Server,
+    /// Better Auth session token. The long-lived credential — 7-day rolling on
+    /// Atlas Cloud, and able to mint access tokens for every organisation the
+    /// user is in.
+    pub token: String,
+}
+
+impl std::fmt::Debug for Credential {
+    /// By hand: a derived one prints the user's whole account.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credential")
+            .field("server", &self.server)
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
+impl Credential {
+    /// The same session: this token, at this server. What the server last said
+    /// it has does not come into it.
+    pub fn is_same(&self, other: &Credential) -> bool {
+        self.token == other.token && self.server.is_same(&other.server)
+    }
+
+    /// A stand-in for the credential that a cache can be keyed by without
+    /// holding another copy of the token.
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        self.server.url().hash(&mut hash);
+        self.token.hash(&mut hash);
+        hash.finish()
+    }
+}
+
 /// The persisted credential, plus who it belongs to.
+///
+/// Two shapes on disk, shared with `atlas-cli`
+/// (`docs/client-contract.md` in `tryatlas/community`, A5). An Atlas Cloud session has a
+/// `sessionToken`. A self-hosted one has a `server` block holding its token
+/// **and no `sessionToken`**, so a build from before self-hosting reads the
+/// file as signed out instead of sending that token to Atlas Cloud.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[serde(try_from = "SessionFile", into = "SessionFile")]
 pub struct StoredSession {
-    /// Better Auth session token. The long-lived credential — 7-day rolling,
-    /// and able to mint access tokens for every organisation the user is in.
-    pub session_token: String,
+    pub credential: Credential,
     /// ISO-8601, for diagnostics only. Expiry is the server's business.
     pub saved_at: String,
     /// Absent until the first profile fetch succeeds. That window is real: a
@@ -208,15 +252,150 @@ pub struct StoredSession {
     /// credential with nobody's name attached, and losing the credential over
     /// that would be far worse than showing a generic icon until the next
     /// launch refreshes it.
-    #[serde(default)]
     pub identity: Option<StoredIdentity>,
     /// The desktop's explicit organisation choice, if one has been made this
     /// session. Session-level rather than inside `identity` so a switch can
     /// pin before the first profile fetch lands (the boot-reconciliation
     /// window), and so `refresh_identity`'s `..current` carries it for free.
     /// A fresh grant writes `None`: a new grant may be a different person.
-    #[serde(default)]
     pub pinned_org: Option<PinnedOrg>,
+    /// Members another program wrote, kept when this one rewrites the file.
+    pub(crate) unknown: Unknown,
+}
+
+impl StoredSession {
+    /// The organisation the desktop acts for in this session.
+    pub fn acting_for(&self) -> Option<String> {
+        match &self.pinned_org {
+            Some(pin) => pin.org_id.clone(),
+            None => self.identity.as_ref().and_then(StoredIdentity::active_org),
+        }
+    }
+
+    /// A session just granted, with nobody's name on it yet.
+    pub(crate) fn granted(credential: Credential) -> Self {
+        Self {
+            credential,
+            saved_at: chrono::Utc::now().to_rfc3339(),
+            identity: None,
+            pinned_org: None,
+            unknown: Unknown::default(),
+        }
+    }
+}
+
+type Members = serde_json::Map<String, serde_json::Value>;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Unknown {
+    session: Members,
+    server: Members,
+}
+
+/// `atlas-session.json` as it is written.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server: Option<ServerBlock>,
+    saved_at: String,
+    #[serde(default)]
+    identity: Option<StoredIdentity>,
+    #[serde(default)]
+    pinned_org: Option<PinnedOrg>,
+    #[serde(flatten)]
+    unknown: Members,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ServerBlock {
+    url: String,
+    token: String,
+    #[serde(default)]
+    features: Members,
+    #[serde(flatten)]
+    unknown: Members,
+}
+
+impl TryFrom<SessionFile> for StoredSession {
+    type Error = String;
+
+    fn try_from(file: SessionFile) -> Result<Self, String> {
+        let (credential, server_unknown) = match (file.session_token, file.server) {
+            (Some(token), None) => (
+                Credential {
+                    server: Server::Cloud,
+                    token,
+                },
+                Members::new(),
+            ),
+            (None, Some(block)) => {
+                // An address nobody could have signed in at is damage, and the
+                // token beside it goes nowhere.
+                if atlas_endpoints::parse_address(&block.url).as_deref() != Ok(&block.url) {
+                    return Err("the session names an unusable server".into());
+                }
+                let features = block
+                    .features
+                    .into_iter()
+                    .filter_map(|(name, on)| on.as_bool().map(|on| (name, on)))
+                    .collect();
+                (
+                    Credential {
+                        server: Server::SelfHosted {
+                            url: block.url,
+                            features,
+                        },
+                        token: block.token,
+                    },
+                    block.unknown,
+                )
+            }
+            // Both, or neither: there is no telling whose token this is.
+            _ => return Err("the session does not say which server it is for".into()),
+        };
+        Ok(Self {
+            credential,
+            saved_at: file.saved_at,
+            identity: file.identity,
+            pinned_org: file.pinned_org,
+            unknown: Unknown {
+                session: file.unknown,
+                server: server_unknown,
+            },
+        })
+    }
+}
+
+impl From<StoredSession> for SessionFile {
+    fn from(session: StoredSession) -> Self {
+        let Credential { server, token } = session.credential;
+        let (session_token, server) = match server {
+            Server::Cloud => (Some(token), None),
+            Server::SelfHosted { url, features } => (
+                None,
+                Some(ServerBlock {
+                    url,
+                    token,
+                    features: features
+                        .into_iter()
+                        .map(|(name, on)| (name, on.into()))
+                        .collect(),
+                    unknown: session.unknown.server,
+                }),
+            ),
+        };
+        Self {
+            session_token,
+            server,
+            saved_at: session.saved_at,
+            identity: session.identity,
+            pinned_org: session.pinned_org,
+            unknown: session.unknown.session,
+        }
+    }
 }
 
 pub(crate) fn session_path(dir: &Path) -> PathBuf {

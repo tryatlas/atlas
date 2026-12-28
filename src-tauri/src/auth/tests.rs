@@ -18,7 +18,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use super::backoff::{Backoff, BASE, CEILING};
-use super::config::resolve_auth_base;
 use super::core::AuthFailure;
 use super::*;
 
@@ -316,6 +315,17 @@ impl Stub {
     }
 }
 
+fn cloud_credential(token: &str) -> store::Credential {
+    store::Credential {
+        server: Server::Cloud,
+        token: token.to_string(),
+    }
+}
+
+async fn token_of(auth: &AuthCore) -> Result<String, AuthFailure> {
+    auth.mint_access().await.map(|access| access.token)
+}
+
 fn core(stub: &Stub, dir: &TempDir) -> AuthCore {
     AuthCore::new(stub.base(), dir.path(), reqwest::Client::new())
 }
@@ -367,7 +377,7 @@ fn comms_org_of(snapshot: &AuthSnapshot) -> Option<String> {
 
 /// Drive a grant to completion against an already-scripted stub.
 async fn sign_in(auth: &AuthCore) {
-    let grant = auth.start_grant().await.expect("start grant");
+    let grant = auth.start_grant(Server::Cloud).await.expect("start grant");
     auth.run_grant(&grant).await.expect("complete grant");
 }
 
@@ -400,30 +410,6 @@ fn jwt_reply(orgs: &[(&str, &str)]) -> Reply {
 /// Stands in for image bytes. Content is irrelevant — nothing decodes it.
 const PIXELS: &str = "not-really-a-png-but-nothing-here-decodes-it";
 
-// ------------------------------------------------------------------ config
-
-#[test]
-fn auth_base_prefers_the_environment_and_trims_slashes() {
-    let staging = Some("https://staging.example/api/auth");
-    assert_eq!(
-        resolve_auth_base(Some("http://localhost:8787/api/auth/"), staging),
-        "http://localhost:8787/api/auth"
-    );
-    assert_eq!(
-        resolve_auth_base(Some("   "), staging),
-        "https://staging.example/api/auth",
-        "a blank override falls through to the next rung"
-    );
-    assert_eq!(
-        resolve_auth_base(None, staging),
-        "https://staging.example/api/auth"
-    );
-    assert_eq!(
-        resolve_auth_base(None, None),
-        "https://auth.tryatlas.cc/api/auth"
-    );
-}
-
 // ----------------------------------------------------------------- storage
 
 #[tokio::test]
@@ -434,7 +420,7 @@ async fn a_granted_token_is_persisted_and_survives_a_restart() {
     stub.on("/device/token", vec![Reply::ok(TOKEN_OK)]);
 
     let auth = core(&stub, &dir);
-    let grant = auth.start_grant().await.expect("start");
+    let grant = auth.start_grant(Server::Cloud).await.expect("start");
     auth.run_grant(&grant).await.expect("grant");
 
     assert!(signed_in(&auth.snapshot()));
@@ -442,7 +428,7 @@ async fn a_granted_token_is_persisted_and_survives_a_restart() {
     // A fresh core over the same directory is what a relaunch looks like.
     let relaunched = AuthCore::new(stub.base(), dir.path(), reqwest::Client::new());
     assert!(signed_in(&relaunched.snapshot()));
-    assert_eq!(relaunched.stored().unwrap().session_token, "session-tok");
+    assert_eq!(relaunched.stored().unwrap().credential.token, "session-tok");
 }
 
 #[cfg(unix)]
@@ -456,7 +442,7 @@ async fn the_credential_file_is_owner_only() {
     stub.on("/device/token", vec![Reply::ok(TOKEN_OK)]);
 
     let auth = core(&stub, &dir);
-    let grant = auth.start_grant().await.unwrap();
+    let grant = auth.start_grant(Server::Cloud).await.unwrap();
     auth.run_grant(&grant).await.unwrap();
 
     let mode = std::fs::metadata(dir.path().join("atlas-session.json"))
@@ -476,17 +462,13 @@ async fn the_credential_file_is_owner_only() {
 fn a_saved_session_loads_back_and_leaves_only_its_file() {
     let dir = TempDir::new();
     let nested = dir.path().join("not-yet").join("made");
-    let session = |token: &str| store::StoredSession {
-        session_token: token.to_string(),
-        saved_at: "2026-01-01T00:00:00Z".to_string(),
-        identity: None,
-        pinned_org: None,
-    };
+    let session = |token: &str| store::StoredSession::granted(cloud_credential(token));
+    let (first, second) = (session("first"), session("second"));
 
-    store::save(&nested, &session("first")).unwrap();
-    store::save(&nested, &session("second")).unwrap();
+    store::save(&nested, &first).unwrap();
+    store::save(&nested, &second).unwrap();
 
-    assert_eq!(store::load(&nested), Some(session("second")));
+    assert_eq!(store::load(&nested), Some(second));
     let names: Vec<_> = std::fs::read_dir(&nested)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -508,12 +490,7 @@ fn saving_over_a_wider_credential_file_narrows_it() {
 
     store::save(
         dir.path(),
-        &store::StoredSession {
-            session_token: "tok".to_string(),
-            saved_at: "2026-01-01T00:00:00Z".to_string(),
-            identity: None,
-            pinned_org: None,
-        },
+        &store::StoredSession::granted(cloud_credential("tok")),
     )
     .unwrap();
 
@@ -533,7 +510,7 @@ async fn clearing_is_idempotent_and_returns_to_signed_out() {
     );
     stub.grant_ready(600);
     stub.on("/device/token", vec![Reply::ok(TOKEN_OK)]);
-    let grant = auth.start_grant().await.unwrap();
+    let grant = auth.start_grant(Server::Cloud).await.unwrap();
     auth.run_grant(&grant).await.unwrap();
 
     auth.clear_session().unwrap();
@@ -558,7 +535,7 @@ async fn pending_polls_continue_until_approval() {
     );
 
     let auth = core(&stub, &dir);
-    let grant = auth.start_grant().await.unwrap();
+    let grant = auth.start_grant(Server::Cloud).await.unwrap();
     auth.run_grant(&grant).await.expect("should end signed in");
 
     assert!(signed_in(&auth.snapshot()));
@@ -583,7 +560,7 @@ async fn a_transient_failure_does_not_discard_an_approval() {
     );
 
     let auth = core(&stub, &dir);
-    let grant = auth.start_grant().await.unwrap();
+    let grant = auth.start_grant(Server::Cloud).await.unwrap();
     auth.run_grant(&grant)
         .await
         .expect("transient errors must not end the grant");
@@ -604,7 +581,7 @@ async fn slow_down_backs_off_and_keeps_going() {
     );
 
     let auth = core(&stub, &dir);
-    let grant = auth.start_grant().await.unwrap();
+    let grant = auth.start_grant(Server::Cloud).await.unwrap();
     let started = std::time::Instant::now();
     auth.run_grant(&grant)
         .await
@@ -628,7 +605,7 @@ async fn denial_is_terminal_and_stores_nothing() {
     );
 
     let auth = core(&stub, &dir);
-    let grant = auth.start_grant().await.unwrap();
+    let grant = auth.start_grant(Server::Cloud).await.unwrap();
     assert_eq!(auth.run_grant(&grant).await, Err(GrantError::Denied));
     assert_eq!(auth.snapshot(), AuthSnapshot::SignedOut);
 }
@@ -644,7 +621,7 @@ async fn a_server_expired_code_is_terminal() {
     );
 
     let auth = core(&stub, &dir);
-    let grant = auth.start_grant().await.unwrap();
+    let grant = auth.start_grant(Server::Cloud).await.unwrap();
     assert_eq!(auth.run_grant(&grant).await, Err(GrantError::Expired));
     assert_eq!(auth.snapshot(), AuthSnapshot::SignedOut);
 }
@@ -660,7 +637,7 @@ async fn the_local_deadline_ends_a_grant_the_server_never_finishes() {
     );
 
     let auth = core(&stub, &dir);
-    let grant = auth.start_grant().await.unwrap();
+    let grant = auth.start_grant(Server::Cloud).await.unwrap();
     assert_eq!(auth.run_grant(&grant).await, Err(GrantError::Expired));
     assert_eq!(auth.snapshot(), AuthSnapshot::SignedOut);
 }
@@ -676,7 +653,7 @@ async fn cancelling_ends_the_grant_and_stops_polling() {
     );
 
     let auth = Arc::new(core(&stub, &dir));
-    let grant = auth.start_grant().await.unwrap();
+    let grant = auth.start_grant(Server::Cloud).await.unwrap();
 
     let runner = {
         let auth = Arc::clone(&auth);
@@ -713,8 +690,8 @@ async fn a_second_start_resumes_the_same_grant_instead_of_minting_another() {
     );
 
     let auth = core(&stub, &dir);
-    let first = auth.start_grant().await.unwrap();
-    let second = auth.start_grant().await.unwrap();
+    let first = auth.start_grant(Server::Cloud).await.unwrap();
+    let second = auth.start_grant(Server::Cloud).await.unwrap();
 
     assert_eq!(first.user_code, second.user_code);
     assert_eq!(first.device_code, second.device_code);
@@ -737,7 +714,7 @@ async fn the_browser_is_sent_to_the_plain_url_never_the_pre_filled_one() {
     stub.grant_ready(600);
 
     let auth = core(&stub, &dir);
-    let grant = auth.start_grant().await.expect("start grant");
+    let grant = auth.start_grant(Server::Cloud).await.expect("start grant");
 
     assert_eq!(grant.approval_url(), "https://app.example/device");
     assert!(
@@ -758,7 +735,7 @@ async fn the_connecting_snapshot_exposes_the_code_but_never_the_secret() {
     stub.grant_ready(600);
 
     let auth = core(&stub, &dir);
-    let grant = auth.start_grant().await.unwrap();
+    let grant = auth.start_grant(Server::Cloud).await.unwrap();
 
     match auth.snapshot() {
         AuthSnapshot::Connecting {
@@ -786,7 +763,7 @@ async fn an_unreachable_server_fails_to_start_without_leaking_the_url() {
     // Port 1 on loopback: nothing listens, so the connection is refused.
     let auth = AuthCore::new("http://127.0.0.1:1", dir.path(), reqwest::Client::new());
 
-    match auth.start_grant().await {
+    match auth.start_grant(Server::Cloud).await {
         Err(GrantError::Start(msg)) => {
             assert!(
                 !msg.contains("127.0.0.1:1"),
@@ -824,15 +801,15 @@ async fn minting_reports_rejection_and_unreachability_differently() {
     sign_in(&auth).await;
 
     stub.on("/token", vec![Reply::err(401, "unauthorized")]);
-    assert_eq!(auth.mint_access_token().await, Err(AuthFailure::Rejected));
+    assert_eq!(token_of(&auth).await, Err(AuthFailure::Rejected));
 
     stub.on("/token", vec![Reply::ok(JWT_OK)]);
-    assert_eq!(auth.mint_access_token().await, Ok("jwt-here".into()));
+    assert_eq!(token_of(&auth).await, Ok("jwt-here".into()));
 
     let offline = AuthCore::new("http://127.0.0.1:1", dir.path(), reqwest::Client::new());
     assert!(
         matches!(
-            offline.mint_access_token().await,
+            token_of(&offline).await,
             Err(AuthFailure::Indeterminate { .. })
         ),
         "unreachable is not a rejection"
@@ -893,7 +870,7 @@ async fn a_rejection_tells_its_observers_before_the_credential_goes() {
     {
         let seen = seen.clone();
         let on_disk = on_disk.clone();
-        auth.on_credential_rejected(Arc::new(move || {
+        auth.on_credential_leaving(Arc::new(move || {
             let seen = seen.clone();
             let on_disk = on_disk.clone();
             Box::pin(async move {
@@ -1508,6 +1485,7 @@ async fn a_credential_stored_before_identities_existed_still_loads() {
     assert_eq!(
         auth.snapshot(),
         AuthSnapshot::SignedIn {
+            server: ServerView::of(&Server::Cloud),
             user: None,
             orgs: None,
             active_org_id: None,
@@ -2342,7 +2320,7 @@ async fn cancelling_during_grant_creation_does_not_publish_a_late_code() {
     let auth = Arc::new(core(&stub, &dir));
     let task = {
         let auth = auth.clone();
-        tokio::spawn(async move { auth.start_grant().await })
+        tokio::spawn(async move { auth.start_grant(Server::Cloud).await })
     };
     while stub.hits("/device/code") == 0 {
         tokio::task::yield_now().await;
@@ -2362,7 +2340,10 @@ async fn concurrent_sign_in_resumes_one_code_and_one_poller() {
         vec![Reply::err(400, r#"{"error":"authorization_pending"}"#)],
     );
     let auth = Arc::new(core(&stub, &dir));
-    let (first, second) = tokio::join!(auth.start_grant(), auth.start_grant());
+    let (first, second) = tokio::join!(
+        auth.start_grant(Server::Cloud),
+        auth.start_grant(Server::Cloud)
+    );
     let (first, second) = (first.unwrap(), second.unwrap());
     assert_eq!(stub.hits("/device/code"), 1);
     let runner = {
@@ -2406,4 +2387,323 @@ async fn a_new_account_never_inherits_old_orgs_after_a_failed_refresh() {
             ..
         }
     ));
+}
+
+// ------------------------------------------------------ servers and accounts
+
+impl Stub {
+    /// This stub as somebody's own Atlas server: the same service, under the
+    /// one address everything of a self-hosted server lives at.
+    fn self_hosted(&self, token: &str, user: &str) -> Server {
+        self.on(
+            "/api/auth/device/code",
+            vec![Reply::ok(&format!(
+                r#"{{"device_code":"dev-h","user_code":"HOSTCODE",
+                     "verification_uri":"{base}/device",
+                     "verification_uri_complete":"{base}/device?user_code=HOSTCODE",
+                     "expires_in":600,"interval":1}}"#,
+                base = self.base()
+            ))],
+        );
+        self.on(
+            "/api/auth/device/token",
+            vec![Reply::ok(&format!(r#"{{"access_token":"{token}"}}"#))],
+        );
+        self.on(
+            "/api/auth/get-session",
+            vec![Reply::ok(&format!(
+                r#"{{"session":{{"id":"s","activeOrganizationId":null}},
+                     "user":{{"id":"{user}","name":"{user}","email":"{user}@home.example","image":null}}}}"#
+            ))],
+        );
+        self.on("/api/auth/organization/list", vec![Reply::ok("[]")]);
+        self.on("/api/auth/token", vec![Reply::ok(JWT_OK)]);
+        self.on("/api/auth/sign-out", vec![Reply::ok("{}")]);
+        self.on(
+            "/api/instance",
+            vec![Reply::ok(&format!(
+                r#"{{"product":"atlas","protocol":1,"url":"{}","features":{{"sync":true}}}}"#,
+                self.base()
+            ))],
+        );
+        Server::SelfHosted {
+            url: self.base(),
+            features: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+async fn sign_in_at(auth: &AuthCore, server: Server) {
+    let grant = auth.start_grant(server).await.expect("start");
+    auth.run_grant(&grant).await.expect("approve");
+}
+
+fn session_file(dir: &TempDir) -> String {
+    std::fs::read_to_string(store::session_path(dir.path())).unwrap()
+}
+
+/// A build from before self-hosting must go on reading an Atlas Cloud session,
+/// and the CLI beside this one: not a byte of it may move.
+#[test]
+fn an_atlas_cloud_session_file_does_not_change_by_a_byte() {
+    let dir = TempDir::new();
+    let raw = r#"{
+  "sessionToken": "session-tok",
+  "savedAt": "2026-07-22T00:00:00Z",
+  "identity": null,
+  "pinnedOrg": null
+}"#;
+    std::fs::write(store::session_path(dir.path()), raw).unwrap();
+    let session = store::load(dir.path()).unwrap();
+    store::save(dir.path(), &session).unwrap();
+    assert_eq!(session_file(&dir), raw);
+}
+
+/// The self-hosted shape has no `sessionToken`: an older build would send it to
+/// Atlas Cloud. What this build does not know in the file survives it.
+#[test]
+fn a_self_hosted_session_file_names_its_server_and_keeps_what_it_does_not_know() {
+    let dir = TempDir::new();
+    let raw = r#"{
+  "server": {
+    "url": "http://localhost:8000",
+    "token": "home-tok",
+    "features": {
+      "sync": true
+    },
+    "nickname": "attic"
+  },
+  "savedAt": "2026-12-27T10:00:00+00:00",
+  "identity": null,
+  "pinnedOrg": null,
+  "cliNote": 7
+}"#;
+    std::fs::write(store::session_path(dir.path()), raw).unwrap();
+    let session = store::load(dir.path()).unwrap();
+    assert_eq!(
+        session.credential.server.url(),
+        Some("http://localhost:8000")
+    );
+    assert!(session.credential.server.has("sync"));
+    store::save(dir.path(), &session).unwrap();
+    assert_eq!(session_file(&dir), raw);
+    assert!(!session_file(&dir).contains("sessionToken"));
+}
+
+#[test]
+fn a_damaged_session_file_is_signed_out_and_never_a_guess() {
+    let dir = TempDir::new();
+    let server = r#""server":{"url":"http://localhost:8000","token":"t"}"#;
+    for raw in [
+        format!(r#"{{"sessionToken":"t",{server},"savedAt":"x"}}"#),
+        r#"{"savedAt":"x"}"#.to_string(),
+        // An address no sign-in could have stored.
+        r#"{"server":{"url":"http://evil.example","token":"t"},"savedAt":"x"}"#.to_string(),
+    ] {
+        std::fs::write(store::session_path(dir.path()), &raw).unwrap();
+        assert_eq!(store::load(dir.path()), None, "{raw}");
+    }
+}
+
+#[tokio::test]
+async fn a_self_hosted_sign_in_talks_to_that_server_and_no_other() {
+    let (cloud, home) = (Stub::start().await, Stub::start().await);
+    let dir = TempDir::new();
+    let auth = core(&cloud, &dir);
+
+    sign_in_at(&auth, home.self_hosted("home-tok", "ada")).await;
+    assert_eq!(user_of(&auth.snapshot()).name, "ada");
+    assert_eq!(auth.validate_once().await, Validation::Confirmed);
+
+    let access = auth.mint_access().await.unwrap();
+    assert_eq!(access.endpoints.server, Some(home.base()));
+    assert_eq!(access.endpoints.ingest, format!("{}/ingest", home.base()));
+    // The features came with the profile.
+    assert!(auth.stored().unwrap().credential.server.has("sync"));
+
+    for path in ["/token", "/get-session", "/device/code", "/device/token"] {
+        assert_eq!(cloud.hits(path), 0, "{path} reached Atlas Cloud");
+    }
+}
+
+#[tokio::test]
+async fn an_approval_page_on_another_server_is_not_opened() {
+    let (cloud, home) = (Stub::start().await, Stub::start().await);
+    let dir = TempDir::new();
+    let auth = core(&cloud, &dir);
+    let server = home.self_hosted("t", "ada");
+    home.on(
+        "/api/auth/device/code",
+        vec![Reply::ok(
+            r#"{"device_code":"d","user_code":"U","verification_uri":"https://evil.example/device",
+                "verification_uri_complete":"https://evil.example/device?user_code=U",
+                "expires_in":600,"interval":1}"#,
+        )],
+    );
+    assert!(matches!(
+        auth.start_grant(server).await,
+        Err(GrantError::ForeignPage { .. })
+    ));
+}
+
+#[tokio::test]
+async fn choosing_another_server_abandons_the_first_code() {
+    let (cloud, home) = (Stub::start().await, Stub::start().await);
+    let dir = TempDir::new();
+    cloud.grant_ready(600);
+    let auth = core(&cloud, &dir);
+
+    let first = auth.start_grant(Server::Cloud).await.unwrap();
+    let second = auth
+        .start_grant(home.self_hosted("t", "ada"))
+        .await
+        .unwrap();
+    assert_ne!(first.device_code, second.device_code);
+    assert_eq!(auth.run_grant(&first).await, Err(GrantError::Cancelled));
+}
+
+#[tokio::test]
+async fn accounts_on_two_servers_are_kept_and_switched_between() {
+    let (cloud, home) = (Stub::start().await, Stub::start().await);
+    let dir = TempDir::new();
+    scripted_grant(&cloud);
+    let auth = core(&cloud, &dir);
+    sign_in(&auth).await;
+    let cloud_file = session_file(&dir);
+
+    // Rooms close while the leaving credential is still the stored one.
+    let left: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    {
+        let (left, view) = (left.clone(), Arc::new(core(&cloud, &dir)));
+        auth.on_credential_leaving(Arc::new(move || {
+            let (left, view) = (left.clone(), view.clone());
+            Box::pin(async move {
+                let server = view.stored().unwrap().credential.server;
+                left.lock().unwrap().push(server.url().map(str::to_string));
+            })
+        }));
+    }
+
+    sign_in_at(&auth, home.self_hosted("home-tok", "ada")).await;
+    assert_eq!(auth.accounts().len(), 2);
+    assert!(auth.take_superseded().is_none(), "nothing was replaced");
+    assert_eq!(*left.lock().unwrap(), [None]);
+
+    auth.switch_account(None).await.unwrap();
+    assert_eq!(session_file(&dir), cloud_file, "exactly as it was left");
+    let home_url = home.base();
+    assert_eq!(left.lock().unwrap().last(), Some(&Some(home_url.clone())));
+    assert_eq!(auth.accounts().len(), 2);
+
+    auth.switch_account(Some(&home_url)).await.unwrap();
+    assert_eq!(auth.stored().unwrap().credential.token, "home-tok");
+    assert_eq!(auth.accounts().len(), 2);
+
+    // Signing out is this account's alone.
+    let ticket = auth.sign_out().unwrap();
+    assert!(auth.revoke(ticket).await);
+    assert_eq!(home.hits("/api/auth/sign-out"), 1);
+    assert_eq!(auth.snapshot(), AuthSnapshot::SignedOut);
+    assert_eq!(auth.accounts().len(), 1);
+    assert!(auth.switch_account(Some(&home_url)).await.is_err());
+    auth.switch_account(None).await.unwrap();
+    assert!(signed_in(&auth.snapshot()));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_accounts_kept_aside_are_as_private_as_the_active_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let (cloud, home) = (Stub::start().await, Stub::start().await);
+    let dir = TempDir::new();
+    scripted_grant(&cloud);
+    let auth = core(&cloud, &dir);
+    sign_in(&auth).await;
+    sign_in_at(&auth, home.self_hosted("home-tok", "ada")).await;
+    let mode = std::fs::metadata(dir.path().join("atlas-accounts.json"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[tokio::test]
+async fn signing_in_again_on_one_server_replaces_and_ends_the_old_session() {
+    let (cloud, home) = (Stub::start().await, Stub::start().await);
+    let dir = TempDir::new();
+    let auth = core(&cloud, &dir);
+    sign_in_at(&auth, home.self_hosted("first", "ada")).await;
+    sign_in_at(&auth, home.self_hosted("second", "bob")).await;
+
+    assert_eq!(auth.accounts().len(), 1);
+    assert_eq!(auth.stored().unwrap().credential.token, "second");
+    let old = auth.take_superseded().expect("the first session is over");
+    assert!(auth.revoke(old).await);
+    assert!(auth.take_superseded().is_none(), "once");
+}
+
+/// A `401` is about the token that was sent. If another has been stored
+/// meanwhile, by a sign-in or by the CLI, it is not touched.
+#[tokio::test]
+async fn a_rejection_never_clears_a_credential_it_was_not_about() {
+    let stub = Stub::start().await;
+    let dir = TempDir::new();
+    scripted_grant(&stub);
+    let auth = core(&stub, &dir);
+    sign_in(&auth).await;
+    stub.on("/token", vec![Reply::err(401, "unauthorized")]);
+
+    // The new session arrives while the refusal is being acted on.
+    let path = dir.path().to_path_buf();
+    auth.on_credential_leaving(Arc::new(move || {
+        let path = path.clone();
+        Box::pin(async move {
+            store::save(
+                &path,
+                &store::StoredSession::granted(cloud_credential("newer")),
+            )
+            .unwrap();
+        })
+    }));
+    assert_eq!(
+        auth.validate_once().await,
+        Validation::Indeterminate { retry_after: None }
+    );
+    assert_eq!(auth.stored().unwrap().credential.token, "newer");
+}
+
+#[tokio::test]
+async fn work_begun_under_one_account_cannot_mint_as_the_next() {
+    let (cloud, home) = (Stub::start().await, Stub::start().await);
+    let dir = TempDir::new();
+    let auth = core(&cloud, &dir);
+    sign_in_at(&auth, home.self_hosted("first", "ada")).await;
+    let begun = auth.stored().unwrap().credential;
+    assert!(auth.mint_for(&begun).await.unwrap().is_some());
+    sign_in_at(&auth, home.self_hosted("second", "bob")).await;
+    assert_eq!(auth.mint_for(&begun).await, Ok(None));
+}
+
+#[test]
+fn a_remembered_address_that_could_not_be_signed_in_at_is_not_offered() {
+    let dir = TempDir::new();
+    let auth = AuthCore::new("http://127.0.0.1:1", dir.path(), reqwest::Client::new());
+    assert_eq!(auth.last_server(), None);
+    auth.remember_server("http://localhost:8000");
+    assert_eq!(auth.last_server().as_deref(), Some("http://localhost:8000"));
+    std::fs::write(
+        dir.path().join("atlas-accounts.json"),
+        r#"{"lastServer":"http://evil.example","accounts":[]}"#,
+    )
+    .unwrap();
+    assert_eq!(auth.last_server(), None);
+}
+
+#[test]
+fn a_credential_never_prints_its_token() {
+    let printed = format!(
+        "{:?}",
+        store::StoredSession::granted(cloud_credential("s3cret"))
+    );
+    assert!(!printed.contains("s3cret"), "{printed}");
 }

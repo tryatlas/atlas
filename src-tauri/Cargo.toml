@@ -124,6 +124,7 @@ atlas-agent-transcript = { path = "../crates/atlas-agent-transcript" }
 # Atlas's session history — the only source for the sidebar (ADR-0001).
 atlas-thread-metadata = { path = "../crates/atlas-thread-metadata" }
 atlas-bus = { path = "../crates/atlas-bus" }
+atlas-endpoints = { path = "../crates/atlas-endpoints" }
 atlas-artifacts = { path = "../crates/atlas-artifacts" }
 atlas-remote-control = { path = "../crates/atlas-remote-control" }
 atlas-comms = { path = "../crates/atlas-comms" }

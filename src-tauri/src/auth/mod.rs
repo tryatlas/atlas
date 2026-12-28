@@ -23,18 +23,20 @@
 //! ever handed across the IPC boundary — the frontend receives [`AuthSnapshot`],
 //! which carries no credentials. Nothing here logs a token or a device code.
 
+mod accounts;
 mod avatar;
 mod backoff;
-mod config;
 mod core;
+mod instance;
 mod store;
 
-pub use config::auth_base;
 pub use core::{
     AuthCore, AuthFailure, CreatedOrg, GrantError, OrgInvitation, OrgMember, Validation,
 };
+pub use instance::{probe, Probe};
 pub use store::Role;
 
+use atlas_endpoints::{Endpoints, Features, Server};
 use serde::Serialize;
 
 use store::{StoredIdentity, StoredOrg};
@@ -91,6 +93,76 @@ impl From<StoredOrg> for AccountOrg {
     }
 }
 
+/// Which server an account is on, as the frontend sees it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerView {
+    pub kind: ServerKind,
+    /// The server's address. `None` for Atlas Cloud, as everywhere a server is
+    /// recorded.
+    pub url: Option<String>,
+    /// What a person calls it: "localhost:8000", "tryatlas.cc".
+    pub host: String,
+    /// Where its web pages are, with no trailing slash.
+    pub web_url: String,
+    /// Where its chat service answers, for a file's own address.
+    pub chat_url: String,
+    /// What a self-hosted server has; a name it leaves out is off. Empty for
+    /// Atlas Cloud, which has everything.
+    pub features: Features,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ServerKind {
+    Cloud,
+    SelfHosted,
+}
+
+impl ServerView {
+    /// Does the server have this part of Atlas? Atlas Cloud has all of them.
+    pub fn has(&self, feature: &str) -> bool {
+        self.kind == ServerKind::Cloud || self.features.get(feature).copied().unwrap_or(false)
+    }
+
+    pub fn of(server: &Server) -> Self {
+        let Endpoints {
+            web: web_url,
+            chat: chat_url,
+            ..
+        } = Endpoints::of(server);
+        match server {
+            Server::Cloud => Self {
+                kind: ServerKind::Cloud,
+                url: None,
+                host: "tryatlas.cc".into(),
+                web_url,
+                chat_url,
+                features: Features::new(),
+            },
+            Server::SelfHosted { url, features } => Self {
+                kind: ServerKind::SelfHosted,
+                url: Some(url.clone()),
+                host: atlas_endpoints::host_label(url),
+                web_url,
+                chat_url,
+                features: features.clone(),
+            },
+        }
+    }
+}
+
+/// One account this device holds, as the switcher lists it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountEntry {
+    pub server: ServerView,
+    pub user: Option<AccountUser>,
+    /// The organisation it was last acting for, to go back to.
+    pub active_org_id: Option<String>,
+    pub active: bool,
+}
+
 /// What the frontend is allowed to know about the account.
 ///
 /// Deliberately carries no credential. There is also no "verifying" variant:
@@ -105,6 +177,7 @@ pub enum AuthSnapshot {
     /// A device grant is in flight and awaiting approval in the browser.
     #[serde(rename_all = "camelCase")]
     Connecting {
+        server: ServerView,
         /// Shown only behind the dialog's "enter the code manually" disclosure.
         /// A display string, not a secret — the `device_code` is the secret and
         /// never leaves Rust.
@@ -119,6 +192,7 @@ pub enum AuthSnapshot {
     /// A credential is held.
     #[serde(rename_all = "camelCase")]
     SignedIn {
+        server: ServerView,
         /// `None` only in the gap between holding a credential and the first
         /// successful profile fetch — a blip between approval and the profile
         /// call, or an upgrade from a build that stored no identity. The next

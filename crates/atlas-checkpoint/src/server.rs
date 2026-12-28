@@ -5,7 +5,7 @@
 //! not prove where a Project belongs. Each Project records its server beside
 //! `sessions.db`, in `.atlas/server.json`. A file rather than a column because
 //! the CLI reads the same database and refuses a schema it does not know
-//! (`docs/reference/client-contract.md`, A6).
+//! (`docs/client-contract.md` in `tryatlas/community`, A6).
 //!
 //! **[`may_send`] is asked before anything goes out for a Project.** A row that
 //! is sent first and refused after has already been read by the wrong server.

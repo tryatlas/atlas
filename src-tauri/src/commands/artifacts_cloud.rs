@@ -73,7 +73,10 @@ pub(crate) struct AppTokenSource {
 }
 
 impl atlas_artifacts::TokenSource for AppTokenSource {
-    fn mint(&self) -> Pin<Box<dyn Future<Output = atlas_artifacts::Result<String>> + Send + '_>> {
+    fn mint(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = atlas_artifacts::Result<atlas_artifacts::Access>> + Send + '_>>
+    {
         let app = self.app.clone();
         Box::pin(async move {
             let Some(state) = app.try_state::<crate::commands::auth::AuthState>() else {
@@ -81,7 +84,7 @@ impl atlas_artifacts::TokenSource for AppTokenSource {
                     "auth is not ready".into(),
                 ));
             };
-            state.core().mint_access_token().await.map_err(|e| match e {
+            state.core().mint_access().await.map_err(|e| match e {
                 // INDETERMINATE — a transport failure, DNS, a timeout, a 5xx:
                 // we learned NOTHING about the credential. It must arrive as a
                 // transport failure, because the socket supervisor retires a
@@ -94,6 +97,12 @@ impl atlas_artifacts::TokenSource for AppTokenSource {
                 other => atlas_artifacts::Error::Unauthorized(format!("{other:?}")),
             })
         })
+    }
+
+    fn credential(&self) -> u64 {
+        self.app
+            .try_state::<crate::commands::auth::AuthState>()
+            .map_or(0, |state| state.core().credential_key())
     }
 }
 
@@ -339,9 +348,12 @@ async fn apply_targets(
         return Err("artifacts cloud is not ready".into());
     };
     let project_ids = if let Some(org_id) = org_id.clone() {
-        tauri::async_runtime::spawn_blocking(move || connected_projects(&project_paths, &org_id))
-            .await
-            .map_err(|e| e.to_string())?
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            connected_projects(&app, &project_paths, &org_id)
+        })
+        .await
+        .map_err(|e| e.to_string())?
     } else {
         Vec::new()
     };
@@ -373,7 +385,7 @@ async fn apply_targets(
 /// tenant must not get a socket opened against the one currently active. The
 /// ids would not resolve there, and the attempt would look like a 404 rather
 /// than the scoping mistake it is.
-fn connected_projects(project_paths: &[String], org_id: &str) -> Vec<String> {
+fn connected_projects(app: &AppHandle, project_paths: &[String], org_id: &str) -> Vec<String> {
     let mut out = Vec::new();
     for path in project_paths {
         // An unreadable store is a Project with no cloud binding as far as this
@@ -385,7 +397,9 @@ fn connected_projects(project_paths: &[String], org_id: &str) -> Vec<String> {
         let Ok(Some(binding)) = store.binding() else {
             continue;
         };
-        if !is_cloud_bound(&binding, org_id) {
+        if !is_cloud_bound(&binding, org_id)
+            || !crate::commands::capture::sends_here(app, path, &binding)
+        {
             continue;
         }
         match binding.remote_workspace_id {
@@ -453,7 +467,9 @@ pub async fn chat_comment_target(
         let Ok(Some(binding)) = store.binding() else {
             return Ok(None);
         };
-        if !is_cloud_bound(&binding, &org_id) {
+        if !is_cloud_bound(&binding, &org_id)
+            || !crate::commands::capture::sends_here(&app, &project_path, &binding)
+        {
             return Ok(None);
         }
         let Some(remote_project_id) = binding.remote_workspace_id else {
@@ -901,11 +917,7 @@ pub async fn artifacts_cloud_session_url(
     let Some(org_id) = state.org_id() else {
         return Ok(None);
     };
-    Ok(Some(atlas_artifacts::session_web_url(
-        &org_id,
-        &project_id,
-        &session_id,
-    )))
+    Ok(endpoints(&app).map(|at| at.session_url(&org_id, &project_id, &session_id)))
 }
 
 /// The full text behind a truncated remote entry.
@@ -1018,8 +1030,17 @@ pub async fn artifacts_cloud_share_revoke(
 
 /// The public address of a share slug — what a guest opens.
 #[tauri::command]
-pub fn artifacts_cloud_share_url(slug: String) -> String {
-    atlas_artifacts::share_web_url(&slug)
+pub fn artifacts_cloud_share_url(slug: String, app: AppHandle) -> Result<String, String> {
+    endpoints(&app)
+        .map(|at| at.share_url(&slug))
+        .ok_or_else(|| "Sign in to share a Session.".into())
+}
+
+/// The signed-in account's server's addresses.
+fn endpoints(app: &AppHandle) -> Option<atlas_endpoints::Endpoints> {
+    let core = app.try_state::<crate::commands::auth::AuthState>()?.core();
+    let session = core.stored()?;
+    Some(core.endpoints(&session.credential.server))
 }
 
 /// The Session's own live link, from a Project's whole list.

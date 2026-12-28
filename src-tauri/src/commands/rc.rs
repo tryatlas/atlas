@@ -352,19 +352,20 @@ impl Drop for StartClaim<'_> {
 /// under its room — the agent's process died, the agent was killed — takes
 /// its record and the room's hold with it, so the room is ended too and the
 /// window hears `ended` rather than the host task retrying a snapshot of a
-/// session that no longer exists. And the auth core's credential rejection:
-/// the server refusing the stored credential is a sign-in change on the host
-/// (CC-1), so every room closes at once — while the bearer still mints, the
-/// same way `auth_sign_out` does it — and the sessions run on. Without it
-/// the host socket failed `401` and the room lingered until `owner_timeout`.
+/// session that no longer exists. And the auth core's credential leaving: the
+/// server refused it, or another server's account is taking its place. Either
+/// is a sign-in change on the host (CC-1), so every room closes at once —
+/// while the bearer still mints, the same way `auth_sign_out` does it — and
+/// the sessions run on. Without it the host socket failed `401` and the room
+/// lingered until `owner_timeout`.
 pub fn install(app: &AppHandle) {
     app.manage(RcState::new());
     if let Some(auth) = app.try_state::<AuthState>() {
         let app = app.clone();
-        auth.core().on_credential_rejected(Arc::new(move || {
+        auth.core().on_credential_leaving(Arc::new(move || {
             let app = app.clone();
             Box::pin(async move {
-                tracing::info!(target: "atlas_rc", "the account's credential was rejected; closing every room");
+                tracing::info!(target: "atlas_rc", "the account's credential is leaving; closing every room");
                 close_all_rooms(&app).await;
             })
         }));
@@ -407,6 +408,13 @@ pub async fn rc_start(
     host: State<'_, Arc<AgentHost>>,
     rc: State<'_, RcState>,
 ) -> Result<RcStarted, String> {
+    if let crate::auth::AuthSnapshot::SignedIn { server, .. } =
+        app.state::<AuthState>().core().snapshot()
+    {
+        if !server.has(atlas_endpoints::feature::REMOTE_CONTROL) {
+            return Err("This Atlas server has no remote control.".into());
+        }
+    }
     let Some(_claim) = rc.claim_start(&session_id) else {
         return Err("Remote control is already starting for this session.".into());
     };
@@ -475,6 +483,7 @@ pub async fn rc_start(
             .map_err(|e| e.to_string())?;
         created = client.create_room(&request).await.map_err(start_error)?;
     }
+    let viewer_url = created.viewer_url;
     let room = created.room;
     let Some(host_secret) = created.host_secret else {
         return Err("The room could not be created; try again.".into());
@@ -498,7 +507,6 @@ pub async fn rc_start(
         org_id,
         workspace_id: room.workspace_id.clone(),
     });
-    let viewer_url = atlas_remote_control::viewer_url(&room.id);
     let wire = RcRoomWire {
         session_id: session_id.clone(),
         room_id: room.id.clone(),
@@ -1210,7 +1218,7 @@ async fn scope_hint(app: &AppHandle, cwd: &str) -> Option<Scope> {
         tracing::info!(target: "atlas_rc", org = %org_id, "the target organisation is not one the account lists; opening a solo room");
         return None;
     }
-    let workspace_id = workspace_for(cwd, &org_id).await;
+    let workspace_id = workspace_for(app, cwd, &org_id).await;
     Some(Scope {
         org_id,
         workspace_id,
@@ -1219,16 +1227,19 @@ async fn scope_hint(app: &AppHandle, cwd: &str) -> Option<Scope> {
 
 /// The session's Project's server Workspace, when it is Cloud-bound to the
 /// Organisation; `None` otherwise.
-async fn workspace_for(cwd: &str, org_id: &str) -> Option<String> {
+async fn workspace_for(app: &AppHandle, cwd: &str, org_id: &str) -> Option<String> {
     if cwd.is_empty() {
         return None;
     }
     let cwd = cwd.to_owned();
     let org_id = org_id.to_owned();
+    let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let store = super::capture::open_reader(&cwd).ok()??;
         let binding = store.binding().ok()??;
-        if !super::artifacts_cloud::is_cloud_bound(&binding, &org_id) {
+        if !super::artifacts_cloud::is_cloud_bound(&binding, &org_id)
+            || !super::capture::sends_here(&app, &cwd, &binding)
+        {
             return None;
         }
         binding.remote_workspace_id
