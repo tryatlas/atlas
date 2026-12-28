@@ -11,7 +11,7 @@ import { SessionHeaderSlot } from "@/features/chat/components/session-header-slo
 import { Plus, Maximize2, Minimize2 } from "lucide-react";
 import { columnChrome } from "../lib/shell-edges";
 import { PaneTopInsetContext } from "../lib/pane-top-inset";
-import { SURFACES, openSurface, surfaceForKey } from "../lib/surfaces";
+import { openSurface, surfaceForKey, useSurfaces } from "../lib/surfaces";
 import { useLayoutStore, type Tab, type ProjectView } from "../stores/layout-store";
 import { PaneTabStrip } from "./pane-tab-strip";
 import { GROUP_OF } from "./tab-panels";
@@ -247,6 +247,7 @@ function SurfaceAdd({ groupId }: { groupId: string }) {
   const hint = useActionShortcut("tabs.openSurface")?.label;
   const label = hint ? `Open a surface (${hint})` : "Open a surface";
   const [open, setOpen] = useState(false);
+  const surfaces = useSurfaces();
 
   useWindowEvent("atlas:open-surface-menu", (detail) => {
     if (detail?.groupId === groupId) setOpen(true);
@@ -283,7 +284,7 @@ function SurfaceAdd({ groupId }: { groupId: string }) {
           openSurface(surface, groupId);
         }}
       >
-        {SURFACES.map((surface) => (
+        {surfaces.map((surface) => (
           <DropdownMenuItem
             key={surface.type}
             aria-keyshortcuts={surface.key}

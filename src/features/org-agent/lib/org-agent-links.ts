@@ -9,9 +9,10 @@
 // and to nothing else — every other URL is drawn as text.
 
 import type { Card, Mention } from "./org-agent-types";
+import { webOrigin } from "@/features/auth/lib/server-features";
 
 /** A place the desktop can open. `web` is an Atlas route with no desktop page
- *  of its own (a project page, a Shared Thread), opened on app.tryatlas.cc. */
+ *  of its own (a project page, a Shared Thread), opened on the server's web app. */
 export type OrgAgentTarget =
   | {
       kind: "session";
@@ -56,7 +57,7 @@ export function routeTarget(route: string): OrgAgentTarget | null {
   let url: URL;
   let parts: string[];
   try {
-    url = new URL(route, "https://app.tryatlas.cc");
+    url = new URL(route, webOrigin());
     parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
   } catch {
     return null;

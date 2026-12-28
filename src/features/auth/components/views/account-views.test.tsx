@@ -77,4 +77,18 @@ describe("AccountMenuView", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: /Settings/ }));
     expect(onOpenSection).toHaveBeenCalledWith("general");
   });
+
+  it("names the self-hosted server, and switches to another account", async () => {
+    const onSwitch = vi.fn();
+    openMenu({
+      signedIn: true,
+      user: { name: "Jane", email: "j@x.co", avatar: null },
+      serverName: "localhost:8000",
+      others: [{ key: "", label: "Jane Doe", server: "Atlas Cloud" }],
+      onSwitch,
+    });
+    expect(await screen.findByText("on localhost:8000")).toBeTruthy();
+    fireEvent.click(screen.getByRole("menuitem", { name: /Jane Doe/ }));
+    expect(onSwitch).toHaveBeenCalledWith("");
+  });
 });

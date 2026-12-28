@@ -75,6 +75,7 @@ import {
 import { paletteActions } from "./palette-actions";
 import { pullRequestScenarios } from "./pull-request";
 import { sourceControlScenarios } from "./source-control";
+import { selfHosted } from "./self-hosted";
 import { sessionContext } from "./session-context";
 import { sessionProjects } from "./session-projects";
 import { sidebar } from "./sidebar";
@@ -172,6 +173,7 @@ const all: Scenario[] = [
   canvas,
   inboxLong,
   freshInstall,
+  selfHosted,
   commsNotConnected,
   commsConnecting,
   commsUnavailable,

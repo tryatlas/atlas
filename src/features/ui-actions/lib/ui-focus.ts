@@ -18,6 +18,7 @@ import { runAction } from "@/features/keybindings/lib/action-registry";
 import { readArgs, refuse } from "./args";
 import { activeProject, resolvePath, tabInScope } from "./scope";
 import type { UiActionRequest } from "./types";
+import { hasServerFeature } from "@/features/auth/lib/server-features";
 
 const TARGETS = ["tab", "panel", "section", "group", "explorer"] as const;
 const PANELS = [
@@ -89,6 +90,9 @@ export async function performFocus(request: UiActionRequest): Promise<unknown> {
     }
     case "panel": {
       const name = a.oneOf("name", PANELS);
+      if (name === "team_chat" && !hasServerFeature("chat")) {
+        refuse("the signed-in Atlas server has no team chat");
+      }
       const wanted = a.optBool("visible") ?? !panelVisible(name);
       if (panelVisible(name) !== wanted) togglePanel(name);
       return { panel: name, visible: panelVisible(name) };

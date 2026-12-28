@@ -16,6 +16,7 @@ import { errInfo } from "./agent-signin";
 import { drivenElsewhere, driverLabel, rc, type RcDriver, type RcRoom } from "./rc-api";
 import { ensureRcMirror } from "./rc-mirror";
 import { useRcRoom, useRcStore } from "../stores/rc-store";
+import { useActiveRemoteOrgId } from "@/features/organisations/lib/org-server";
 
 export interface RemoteControl {
   room: RcRoom | undefined;
@@ -77,8 +78,9 @@ export function useRemoteControl(sessionId: string, title: string): RemoteContro
   const activeOrg = useOrgStore((s) =>
     s.organisations.find((o) => o.id === s.activeOrganisationId),
   );
+  const remoteOrgId = useActiveRemoteOrgId();
   const shareWith =
-    active && room.scope === null && signedIn && activeOrg?.remoteId
+    active && room.scope === null && signedIn && activeOrg && remoteOrgId
       ? { name: activeOrg.name }
       : null;
 

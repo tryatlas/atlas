@@ -23,6 +23,7 @@ import { openSpaceOnPage } from "@/features/spaces/lib/open-space";
 import { readArgs, refuse } from "./args";
 import { activeProject, resolvePath, tabInScope } from "./scope";
 import type { UiActionRequest } from "./types";
+import { hasServerFeature } from "@/features/auth/lib/server-features";
 
 const TARGETS = [
   "file",
@@ -145,6 +146,7 @@ export async function performOpen(request: UiActionRequest): Promise<unknown> {
  *  (not a folder) in its Space's tree, read afresh. Spaces are the
  *  organisation's, not a project's, so no project is involved. */
 async function openSpacePage(convId: string, pageId: string) {
+  if (!hasServerFeature("spaces")) return refuse("the signed-in Atlas server has no Spaces");
   const comms = useCommsStore.getState();
   const conv = comms.conversations.find((c) => c.id === convId);
   if (!conv)

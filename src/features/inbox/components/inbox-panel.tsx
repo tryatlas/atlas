@@ -30,7 +30,6 @@ import { dayHeading, startOfDay } from "@/features/artifacts/lib/board";
 import { DestinationActions } from "@/features/layout/components/destination-actions";
 import { useLayoutStore } from "@/features/layout/stores/layout-store";
 import { useOrgDirectory, type OrgDirectory } from "@/features/organisations/lib/use-org-directory";
-import { useOrgStore } from "@/features/organisations/stores/org-store";
 import { errInfo } from "@/features/chat/lib/agent-signin";
 import { formatFullTimestamp } from "@/lib/format-time";
 import { timeAgo } from "@/lib/time-ago";
@@ -40,6 +39,7 @@ import { GlassIconButton } from "@/features/sidebar/components/glass-icon-button
 import { inbox, type InboxEntry, type InboxFilter, type InboxKind } from "../lib/inbox-api";
 import { useInboxStore } from "../stores/inbox-store";
 import { Button, HintGroup, HintItem, Segmented } from "@tryatlas/design";
+import { useActiveRemoteOrgId } from "@/features/organisations/lib/org-server";
 
 const KIND_ICON: Record<InboxKind, LucideIcon> = {
   artifact_mention: AtSign,
@@ -73,9 +73,7 @@ export function InboxPanel() {
   const { setUnread, decrement } = useInboxStore((s) => s.actions);
   const directory = useOrgDirectory();
   // The server Organisation: a switch reads its inbox, from All.
-  const orgId = useOrgStore(
-    (s) => s.organisations.find((o) => o.id === s.activeOrganisationId)?.remoteId ?? null,
-  );
+  const orgId = useActiveRemoteOrgId();
   /** Only the newest read may write: a filter flicked twice must not show
    *  the first one's page. */
   const seq = useRef(0);
@@ -271,7 +269,7 @@ export function InboxPanel() {
             {!orgId ? (
               <Empty
                 title="Your inbox lives in a synced organisation"
-                body="Switch to an organisation synced to Atlas Cloud to see who mentioned you, replied to you, or commented on your sessions."
+                body="Switch to a synced organisation to see who mentioned you, replied to you, or commented on your sessions."
               />
             ) : load.state === "loading" ? (
               <Skeleton />

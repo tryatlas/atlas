@@ -9,6 +9,7 @@ import {
 } from "./layout/settings-layout";
 import { SettingSwitch } from "./layout/setting-controls";
 import { Select, Switch } from "@tryatlas/design";
+import { useServerFeature } from "@/features/auth/lib/server-features";
 
 const DURATION_OPTIONS: { value: number; label: string }[] = [
   { value: 0, label: "Always" },
@@ -54,7 +55,8 @@ function TierSection({ tier, masterOn }: { tier: NotificationTier; masterOn: boo
   const settings = useSettingsStore((s) => s.settings);
   const { updateSettings } = useSettingsStore((s) => s.actions);
   const group = TIER_SETTINGS[tier];
-  const kinds = kindsInTier(tier);
+  const hasChat = useServerFeature("chat");
+  const kinds = kindsInTier(tier).filter(({ entry }) => hasChat || entry.source !== "chat");
   const disabled = new Set(settings.notifyDisabledKinds);
   /** The disabled list with `kind` switched on or off. Ids this catalog does
    *  not know are kept as they are. */
@@ -64,6 +66,7 @@ function TierSection({ tier, masterOn }: { tier: NotificationTier; masterOn: boo
       : [...settings.notifyDisabledKinds.filter((k) => k !== kind), kind];
   const off = !masterOn;
   const offReason = "Notifications are off.";
+  if (kinds.length === 0) return null;
   return (
     <SettingsSection title={group.title} description={group.description}>
       <SettingsGroup>

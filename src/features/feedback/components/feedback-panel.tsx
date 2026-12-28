@@ -23,7 +23,10 @@ export function FeedbackPanel() {
   const snapshot = useAuthStore((s) => s.snapshot);
   const settings = useSettingsStore((s) => s.settings);
 
-  const user = snapshot.status === "signed-in" ? snapshot.user : null;
+  // An account on somebody's own server means nothing to Atlas: anonymous, and
+  // no switch that says otherwise.
+  const user =
+    snapshot.status === "signed-in" && snapshot.server.kind === "cloud" ? snapshot.user : null;
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 

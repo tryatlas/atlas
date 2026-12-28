@@ -9,12 +9,15 @@ export function CommsNotConnectedView({
   orgName,
   signedIn,
   syncing,
+  elsewhere = null,
   onConnect,
 }: {
   /** `null` when no organisation is selected: no action to offer. */
   orgName: string | null;
   signedIn: boolean;
   syncing: boolean;
+  /** The server the organisation is on, when another one is signed in to. */
+  elsewhere?: string | null;
   onConnect: () => void;
 }) {
   return (
@@ -33,12 +36,14 @@ export function CommsNotConnectedView({
           icon={MessageCircle}
           title={orgName ? `${orgName} isn't connected` : "No organization selected"}
           description={
-            orgName
-              ? "Team chat needs this organization synced to your Atlas account."
-              : "Select an organization to use team chat."
+            elsewhere
+              ? `This organization is on ${elsewhere}. Switch to your account there to use its chat.`
+              : orgName
+                ? "Team chat needs this organization synced to your Atlas account."
+                : "Select an organization to use team chat."
           }
           action={
-            orgName ? (
+            orgName && !elsewhere ? (
               // Filled, not outline: a transparent button lets the dots
               // show through its label.
               <Button variant="secondary" size="lg" disabled={syncing} onClick={onConnect}>

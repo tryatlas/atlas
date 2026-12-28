@@ -3,6 +3,7 @@ import { useAuthStore } from "@/features/auth/stores/auth-store";
 import { useOrgStore } from "@/features/organisations/stores/org-store";
 import type { Organisation } from "@/features/organisations/types";
 import { CommsNotConnectedView } from "./views/comms-not-connected-view";
+import { serverName } from "@/features/auth/lib/server-name";
 
 /**
  * What the chat panel shows when the active organisation is local-only.
@@ -20,6 +21,8 @@ export function CommsNotConnected({ org }: { org: Organisation | null }) {
   const signedIn = useAuthStore((s) => s.snapshot).status === "signed-in";
   const { enableSync } = useOrgStore((s) => s.actions);
   const [syncing, setSyncing] = useState(false);
+  // Linked, on a server this account is not on: syncing it is not the fix.
+  const elsewhere = org?.remoteId && signedIn ? serverName(org.server) : null;
 
   const connect = () => {
     if (!org) return;
@@ -38,6 +41,7 @@ export function CommsNotConnected({ org }: { org: Organisation | null }) {
       orgName={org?.name ?? null}
       signedIn={signedIn}
       syncing={syncing}
+      elsewhere={elsewhere}
       onConnect={connect}
     />
   );

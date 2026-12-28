@@ -1,5 +1,7 @@
 import { useAuthStore } from "../stores/auth-store";
 import { ConnectDialogView } from "./views/connect-dialog-view";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { toast } from "sonner";
 
 /** The connecting dialog's container (see `ConnectDialogView` for why the
  *  device code is the content). Mounted once, in `App.tsx`. */
@@ -8,7 +10,10 @@ export function ConnectDialog() {
   const snapshot = useAuthStore((s) => s.snapshot);
   const error = useAuthStore((s) => s.error);
   const starting = useAuthStore((s) => s.starting);
-  const { cancelSignIn, closeDialog, beginSignIn } = useAuthStore((s) => s.actions);
+  const choice = useAuthStore((s) => s.choice);
+  const { cancelSignIn, closeDialog, setChoice, submitChoice, chooseAgain } = useAuthStore(
+    (s) => s.actions,
+  );
 
   const connecting = snapshot.status === "connecting" ? snapshot : null;
 
@@ -20,9 +25,16 @@ export function ConnectDialog() {
         // against a request the user visibly cancelled would be dishonest.
         if (!next) void cancelSignIn();
       }}
-      done={snapshot.status === "signed-in"}
+      done={snapshot.status === "signed-in" && !choice}
       error={error}
       code={connecting}
+      serverUrl={connecting?.server.url ?? null}
+      choice={choice}
+      onChoice={setChoice}
+      onContinue={() => void submitChoice()}
+      onOpenSetup={(url) =>
+        void openUrl(url).catch(() => toast.error("Could not open your browser."))
+      }
       starting={starting}
       onCopy={async () => {
         if (!connecting) return false;
@@ -36,7 +48,7 @@ export function ConnectDialog() {
           return false;
         }
       }}
-      onRetry={() => void beginSignIn()}
+      onRetry={chooseAgain}
       onCancel={() => void cancelSignIn()}
       onClose={closeDialog}
     />

@@ -94,7 +94,7 @@ export function SessionFooter({
 
   const comments = useRowComments(tabId);
   const ready = !!target && !!detail;
-  const why = "Share this project to Atlas Cloud to use this";
+  const why = "Share this project with your organization to use this";
 
   const openInTimeline = () => {
     if (!target) return;

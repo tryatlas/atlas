@@ -17,13 +17,18 @@
 // read returns, for the life of the page.
 
 import { emit } from "@tauri-apps/api/event";
+import { CLOUD, SELF_HOSTED, SELF_HOSTED_URL, probe } from "./accounts";
 import type {
   AccountOrg,
+  Accounts,
   AuthSnapshot,
   CreatedOrg,
   OrgInvitation,
   OrgMember,
   Role,
+  ServerProbe,
+  SignedIn,
+  SignInTarget,
 } from "@/features/auth/lib/auth-api";
 import type {
   CaptureResult,
@@ -84,8 +89,9 @@ const NORTHWIND: AccountOrg = { id: SECOND_ORG_ID, name: "Northwind Labs", role:
 /** The signed-in account. The avatar points at a real seeded PNG in the fake
  *  tree, so `convertFileSrc` resolves it to an image instead of a broken one —
  *  the initials fallback is exercised by the members below, which have none. */
-const SIGNED_IN: AuthSnapshot = {
+const SIGNED_IN: SignedIn = {
   status: "signed-in",
+  server: CLOUD,
   user: {
     id: "usr_dev",
     name: "Dev Halvorsen",
@@ -97,10 +103,34 @@ const SIGNED_IN: AuthSnapshot = {
   commsOrgId: MOCK_ORG_ID,
 };
 
+/** The same person on their own server, once they have signed in there. */
+const SELF_HOSTED_ACCOUNT: SignedIn = {
+  status: "signed-in",
+  server: SELF_HOSTED,
+  user: { id: "usr_self", name: "Dev Halvorsen", email: "dev@home.lab", avatarPath: null },
+  orgs: [{ id: "org_home", name: "Home Lab", role: "admin" }],
+  activeOrgId: "org_home",
+  commsOrgId: "org_home",
+};
+
+/** The accounts signed in to on this "device", by server address. */
+const held = new Map<string | null, SignedIn>([[null, SIGNED_IN]]);
+let lastServer: string | null = null;
+
+/** Land in the self-hosted account, as if it had been signed in to: the
+ *  `self-hosted` scenario starts here. */
+export function startSelfHosted(): void {
+  held.set(SELF_HOSTED_URL, structuredClone(SELF_HOSTED_ACCOUNT));
+  lastServer = SELF_HOSTED_URL;
+  snapshot = structuredClone(SELF_HOSTED_ACCOUNT);
+}
+
 let snapshot: AuthSnapshot = structuredClone(SIGNED_IN);
 
 /** The pending `auth_sign_in` grant, so cancelling actually cancels it. */
 let grantTimer: number | null = null;
+/** The account in use when that grant began, for a cancel to go back to. */
+let before: SignedIn | null = null;
 
 /** Every auth transition Rust makes is broadcast to every window; App.tsx
  *  folds the org list into the switcher from this event and nothing else, so a
@@ -585,6 +615,9 @@ export interface IntegrationsResponses {
   auth_refresh: AuthSnapshot;
   auth_sign_in: AuthSnapshot;
   auth_cancel_sign_in: AuthSnapshot;
+  auth_probe_server: ServerProbe;
+  auth_accounts: Accounts;
+  auth_switch_account: AuthSnapshot;
   auth_sign_out: boolean;
   auth_set_active_org: Unread;
   auth_create_org: CreatedOrg;
@@ -625,18 +658,24 @@ export const integrationsHandlers: TypedHandlers<IntegrationsResponses> = {
    * and flips to signed-in a beat later, which is the only way to see the
    * connect dialog's code, its countdown, and its own dismissal.
    */
-  auth_sign_in: (): AuthSnapshot => {
+  auth_sign_in: ({ target }): AuthSnapshot => {
+    const { kind } = target as SignInTarget;
+    const landing = kind === "cloud" ? SIGNED_IN : SELF_HOSTED_ACCOUNT;
+    before = snapshot.status === "signed-in" ? snapshot : null;
     snapshot = {
       status: "connecting",
+      server: landing.server,
       userCode: "WDJB-MJHT",
-      verificationUri: "https://app.tryatlas.cc/device",
+      verificationUri: `${landing.server.webUrl}/device`,
       expiresAt: new Date(Date.now() + 600_000).toISOString(),
     };
     broadcast();
     grantTimer = window.setTimeout(() => {
       grantTimer = null;
       if (snapshot.status !== "connecting") return;
-      snapshot = structuredClone(SIGNED_IN);
+      snapshot = structuredClone(landing);
+      held.set(landing.server.url, landing);
+      if (landing.server.url) lastServer = landing.server.url;
       broadcast();
     }, 2_500);
     return snapshot;
@@ -646,7 +685,30 @@ export const integrationsHandlers: TypedHandlers<IntegrationsResponses> = {
       clearTimeout(grantTimer);
       grantTimer = null;
     }
-    snapshot = { status: "signed-out" };
+    snapshot = before ?? { status: "signed-out" };
+    broadcast();
+    return snapshot;
+  },
+  auth_probe_server: ({ address }): Promise<ServerProbe> =>
+    new Promise((done) => window.setTimeout(() => done(probe(String(address))), 600)),
+  auth_accounts: (): Accounts => {
+    const active = snapshot.status === "signed-in" ? snapshot.server.url : undefined;
+    return {
+      accounts: [...held.values()]
+        .map(({ server, user, activeOrgId }) => ({
+          server,
+          user,
+          activeOrgId,
+          active: server.url === active,
+        }))
+        .sort((a, b) => Number(b.active) - Number(a.active)),
+      lastServer,
+    };
+  },
+  auth_switch_account: ({ server }): AuthSnapshot => {
+    const account = held.get((server as string | null) ?? null);
+    if (!account) fail("That account is no longer signed in on this device.");
+    snapshot = structuredClone(account);
     broadcast();
     return snapshot;
   },
@@ -656,6 +718,7 @@ export const integrationsHandlers: TypedHandlers<IntegrationsResponses> = {
    * return `true` for the quiet path.
    */
   auth_sign_out: (): boolean => {
+    if (snapshot.status === "signed-in") held.delete(snapshot.server.url);
     snapshot = { status: "signed-out" };
     broadcast();
     return false;

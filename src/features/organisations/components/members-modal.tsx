@@ -6,6 +6,7 @@ import { useAuthStore } from "@/features/auth/stores/auth-store";
 import type { Role } from "@/features/auth/lib/roles";
 import { memberRowAccess } from "../lib/member-access";
 import { leaveOrgAndData } from "../lib/org-switch";
+import { remoteIdHere } from "../lib/org-server";
 import { useMembersStore } from "../stores/members-store";
 import { useOrgStore } from "../stores/org-store";
 import type { Organisation } from "../types";
@@ -33,7 +34,8 @@ export function MembersModal({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const orgId = org?.remoteId ?? null;
+  const server = useAuthStore((s) => s.server);
+  const orgId = remoteIdHere(org, server);
   const byOrg = useMembersStore((s) => s.byOrg);
   const { load, setRole, remove, invite, cancelInvite } = useMembersStore((s) => s.actions);
   const snapshot = useAuthStore((s) => s.snapshot);

@@ -14,6 +14,56 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import type { Role } from "./roles";
 
+/**
+ * Which server an account is on. Mirrors Rust `ServerView`.
+ *
+ * "Atlas Cloud" and "Local server" are the words on screen, `selfHosted` the
+ * word in code: "local" already names what never leaves this machine.
+ */
+export interface ServerView {
+  kind: "cloud" | "selfHosted";
+  /** The server's address; `null` for Atlas Cloud. */
+  url: string | null;
+  /** What a person calls it: "tryatlas.cc", "localhost:8000". */
+  host: string;
+  /** Where its web pages are, with no trailing slash. */
+  webUrl: string;
+  /** Where its chat service answers, for a file's own address. */
+  chatUrl: string;
+  /** What a self-hosted server has; a name left out is off. Read it through
+   *  `serverHas`. Empty for Atlas Cloud, which has everything. */
+  features: Record<string, boolean>;
+}
+
+/** Which server a person chose to sign in to. */
+export type SignInTarget = { kind: "cloud" } | { kind: "selfHosted"; url: string };
+
+/** What came of asking an address whether it is an Atlas server. */
+export type ServerProbe =
+  | { kind: "ready"; url: string; features: Record<string, boolean> }
+  /** No account on it yet, so nobody could approve a sign-in. */
+  | { kind: "needsSetup"; url: string; setupUrl: string; message: string }
+  /** Not there, but `url` can be tried instead, if the person says so. */
+  | { kind: "elsewhere"; url: string; message: string }
+  | { kind: "refused"; message: string };
+
+/** One account this device is signed in to. */
+export interface AccountEntry {
+  server: ServerView;
+  /** `null` until its first profile fetch. */
+  user: AccountUser | null;
+  /** The server id of the organisation it was last acting for. */
+  activeOrgId: string | null;
+  active: boolean;
+}
+
+export interface Accounts {
+  /** At most one per server, the active one first. */
+  accounts: AccountEntry[];
+  /** The self-hosted address last signed in at. Only ever fills the field. */
+  lastServer: string | null;
+}
+
 /** No credential stored. */
 export interface SignedOut {
   status: "signed-out";
@@ -22,6 +72,8 @@ export interface SignedOut {
 /** A device grant is in flight, awaiting approval in the browser. */
 export interface Connecting {
   status: "connecting";
+  /** The server being signed in to, not one already signed in to. */
+  server: ServerView;
   /** Shown only behind the "enter the code manually" disclosure. */
   userCode: string;
   /** The plain approval URL, for that same manual fallback. */
@@ -70,6 +122,7 @@ export interface AccountOrg {
 /** A credential is held. */
 export interface SignedIn {
   status: "signed-in";
+  server: ServerView;
   /**
    * `null` only between holding a credential and the first successful profile
    * fetch — a network blip right after approval, or an upgrade from a build
@@ -116,7 +169,17 @@ export const auth = {
    * completes. Calling it again while one is in flight resumes the same grant
    * and reopens the browser rather than minting a competing code.
    */
-  signIn: () => invoke<AuthSnapshot>("auth_sign_in"),
+  signIn: (target: SignInTarget) => invoke<AuthSnapshot>("auth_sign_in", { target }),
+  /** Is there an Atlas server at this address? Sends nothing about anyone. */
+  probeServer: (address: string) => invoke<ServerProbe>("auth_probe_server", { address }),
+  /** Every account this device is signed in to. */
+  accounts: () => invoke<Accounts>("auth_accounts"),
+  /** Use another of them, by its server's address (`null`: Atlas Cloud). The
+   *  one left stays signed in. Callers go through `switchAccount`, which also
+   *  moves the organisation on screen. */
+  switchAccount: (server: string | null) => invoke<AuthSnapshot>("auth_switch_account", { server }),
+  /** Act for an organisation of this account; `null` for none. */
+  setActiveOrg: (orgId: string | null) => invoke<void>("auth_set_active_org", { orgId }),
   /** Abandon an in-flight grant. Idempotent. */
   cancelSignIn: () => invoke<AuthSnapshot>("auth_cancel_sign_in"),
   /**

@@ -12,7 +12,7 @@ import { useEffect, useMemo } from "react";
 import type { AccountUser } from "@/features/auth/lib/auth-api";
 import { useAuthStore } from "@/features/auth/stores/auth-store";
 import { useMembersStore } from "@/features/organisations/stores/members-store";
-import { useOrgStore } from "@/features/organisations/stores/org-store";
+import { useActiveRemoteOrgId } from "@/features/organisations/lib/org-server";
 
 export interface RcPerson {
   /** Ready for `AccountAvatar` — a photo when the roster has one, else an
@@ -35,9 +35,7 @@ export type RcPeopleResolver = (id: string, wireName?: string | null) => RcPerso
 export function useRcPeople(scopeOrgId: string | null): RcPeopleResolver {
   const snapshot = useAuthStore((s) => s.snapshot);
   const me = snapshot.status === "signed-in" ? (snapshot.user ?? null) : null;
-  const activeRemoteId = useOrgStore(
-    (s) => s.organisations.find((o) => o.id === s.activeOrganisationId)?.remoteId ?? null,
-  );
+  const activeRemoteId = useActiveRemoteOrgId();
   const orgId = scopeOrgId ?? activeRemoteId;
   const members = useMembersStore((s) => (orgId ? s.byOrg[orgId]?.members : undefined));
   const { load } = useMembersStore((s) => s.actions);

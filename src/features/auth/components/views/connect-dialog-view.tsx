@@ -1,13 +1,20 @@
 import { useEffect, useState } from "react";
 import { Check, Copy, MonitorSmartphone } from "lucide-react";
+import type { ServerChoice } from "../../lib/server-name";
 import {
   Button,
   Dialog,
   DialogContent,
   DialogDescription,
   DialogTitle,
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
   Icon,
+  Input,
   Spinner,
+  Toggle,
 } from "@tryatlas/design";
 
 export interface DeviceCode {
@@ -27,6 +34,10 @@ export interface DeviceCode {
  * which grant to approve — and the user reading it across is what guarantees
  * the approved grant is this one.
  *
+ * Before it, the choice of server: Atlas Cloud, or one somebody runs
+ * themselves, by its address. It is asked every time and nothing is contacted
+ * until Continue; an address used before is filled in, not used.
+ *
  * So: the code up front, one button that copies it and says so, and the waiting
  * state underneath. No corner close: Escape, a click outside and the footer
  * button are the ways out, and all of them abandon the grant.
@@ -37,6 +48,11 @@ export function ConnectDialogView({
   done,
   error,
   code,
+  serverUrl = null,
+  choice = null,
+  onChoice,
+  onContinue,
+  onOpenSetup,
   starting,
   onCopy,
   onRetry,
@@ -50,6 +66,13 @@ export function ConnectDialogView({
   error: string | null;
   /** The grant's code, once one is running. */
   code: DeviceCode | null;
+  /** The self-hosted server the code is for; `null` for Atlas Cloud. */
+  serverUrl?: string | null;
+  /** Which server, while that is still the question. */
+  choice?: ServerChoice | null;
+  onChoice?: (change: { kind?: ServerChoice["kind"]; address?: string }) => void;
+  onContinue?: () => void;
+  onOpenSetup?: (url: string) => void;
   starting: boolean;
   /** Copies the code; resolves whether it landed. */
   onCopy: () => Promise<boolean>;
@@ -67,15 +90,22 @@ export function ConnectDialogView({
     return () => clearTimeout(t);
   }, [copied]);
 
+  const choosing = !done && !error && !code && choice !== null;
+  const useOther = choice?.kind === "selfHosted" && choice.probe?.kind === "elsewhere";
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent showCloseButton={false} data-connect-dialog="" className="gap-0 p-0">
         <div className="flex items-start gap-2.5 border-b border-border px-4 py-3">
           <Icon icon={MonitorSmartphone} size="lg" className="mt-0.5 text-muted-foreground" />
           <div>
-            <DialogTitle>Connect your Atlas account</DialogTitle>
+            <DialogTitle>
+              {choosing ? "Where is your Atlas account?" : "Connect your Atlas account"}
+            </DialogTitle>
             <DialogDescription className="mt-0.5">
-              Approve this device in your browser to finish.
+              {choosing
+                ? "Sign in to Atlas Cloud, or to a server you or your team runs."
+                : `Approve this device on ${serverUrl ?? "Atlas Cloud"} to finish.`}
             </DialogDescription>
           </div>
         </div>
@@ -93,6 +123,14 @@ export function ConnectDialogView({
                 Try again
               </Button>
             </div>
+          ) : choosing ? (
+            <ServerChoiceForm
+              choice={choice}
+              checking={starting}
+              onChoice={(change) => onChoice?.(change)}
+              onSubmit={() => onContinue?.()}
+              onOpenSetup={(url) => onOpenSetup?.(url)}
+            />
           ) : (
             <>
               {code ? (
@@ -152,8 +190,105 @@ export function ConnectDialogView({
           <Button variant="ghost" size="sm" onClick={done ? onClose : onCancel}>
             {done ? "Close" : "Cancel"}
           </Button>
+          {choosing && (
+            <Button
+              size="sm"
+              type="submit"
+              form={FORM_ID}
+              disabled={starting || (choice.kind === "selfHosted" && !choice.address.trim())}
+            >
+              {starting && <Spinner size="sm" label="" />}
+              {useOther ? "Use this address" : "Continue"}
+            </Button>
+          )}
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+const FORM_ID = "connect-server-choice";
+
+const CHOICES = [
+  { kind: "cloud", label: "Atlas Cloud" },
+  { kind: "selfHosted", label: "Local server" },
+] as const;
+
+/** Atlas Cloud, or a server by its address, and what came of checking it. */
+function ServerChoiceForm({
+  choice,
+  checking,
+  onChoice,
+  onSubmit,
+  onOpenSetup,
+}: {
+  choice: ServerChoice;
+  checking: boolean;
+  onChoice: (change: { kind?: ServerChoice["kind"]; address?: string }) => void;
+  onSubmit: () => void;
+  onOpenSetup: (url: string) => void;
+}) {
+  const { probe } = choice;
+  return (
+    <form
+      id={FORM_ID}
+      className="flex flex-col gap-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSubmit();
+      }}
+    >
+      <div className="flex gap-1.5">
+        {CHOICES.map(({ kind, label }) => (
+          <Toggle
+            key={kind}
+            variant="outline"
+            size="sm"
+            pressed={choice.kind === kind}
+            onPressedChange={() => onChoice({ kind })}
+          >
+            {label}
+          </Toggle>
+        ))}
+      </div>
+      {choice.kind === "selfHosted" && (
+        <Field>
+          <FieldLabel htmlFor="connect-server-address">Server address</FieldLabel>
+          <Input
+            id="connect-server-address"
+            autoFocus
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            className="font-mono"
+            value={choice.address}
+            onChange={(e) => onChoice({ address: e.target.value })}
+            aria-invalid={probe?.kind === "refused" || undefined}
+          />
+          {probe && probe.kind !== "ready" ? (
+            <FieldError>{probe.message}</FieldError>
+          ) : (
+            <FieldDescription>
+              {checking
+                ? `Checking ${choice.address}…`
+                : "The address you open it at in your browser."}
+            </FieldDescription>
+          )}
+          {probe?.kind === "elsewhere" && !probe.message.includes(probe.url) && (
+            <p className="font-mono text-xs break-all text-secondary-foreground">{probe.url}</p>
+          )}
+          {probe?.kind === "needsSetup" && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="self-start"
+              onClick={() => onOpenSetup(probe.setupUrl)}
+            >
+              Open its setup page
+            </Button>
+          )}
+        </Field>
+      )}
+    </form>
   );
 }

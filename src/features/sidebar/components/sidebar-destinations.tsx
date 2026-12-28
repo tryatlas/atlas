@@ -36,6 +36,8 @@ import {
 import { useOrgStore } from "@/features/organisations/stores/org-store";
 import { useInboxStore, useInboxUnreadPoll } from "@/features/inbox/stores/inbox-store";
 import { Hint, Icon } from "@tryatlas/design";
+import { useActiveRemoteOrgId } from "@/features/organisations/lib/org-server";
+import { useServerFeature } from "@/features/auth/lib/server-features";
 
 /** One destination: an icon and its label, lit while its view is on screen.
  *  `iconOnly` drops the label to the tooltip, for the sidebar's top row and
@@ -127,6 +129,8 @@ export function TeamChatButton() {
   const open = useLayoutStore(teamChatDestinationShown);
   const access = useTeamAccess();
   const unread = useCommsStore((s) => hasUnreadConversation(s.reads, s.conversations));
+  // Locked is one thing, absent another: a server without chat has no button.
+  if (!useServerFeature("chat")) return null;
   return (
     <DestinationButton
       icon={MessagesSquare}
@@ -146,9 +150,7 @@ export function TeamChatButton() {
  *  local-only Organisation has no inbox and no row. */
 export function InboxButton() {
   const open = useLayoutStore((s) => destinationShown(s, "inbox"));
-  const remoteOrgId = useOrgStore(
-    (s) => s.organisations.find((o) => o.id === s.activeOrganisationId)?.remoteId ?? null,
-  );
+  const remoteOrgId = useActiveRemoteOrgId();
   useInboxUnreadPoll(remoteOrgId);
   const unread = useInboxStore((s) => (s.unread ?? 0) > 0);
   if (!remoteOrgId) return null;
@@ -181,6 +183,7 @@ export function TimelineButton() {
  *  given the room. Its home is the side panel (⌘⌥A, `org-agent.ts`). */
 export function AgentButton() {
   const open = useLayoutStore(agentPageShown);
+  if (!useServerFeature("agent")) return null;
   return (
     <DestinationButton
       icon={DESTINATIONS.agent.icon}

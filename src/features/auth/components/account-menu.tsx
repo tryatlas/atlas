@@ -9,7 +9,8 @@ import { useSettingsStore } from "@/features/settings/stores/settings-store";
 import type { AppSettings } from "@/features/settings/lib/app-settings";
 import { SCALE_PRESETS } from "@/features/settings/lib/ui-scale";
 import { UiScalePanel } from "@/features/settings/components/ui-scale-control";
-import { type SignedIn, type SignedOut } from "../lib/auth-api";
+import { type AccountEntry, type SignedIn, type SignedOut } from "../lib/auth-api";
+import { serverName } from "../lib/server-name";
 import { useAuthStore } from "../stores/auth-store";
 import { AccountAvatar } from "./account-avatar";
 import { AccountMenuView, type ThemeModeOption } from "./views/account-menu-view";
@@ -38,6 +39,7 @@ export function AccountMenu({
   account,
   side = "top",
   extra,
+  onSwitchAccount,
   children,
 }: {
   /**
@@ -50,9 +52,12 @@ export function AccountMenu({
   side?: "top" | "bottom";
   /** Rows a host folds in after Privacy (the title bar's Help). */
   extra?: ReactNode;
+  /** Use another account this device is signed in to. */
+  onSwitchAccount: (account: AccountEntry) => void;
   children: ReactElement;
 }) {
   const { signOut, beginSignIn } = useAuthStore((s) => s.actions);
+  const accounts = useAuthStore((s) => s.accounts);
   const settings = useSettingsStore((s) => s.settings);
   const { updateSettings } = useSettingsStore((s) => s.actions);
   const settingsKeys = useActionShortcut("app.settings")?.label;
@@ -77,6 +82,18 @@ export function AccountMenu({
           : null
       }
       signedIn={signedIn}
+      serverName={signedIn && account.server.url ? serverName(account.server.url) : null}
+      others={accounts
+        .filter((a) => !a.active)
+        .map((a) => ({
+          key: a.server.url ?? "",
+          label: a.user?.name.trim() || a.user?.email || "Atlas account",
+          server: serverName(a.server.url),
+        }))}
+      onSwitch={(key) => {
+        const other = accounts.find((a) => (a.server.url ?? "") === key);
+        if (other) onSwitchAccount(other);
+      }}
       side={side}
       settingsShortcut={settingsKeys ? <KbdCombo combo={settingsKeys} /> : undefined}
       settingsShortcutAria={settingsKeys ? ariaKeyShortcut(settingsKeys) : undefined}

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { deepActiveElement } from "@/lib/deep-active-element";
 import { useSettingsNav } from "@/features/settings/stores/settings-nav-store";
-import { SURFACES, openSurface, surfaceForKey } from "../lib/surfaces";
+import { openSurface, surfaceForKey, useSurfaces } from "../lib/surfaces";
 import { useLayoutStore } from "../stores/layout-store";
 import { SurfaceLauncherView } from "./views/surface-launcher-view";
 
@@ -36,6 +36,7 @@ export function SurfaceLauncher({
   // pressed from wherever you were — usually the chat composer — and without
   // this the letter that follows would be typed into it.
   const rootRef = useRef<HTMLDivElement>(null);
+  const surfaces = useSurfaces();
   useEffect(() => {
     if (focused) rootRef.current?.focus({ preventScroll: true });
   }, [focused]);
@@ -66,7 +67,7 @@ export function SurfaceLauncher({
   return (
     <SurfaceLauncherView
       rootRef={rootRef}
-      surfaces={SURFACES}
+      surfaces={surfaces}
       onPick={(surface) => openSurface(surface, groupId)}
     />
   );

@@ -1,6 +1,7 @@
 import { TEAM_CHAT_TAB, useLayoutStore, type PlacementForm } from "../stores/layout-store";
 import { destinationShown } from "./destinations";
 import { revealSingleton, singletonShown } from "./singleton-surface";
+import { hasServerFeature } from "@/features/auth/lib/server-features";
 
 /**
  * Team chat is both a surface and a destination (ADR-0024, amended
@@ -47,6 +48,7 @@ export function teamChatForm(s: LayoutSnapshot = useLayoutStore.getState()): Tea
 /** Bring team chat on screen in `form` (default: `teamChatForm`), moving it
  *  out of the other form if it is there. */
 export function revealTeamChat(form: TeamChatForm = teamChatForm()): void {
+  if (!hasServerFeature("chat")) return;
   if (form === "destination") useLayoutStore.getState().actions.showDestination(TEAM_CHAT_TAB);
   else revealSingleton(TEAM_CHAT_TAB);
 }
