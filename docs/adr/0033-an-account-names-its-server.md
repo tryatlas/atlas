@@ -25,7 +25,12 @@ clients is `docs/client-contract.md` in `tryatlas/community`.
 - **Signing in starts from the choice, every time:** "Atlas Cloud" or "Local server", with the
   address shown in full. An address used before fills the field and is not contacted until
   Continue. The address is checked first: it must be an Atlas server that calls itself by that
-  address, over https unless it is this computer.
+  address. Over plain http it must be this computer, or a private-network address
+  (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), and then the person is told the
+  connection is not encrypted and has to choose to go on. Most servers on a home or office
+  network have no certificate, and refusing them left no way in. A private address typed with no
+  scheme is tried over https, and over http only when nothing answers there; a typed `https://`
+  is never lowered. The last three addresses signed in at are offered again, and fill the field.
 - **A device keeps one account per server, one of them in use.** Leaving one for another keeps
   it signed in, in a file as private as the active one, and nothing is sent to its server while
   it is aside. This goes further than the contract, which describes one account at a time.
@@ -43,6 +48,8 @@ clients is `docs/client-contract.md` in `tryatlas/community`.
 ## Consequences
 
 - Restoring a parked account can find its session expired; it then signs out like any other.
-- A new server-side part of Atlas needs a feature name, in the contract and in `ServerFeature`.
+- A new server-side part of Atlas needs a feature name, in the contract and in `FEATURE_NAMES`
+  (`server-name.ts`), and its commands refuse on a server without it (`require_feature`).
 - A server that calls itself something else (its `APP_URL` is wrong) or answers over plain http
-  on another computer is refused, with the reason.
+  outside a private network is refused, with the reason. A host name counts as outside: it does
+  not say where it leads.
