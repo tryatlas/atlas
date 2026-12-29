@@ -54,8 +54,12 @@ export function tallyChanges(
     }
     const seen = edits.get(file.path);
     if (seen) {
-      seen.added += file.added;
-      seen.removed += file.removed;
+      seen.added =
+        seen.added === null && file.added === null ? null : (seen.added ?? 0) + (file.added ?? 0);
+      seen.removed =
+        seen.removed === null && file.removed === null
+          ? null
+          : (seen.removed ?? 0) + (file.removed ?? 0);
       // "Created" survives: a file this thread created and then edited again
       // is still the thread's to have created, and git will report it as A.
       seen.created = seen.created || file.created;
@@ -75,6 +79,7 @@ export function tallyChanges(
   let added = 0;
   let removed = 0;
   for (const file of files) {
+    if (file.added === null || file.removed === null) continue;
     added += file.added;
     removed += file.removed;
   }
@@ -153,7 +158,7 @@ export function mergeChanges(
     if (row) {
       // The renderer counted this one from the agent's own arguments, which
       // is the figure the transcript footer shows; the two must agree.
-      if (f.added > 0 || f.removed > 0) {
+      if (f.added !== null && f.removed !== null && (f.added > 0 || f.removed > 0)) {
         row.added = f.added;
         row.removed = f.removed;
       }
@@ -165,8 +170,7 @@ export function mergeChanges(
         created: !!f.created,
         deleted: false,
         ...(f.created === undefined ? {} : { status: f.created ? "A" : "M" }),
-        added: f.added,
-        removed: f.removed,
+        ...(f.added !== null && f.removed !== null ? { added: f.added, removed: f.removed } : {}),
       });
     }
   }

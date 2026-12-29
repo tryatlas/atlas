@@ -16,6 +16,7 @@ const file = (path: string, added = 1, removed = 0): ChangedFile => ({
   source: `/repo/${path}`,
   added,
   removed,
+  hasCounts: true,
   created: false,
 });
 
@@ -30,14 +31,44 @@ describe("changedFilesOf", () => {
       { path: "/repo/src/c.ts", kind: "edit", added: 9, removed: 0, created: true },
     ];
     expect(changedFilesOf(files, "/repo")).toEqual([
-      { path: "src/a.ts", source: "/repo/src/a.ts", added: 3, removed: 1, created: false },
-      { path: "src/c.ts", source: "/repo/src/c.ts", added: 9, removed: 0, created: true },
+      {
+        path: "src/a.ts",
+        source: "/repo/src/a.ts",
+        added: 3,
+        removed: 1,
+        hasCounts: true,
+        created: false,
+      },
+      {
+        path: "src/c.ts",
+        source: "/repo/src/c.ts",
+        added: 9,
+        removed: 0,
+        hasCounts: true,
+        created: true,
+      },
     ]);
   });
 
   it("leaves a path outside the project as the turn reported it", () => {
     const files: TurnFile[] = [{ path: "/elsewhere/x.ts", kind: "edit", added: 1, removed: 0 }];
     expect(changedFilesOf(files, "/repo")[0].path).toBe("/elsewhere/x.ts");
+  });
+
+  it("keeps an edit with unknown counts while marking its counts unavailable", () => {
+    const files: TurnFile[] = [
+      { path: "/repo/generated.ts", kind: "edit", added: null, removed: null },
+    ];
+    expect(changedFilesOf(files, "/repo")).toEqual([
+      {
+        path: "generated.ts",
+        source: "/repo/generated.ts",
+        added: null,
+        removed: null,
+        hasCounts: false,
+        created: false,
+      },
+    ]);
   });
 });
 
@@ -94,8 +125,23 @@ describe("buildChangedFilesTree", () => {
   it("rolls each file's counts up into every folder above it", () => {
     const tree = buildChangedFilesTree([file("src/a/x.ts", 5, 1), file("src/b/y.ts", 2, 3)]);
     const src = tree[0] as ChangedDirNode;
-    expect(src.stat).toEqual({ added: 7, removed: 4 });
-    expect((src.children[0] as ChangedDirNode).stat).toEqual({ added: 5, removed: 1 });
+    expect(src.stat).toEqual({ added: 7, removed: 4, hasCounts: true });
+    expect((src.children[0] as ChangedDirNode).stat).toEqual({
+      added: 5,
+      removed: 1,
+      hasCounts: true,
+    });
+  });
+
+  it("keeps unknown-count files visible but excludes them from folder totals", () => {
+    const tree = buildChangedFilesTree([
+      file("src/known.ts", 4, 2),
+      { ...file("src/shell.ts"), added: null, removed: null, hasCounts: false },
+    ]);
+    const src = tree[0] as ChangedDirNode;
+    expect(src.stat).toEqual({ added: 4, removed: 2, hasCounts: true });
+    expect(src.children.map((node) => node.name)).toEqual(["known.ts", "shell.ts"]);
+    expect((src.children[1] as { file: ChangedFile }).file.hasCounts).toBe(false);
   });
 
   it("accepts Windows separators", () => {
@@ -140,7 +186,11 @@ describe("visibleRows", () => {
 
 describe("sumStats", () => {
   it("adds up the files' counts", () => {
-    expect(sumStats([file("a", 3, 1), file("b", 4, 2)])).toEqual({ added: 7, removed: 3 });
+    expect(sumStats([file("a", 3, 1), file("b", 4, 2)])).toEqual({
+      added: 7,
+      removed: 3,
+      hasCounts: true,
+    });
   });
 });
 

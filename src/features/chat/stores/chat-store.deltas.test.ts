@@ -19,6 +19,7 @@ import type { AgentDelta, SessionMessage, ToolCall } from "@/types/agents";
 import type { SwitchableAgent } from "@/types/agent";
 import { useChatStore } from "./chat-store";
 import { onWindowEvent } from "@/lib/window-events";
+import { tauri } from "@/test/tauri-fake";
 
 const TAB = "tab-1";
 const AGENT = "agent-1";
@@ -668,6 +669,51 @@ describe("applyAgentDelta: turn terminals", () => {
     expect(last().turnSummary).toMatchObject({ turnSeq: 1, repoAtTurn: false });
     expect(last().turnSummary?.files.map((f) => f.path)).toEqual(["/tmp/project/a.ts"]);
     expect(session().turnScratch).toBeUndefined();
+  });
+
+  it("adds shell-written capture files from this turn without line counts", async () => {
+    tauri.handle({
+      capture_session_files: () => [
+        {
+          path: "scripts/generated.ts",
+          created: true,
+          deleted: false,
+          outOfRepo: false,
+          turns: 1,
+          lastTurnSeq: 2,
+          added: null,
+          removed: null,
+        },
+        {
+          path: "src/earlier.ts",
+          created: false,
+          deleted: false,
+          outOfRepo: false,
+          turns: 1,
+          lastTurnSeq: 1,
+          added: null,
+          removed: null,
+        },
+      ],
+    });
+    boundTab();
+    apply(
+      d("status", { status: "running", turn_seq: 2 }),
+      d("text_chunk", { message_id: "m", delta: "Generated." }),
+      d("turn_finished", { stop_reason: "end_turn", turn_seq: 2 }),
+    );
+
+    await vi.waitFor(() =>
+      expect(last().turnSummary?.files).toEqual([
+        {
+          path: "/tmp/project/scripts/generated.ts",
+          kind: "edit",
+          added: null,
+          removed: null,
+          created: true,
+        },
+      ]),
+    );
   });
 
   it("a Write counts its lines even when the wire tool name is the call's title", () => {

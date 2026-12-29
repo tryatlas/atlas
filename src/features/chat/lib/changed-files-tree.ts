@@ -8,8 +8,9 @@ import { toRepoRelative } from "./open-turn-diff";
 import { groupByRoot, placeFile, type SessionRoot } from "./session-roots";
 
 export interface DiffStat {
-  added: number;
-  removed: number;
+  added: number | null;
+  removed: number | null;
+  hasCounts: boolean;
 }
 
 /** One file the turn changed, by its repo-relative path. */
@@ -46,6 +47,15 @@ export interface ChangedRow {
   depth: number;
 }
 
+function statsOf(file: TurnFile): Pick<DiffStat, "added" | "removed" | "hasCounts"> {
+  const hasCounts = file.hasCounts ?? (file.added !== null && file.removed !== null);
+  return {
+    added: hasCounts ? file.added : null,
+    removed: hasCounts ? file.removed : null,
+    hasCounts,
+  };
+}
+
 /**
  * The files a turn changed, repo-relative, with what it only read left out.
  * The order is the turn's own; the tree sorts.
@@ -54,11 +64,11 @@ export function changedFilesOf(files: readonly TurnFile[], repoPath: string): Ch
   const out: ChangedFile[] = [];
   for (const f of files) {
     if (f.kind !== "edit") continue;
+    const stat = statsOf(f);
     out.push({
       path: toRepoRelative(f.path, repoPath),
       source: f.path,
-      added: f.added,
-      removed: f.removed,
+      ...stat,
       created: f.created === true,
       ...(f.movedFrom ? { movedFrom: toRepoRelative(f.movedFrom, repoPath) } : {}),
     });
@@ -91,11 +101,11 @@ export function changedFilesByRoot(
     const changed = group.items.map((f): ChangedFile => {
       const placed = placeFile(f.path, roots);
       const moved = f.movedFrom ? placeFile(f.movedFrom, roots) : null;
+      const stat = statsOf(f);
       return {
         path: placed.rel || placed.abs,
         source: f.path,
-        added: f.added,
-        removed: f.removed,
+        ...stat,
         created: f.created === true,
         ...(moved ? { movedFrom: moved.rel || moved.abs } : {}),
       };
@@ -113,11 +123,13 @@ export function changedFilesByRoot(
 export function sumStats(files: readonly DiffStat[]): DiffStat {
   let added = 0;
   let removed = 0;
+  let hasCounts = false;
   for (const f of files) {
-    added += f.added;
-    removed += f.removed;
+    added += f.added ?? 0;
+    removed += f.removed ?? 0;
+    hasCounts ||= f.hasCounts;
   }
-  return { added, removed };
+  return { added, removed, hasCounts };
 }
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
@@ -150,7 +162,7 @@ function toNodes(dir: MutableDir): ChangedNode[] {
       kind: "dir",
       name: d.name,
       path: d.path,
-      stat: { added: d.stat.added, removed: d.stat.removed },
+      stat: { ...d.stat },
       children: toNodes(d),
     }),
   );
@@ -162,7 +174,7 @@ export function buildChangedFilesTree(files: readonly ChangedFile[]): ChangedNod
   const root: MutableDir = {
     name: "",
     path: "",
-    stat: { added: 0, removed: 0 },
+    stat: { added: 0, removed: 0, hasCounts: false },
     dirs: new Map(),
     files: [],
   };
@@ -178,7 +190,7 @@ export function buildChangedFilesTree(files: readonly ChangedFile[]): ChangedNod
         next = {
           name: segment,
           path: dir.path ? `${dir.path}/${segment}` : segment,
-          stat: { added: 0, removed: 0 },
+          stat: { added: 0, removed: 0, hasCounts: false },
           dirs: new Map(),
           files: [],
         };
@@ -189,8 +201,9 @@ export function buildChangedFilesTree(files: readonly ChangedFile[]): ChangedNod
     }
     dir.files.push({ kind: "file", name, path: file.path, file });
     for (const d of chain) {
-      d.stat.added += file.added;
-      d.stat.removed += file.removed;
+      d.stat.added = (d.stat.added ?? 0) + (file.added ?? 0);
+      d.stat.removed = (d.stat.removed ?? 0) + (file.removed ?? 0);
+      d.stat.hasCounts ||= file.hasCounts;
     }
   }
   return toNodes(root);

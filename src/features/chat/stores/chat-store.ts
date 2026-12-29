@@ -68,6 +68,8 @@ import { extractNextSteps, stripNextStepsDirective } from "../lib/next-steps";
 import { foldTurnFiles, turnFilesOfToolCall } from "../lib/turn-files";
 import { toolCallFacts } from "../lib/tool-changes";
 import { inlineQueuedText, type QueuedContent } from "../lib/queued-text";
+import { fetchSessionFiles, type SessionFile } from "../lib/session-files";
+import { isAbsolutePath, joinPath, toRepoRelative } from "../lib/open-turn-diff";
 import type { MentionData } from "../lib/mentions";
 import type { TurnFile, TurnInterruption } from "@/types/agent";
 import { emitWindowEvent } from "@/lib/window-events";
@@ -81,6 +83,14 @@ const firstUserPreview = (prose: string): string => prose.slice(0, FIRST_USER_PR
 /** The prefix of a queue id that marks an add still on its way to Rust
  *  (`lib/session-send.ts` mints them). */
 const PENDING_QUEUE_ID = "pending:";
+
+interface CaptureTurnFilesRequest {
+  tabId: string;
+  projectPath: string;
+  sessionId: string;
+  turnSeq: number;
+  messageId: string;
+}
 
 /** Rebuild the adaptive per-turn `turnSummary` (files read/modified) from a
  *  loaded transcript's tool calls. `turnSummary` is computed live at
@@ -1999,6 +2009,7 @@ export const useChatStore = create<ChatState & ChatActions>()(
         }),
       applyAgentBatch: ({ texts, thoughts, deltas }) => {
         const advertised: AdvertisedOptions[] = [];
+        const captureRequests: CaptureTurnFilesRequest[] = [];
         set((s) => {
           // Single immer pass for everything buffered in this frame.
           // Order is: text → thoughts → deltas. Within deltas, wire
@@ -2014,10 +2025,11 @@ export const useChatStore = create<ChatState & ChatActions>()(
           const addedToolCalls = new Set<string>();
           for (const env of deltas) {
             if (holdForPaint(s, env)) continue;
-            applyDeltaToDraft(s, env, addedToolCalls, advertised);
+            applyDeltaToDraft(s, env, addedToolCalls, advertised, captureRequests);
           }
         });
         advertised.forEach(cacheAdvertisedOptions);
+        captureRequests.forEach((request) => void mergeCapturedTurnFiles(request));
       },
       setAcpBinding: (tabId, agentId, acpSessionId, cwd) =>
         set((s) => {
@@ -2128,11 +2140,13 @@ export const useChatStore = create<ChatState & ChatActions>()(
         }),
       applyAgentDelta: (env) => {
         const advertised: AdvertisedOptions[] = [];
+        const captureRequests: CaptureTurnFilesRequest[] = [];
         set((s) => {
           if (holdForPaint(s, env)) return;
-          applyDeltaToDraft(s, env, new Set(), advertised);
+          applyDeltaToDraft(s, env, new Set(), advertised, captureRequests);
         });
         advertised.forEach(cacheAdvertisedOptions);
+        captureRequests.forEach((request) => void mergeCapturedTurnFiles(request));
       },
       setAgentStartingStatus: (pluginId, status) =>
         set((s) => {
@@ -2227,6 +2241,56 @@ useChatStore.subscribe((state) => {
     }
   });
 });
+
+async function mergeCapturedTurnFiles(request: CaptureTurnFilesRequest): Promise<void> {
+  let captured: SessionFile[];
+  try {
+    captured = await fetchSessionFiles(request.projectPath, request.sessionId);
+  } catch (error) {
+    console.warn("Could not load capture files for the completed turn", error);
+    return;
+  }
+
+  const isWindowsPath =
+    /^[a-zA-Z]:[\\/]/.test(request.projectPath) || request.projectPath.startsWith("\\\\");
+  const identity = (path: string) => {
+    const relative = toRepoRelative(path, request.projectPath).replace(/\\/g, "/");
+    return isWindowsPath ? relative.toLowerCase() : relative;
+  };
+  const additions = captured
+    .filter((file) => file.lastTurnSeq === request.turnSeq)
+    .map((file): TurnFile => ({
+      path: isAbsolutePath(file.path) ? file.path : joinPath(request.projectPath, file.path),
+      kind: "edit",
+      added: file.added,
+      removed: file.removed,
+      created: file.created && !file.deleted,
+    }));
+
+  useChatStore.setState((state) => {
+    const session = state.sessions[request.tabId];
+    if (session?.acpSessionId !== request.sessionId) return;
+    const message = session.messages.find((candidate) => candidate.id === request.messageId);
+    if (!message || message.role !== "assistant") return;
+    const summary = message.turnSummary;
+    if (summary && summary.turnSeq !== request.turnSeq) return;
+
+    const files = summary?.files ?? [];
+    const seen = new Set(files.map((file) => identity(file.path)));
+    const merged = additions.filter((file) => {
+      const key = identity(file.path);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    if (merged.length === 0) return;
+    message.turnSummary = {
+      turnSeq: request.turnSeq,
+      files: [...files, ...merged],
+      repoAtTurn: summary?.repoAtTurn ?? false,
+    };
+  });
+}
 
 /**
  * The app's one path for setting a session's mode, model, effort and options
@@ -2469,6 +2533,7 @@ function applyDeltaToDraft(
   /** Option lists an agent reported in this pass. The fold only mirrors them;
    *  the action that ran it caches them once the pass is over. */
   advertised?: AdvertisedOptions[],
+  captureRequests?: CaptureTurnFilesRequest[],
 ): void {
   const tid = findTabByAcpSession(s.sessions, env.session_id, env.agent_id);
   if (!tid) return;
@@ -2676,11 +2741,14 @@ function applyDeltaToDraft(
       // turn end, so the adaptive card never appears mid-stream. `repoAtTurn` is
       // set by the card component (the store stays free of git/app deps).
       if (session.turnScratch) {
-        const files = foldTurnFiles(Object.values(session.turnScratch.tools));
+        const scratch = session.turnScratch;
+        const files = foldTurnFiles(Object.values(scratch.tools));
+        let summaryMessage: ChatMessage | undefined;
         if (files.length > 0) {
           for (let i = session.messages.length - 1; i >= 0; i--) {
             if (session.messages[i].role === "assistant") {
-              session.messages[i].turnSummary = {
+              summaryMessage = session.messages[i];
+              summaryMessage.turnSummary = {
                 turnSeq: session.turnScratch.seq,
                 files,
                 repoAtTurn: false,
@@ -2688,6 +2756,23 @@ function applyDeltaToDraft(
               break;
             }
           }
+        }
+        if (!summaryMessage) {
+          for (let i = session.messages.length - 1; i >= 0; i--) {
+            if (session.messages[i].role === "assistant") {
+              summaryMessage = session.messages[i];
+              break;
+            }
+          }
+        }
+        if (summaryMessage && session.workingDirectory && session.acpSessionId && captureRequests) {
+          captureRequests.push({
+            tabId: tid,
+            projectPath: session.workingDirectory,
+            sessionId: session.acpSessionId,
+            turnSeq: scratch.seq,
+            messageId: summaryMessage.id,
+          });
         }
         session.turnScratch = undefined;
       }

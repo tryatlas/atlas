@@ -42,8 +42,8 @@ function toChange(file: TurnFile): FileChange {
     path: file.path,
     ...(file.movedFrom !== undefined ? { previousPath: file.movedFrom } : {}),
     kind: file.created ? "added" : file.movedFrom !== undefined ? "renamed" : "modified",
-    added: file.added,
-    removed: file.removed,
+    added: file.added ?? 0,
+    removed: file.removed ?? 0,
     content: null,
   };
 }

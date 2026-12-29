@@ -39,10 +39,22 @@ import {
   type SubagentRow,
   type TranscriptImage,
 } from "@tryatlas/design/session";
-import type { ChatMessage, Subagent, ToolCallDisplay, TurnInterruption } from "@/types/agent";
+import type {
+  ChatMessage,
+  Subagent,
+  ToolCallDisplay,
+  TurnFile,
+  TurnInterruption,
+} from "@/types/agent";
 
 // Shared so a row without images keeps a stable prop for the row's `memo`.
 const NO_ATTACHMENTS: readonly TranscriptImage[] = Object.freeze([]);
+
+function hasTranscriptCounts(
+  files: readonly TurnFile[],
+): files is readonly (TurnFile & { added: number; removed: number })[] {
+  return files.every((file) => file.added !== null && file.removed !== null);
+}
 import { isBashToolCall, bashCommandOf } from "./tool-calls";
 import { orgToolOf, orgToolRow } from "@/features/org-actions/lib/org-tool-rows";
 import { getFilePathFromInput, classifyToolFileKind } from "./tool-files";
@@ -868,7 +880,14 @@ function projectSegment(
         id: `f:${footerMsg.id}`,
         turnId,
         firstInTurn: false,
-        files: footerMsg.turnSummary.files,
+        files: hasTranscriptCounts(footerMsg.turnSummary.files)
+          ? footerMsg.turnSummary.files
+          : footerMsg.turnSummary.files.map((file) => ({
+              ...file,
+              added: file.added ?? 0,
+              removed: file.removed ?? 0,
+              hasCounts: false,
+            })),
         turnKey: stableTurnKey(messages, { start: turnFirstIdx, end: i }) ?? turnId,
         repoAtTurn: footerMsg.turnSummary.repoAtTurn,
         messageId: footerMsg.id,

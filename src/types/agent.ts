@@ -191,8 +191,10 @@ export interface TurnInterruption {
 export interface TurnFile {
   path: string;
   kind: "read" | "edit";
-  added: number;
-  removed: number;
+  added: number | null;
+  removed: number | null;
+  /** Projection metadata for transcript rows, whose shared model uses numeric counts. */
+  hasCounts?: boolean;
   /** For edits only: the file was created new (all edit ops had empty `old`) →
    *  git-status "A"; otherwise "M". Undefined for reads. */
   created?: boolean;
