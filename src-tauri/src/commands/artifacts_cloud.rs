@@ -988,6 +988,7 @@ pub async fn artifacts_cloud_session_share(
     session_id: String,
     app: AppHandle,
 ) -> Result<Option<ArtifactShare>, String> {
+    require_shares(&app)?;
     let (client, org_id) = reader(&app)?;
     let shares = client
         .shares(&org_id, &project_id)
@@ -1007,6 +1008,7 @@ pub async fn artifacts_cloud_share_create(
     comments: bool,
     app: AppHandle,
 ) -> Result<ArtifactShare, String> {
+    require_shares(&app)?;
     let (client, org_id) = reader(&app)?;
     client
         .create_session_share(&org_id, &project_id, &session_id, comments)
@@ -1021,6 +1023,7 @@ pub async fn artifacts_cloud_share_revoke(
     share_id: String,
     app: AppHandle,
 ) -> Result<(), String> {
+    require_shares(&app)?;
     let (client, org_id) = reader(&app)?;
     client
         .revoke_share(&org_id, &project_id, &share_id)
@@ -1031,9 +1034,16 @@ pub async fn artifacts_cloud_share_revoke(
 /// The public address of a share slug — what a guest opens.
 #[tauri::command]
 pub fn artifacts_cloud_share_url(slug: String, app: AppHandle) -> Result<String, String> {
+    require_shares(&app)?;
     endpoints(&app)
         .map(|at| at.share_url(&slug))
         .ok_or_else(|| "Sign in to share a Session.".into())
+}
+
+/// A public link is a Shared Thread's: a server without those has no page to
+/// open one on.
+fn require_shares(app: &AppHandle) -> Result<(), String> {
+    crate::commands::auth::require_feature(app, atlas_endpoints::feature::SHARED_THREADS)
 }
 
 /// The signed-in account's server's addresses.

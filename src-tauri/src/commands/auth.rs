@@ -58,23 +58,48 @@ impl AuthState {
     }
 }
 
+/// Refuse an action the signed-in server has no part for, before anything is
+/// asked of it. The window does not draw the way in; this holds whatever else
+/// may call. Signed out passes: the call itself says so in its own words.
+pub(crate) fn require_feature(app: &AppHandle, name: &str) -> Result<(), String> {
+    let missing = app
+        .try_state::<AuthState>()
+        .and_then(|state| state.core.stored())
+        .is_some_and(|session| !session.credential.server.has(name));
+    if !missing {
+        return Ok(());
+    }
+    let what = match name {
+        feature::CHAT => "team chat",
+        feature::CALLS => "calls",
+        feature::SPACES => "Spaces",
+        feature::REMOTE_CONTROL => "remote control",
+        feature::SHARED_THREADS => "shared threads",
+        other => other,
+    };
+    Err(format!("This Atlas server has no {what}."))
+}
+
+/// Hide the menu items for what the signed-in server does not have.
+fn sync_menu(app: &AppHandle, snapshot: &AuthSnapshot) {
+    let shown = match snapshot {
+        AuthSnapshot::SignedIn { server, .. } => server.has(feature::CHAT),
+        AuthSnapshot::SignedOut => true,
+        // Mid sign-in the account in use has not changed, so nor has the menu.
+        AuthSnapshot::Connecting { .. } => return,
+    };
+    if let Err(e) = crate::menu::set_shown(app, "panels.teamChat", shown) {
+        tracing::warn!(target: "atlas::auth", "could not update the menu: {e}");
+    }
+}
+
 /// The one funnel every auth transition passes through — including
 /// `restore_on_launch`'s initial emit and each revalidation callback. Telemetry
 /// identity is synced here rather than at the individual call sites precisely
 /// because of that: a signed-in relaunch is covered for free, and no future
 /// transition can forget to update who events are attributed to.
 fn broadcast(app: &AppHandle, snapshot: AuthSnapshot) {
-    // Mid sign-in the account in use has not changed, so nor has the menu.
-    let has_chat = match &snapshot {
-        AuthSnapshot::SignedIn { server, .. } => Some(server.has(feature::CHAT)),
-        AuthSnapshot::SignedOut => Some(true),
-        AuthSnapshot::Connecting { .. } => None,
-    };
-    if let Some(shown) = has_chat {
-        if let Err(e) = crate::menu::set_shown(app, "panels.teamChat", shown) {
-            tracing::warn!(target: "atlas::auth", "could not update the menu: {e}");
-        }
-    }
+    sync_menu(app, &snapshot);
     if let Some(state) = app.try_state::<AuthState>() {
         use std::hash::{Hash, Hasher};
         // Compare a fingerprint, never log or retain another plaintext token.
@@ -193,6 +218,15 @@ fn telemetry<R: Runtime>(app: &AppHandle<R>) -> Arc<TelemetryClient> {
     Arc::clone(&app.state::<Arc<TelemetryClient>>())
 }
 
+/// The same, for what happens to an account: `None` on somebody's own server,
+/// whose accounts are not Atlas's to count.
+fn account_telemetry<R: Runtime>(
+    app: &AppHandle<R>,
+    server: &Server,
+) -> Option<Arc<TelemetryClient>> {
+    (!server.is_self_hosted()).then(|| telemetry(app))
+}
+
 /// Current account state. Carries no credential — see [`AuthSnapshot`].
 #[tauri::command]
 pub fn auth_snapshot(state: State<'_, AuthState>) -> AuthSnapshot {
@@ -234,13 +268,17 @@ pub async fn auth_sign_in(
     let server = match target {
         SignInTarget::Cloud => Server::Cloud,
         SignInTarget::SelfHosted { url } => match crate::auth::probe(&url).await {
-            Probe::Ready { url, features } => Server::SelfHosted { url, features },
+            // The window shows the warning before it asks for this: an `http`
+            // address here is one the person went on with.
+            Probe::Ready { url, features } | Probe::Unencrypted { url, features, .. } => {
+                Server::SelfHosted { url, features }
+            }
             Probe::NeedsSetup { message, .. }
             | Probe::Elsewhere { message, .. }
             | Probe::Refused { message } => return Err(message),
         },
     };
-    let on_cloud = !server.is_self_hosted();
+    let tel = account_telemetry(&app, &server);
     // Who was signed in before, if anyone: a grant that lands as another
     // account closes the rooms the previous one hosted (CC-1, below).
     let previous_user = core
@@ -251,8 +289,8 @@ pub async fn auth_sign_in(
     let grant = match core.start_grant(server).await {
         Ok(grant) => grant,
         Err(e) => {
-            if on_cloud {
-                telemetry(&app).capture_sign_in_failed(&e);
+            if let Some(tel) = &tel {
+                tel.capture_sign_in_failed(&e);
             }
             return Err(e.user_message());
         }
@@ -292,7 +330,7 @@ pub async fn auth_sign_in(
                 // the account person rather than the device one.
                 broadcast(&task_app, snap.clone());
                 raise(&task_app);
-                if on_cloud {
+                if let Some(tel) = &tel {
                     let (org_count, has_active) = match &snap {
                         AuthSnapshot::SignedIn {
                             orgs,
@@ -304,7 +342,7 @@ pub async fn auth_sign_in(
                         ),
                         _ => (0, false),
                     };
-                    telemetry(&task_app).capture_signed_in(org_count, has_active);
+                    tel.capture_signed_in(org_count, has_active);
                 }
                 // The session this one replaced on the same server is over:
                 // tell the server, now that the new one is safely stored.
@@ -314,15 +352,15 @@ pub async fn auth_sign_in(
             }
             // Cancellation is a deliberate user action; it needs no error toast.
             Err(GrantError::Cancelled) => {
-                if on_cloud {
-                    telemetry(&task_app).capture_sign_in_failed(&GrantError::Cancelled);
+                if let Some(tel) = &tel {
+                    tel.capture_sign_in_failed(&GrantError::Cancelled);
                 }
                 broadcast(&task_app, core.snapshot());
             }
             Err(GrantError::AlreadyPolling) => {}
             Err(err) => {
-                if on_cloud {
-                    telemetry(&task_app).capture_sign_in_failed(&err);
+                if let Some(tel) = &tel {
+                    tel.capture_sign_in_failed(&err);
                 }
                 // The error first: the snapshot after it may well be signed in,
                 // as the account that was in use all along, and must not read
@@ -344,28 +382,31 @@ pub async fn auth_sign_in(
 #[serde(rename_all = "camelCase")]
 pub struct Accounts {
     pub accounts: Vec<AccountEntry>,
-    /// The self-hosted address last signed in at.
-    pub last_server: Option<String>,
+    /// The self-hosted addresses signed in at, newest first.
+    pub recent_servers: Vec<String>,
 }
 
 /// Every account this device is signed in to. Carries no credential.
 #[tauri::command]
-pub fn auth_accounts(state: State<'_, AuthState>) -> Accounts {
+pub async fn auth_accounts(state: State<'_, AuthState>) -> Result<Accounts, String> {
     let core = state.core();
-    let active = core.stored().map(|s| s.credential.fingerprint());
-    Accounts {
-        accounts: core
-            .accounts()
+    let known = tokio::task::spawn_blocking(move || core.known_accounts())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(Accounts {
+        accounts: known
+            .sessions
             .into_iter()
-            .map(|session| AccountEntry {
-                active: active == Some(session.credential.fingerprint()),
+            .enumerate()
+            .map(|(at, session)| AccountEntry {
+                active: known.active && at == 0,
                 server: ServerView::of(&session.credential.server),
                 active_org_id: session.acting_for(),
                 user: session.identity.map(crate::auth::AccountUser::from),
             })
             .collect(),
-        last_server: core.last_server(),
-    }
+        recent_servers: known.recent_servers,
+    })
 }
 
 /// Use another account this device is signed in to. `server` is its address,
@@ -441,19 +482,18 @@ pub async fn auth_sign_out(app: AppHandle, state: State<'_, AuthState>) -> Resul
     // leaving: close them while the bearer still mints (the close door needs
     // it), and leave the sessions themselves running (CC-1).
     super::rc::close_all_rooms(&app).await;
-    let on_cloud = !core
+    let tel = core
         .stored()
-        .is_some_and(|s| s.credential.server.is_self_hosted());
+        .and_then(|s| account_telemetry(&app, &s.credential.server));
     let ticket = core.sign_out();
     // Capture BEFORE broadcasting. `broadcast` resets the telemetry identity to
     // the device, so the order matters: reversed, the event that describes the
     // account leaving would be filed against the anonymous device person.
-    let had_ticket = ticket.is_some();
-    if had_ticket && on_cloud {
+    if let (Some(tel), true) = (tel, ticket.is_some()) {
         // Recorded on the local sign-out, not the revocation: the user has
         // signed out either way, and whether the server could be reached is
         // not what this event counts.
-        telemetry(&app).capture_signed_out();
+        tel.capture_signed_out();
     }
     broadcast(&app, core.snapshot());
 

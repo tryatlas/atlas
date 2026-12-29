@@ -75,6 +75,8 @@ pub struct OrgTarget {
     /// `?org=` and the socket both name. A local-only org has none, and has
     /// nothing to connect to.
     pub org_id: String,
+    /// Whether its server has calls. One that does not is never asked for them.
+    pub calls: bool,
 }
 
 /// The socket URL for an Organisation, on the server `access` is for.

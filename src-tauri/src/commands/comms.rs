@@ -212,9 +212,14 @@ pub fn retarget(app: &AppHandle, snapshot: &crate::auth::AuthSnapshot) {
         // when the desktop has chosen none. For the socket, "none" means
         // none — a local-only org has nothing to dial — and the desktop's
         // explicit choice must never be replaced by list order.
-        crate::auth::AuthSnapshot::SignedIn { comms_org_id, .. } => {
-            comms_org_id.clone().map(|org_id| OrgTarget { org_id })
-        }
+        crate::auth::AuthSnapshot::SignedIn {
+            comms_org_id,
+            server,
+            ..
+        } => comms_org_id.clone().map(|org_id| OrgTarget {
+            org_id,
+            calls: server.has(feature::CALLS),
+        }),
         // Signed out: there is no credential to dial with.
         crate::auth::AuthSnapshot::SignedOut => None,
         // A grant in flight says nothing about the organisation. Tearing the
@@ -430,17 +435,19 @@ pub async fn comms_open_conversation(
         // Call history rides the same hydration: REST is its only cold source
         // (ATL-208) — a watermark at the live edge replays no `call.*` frames.
         // Best-effort like pins; the transcript is usable without it.
-        match mgr.rest().calls(&org_id, &conv_id).await {
-            Ok(list) => {
-                tracing::debug!(
-                    target: "atlas_comms::bridge",
-                    "open_conversation {conv_id}: fetched {} calls",
-                    list.calls.len()
-                );
-                mgr.adopt_calls(&session, list.calls);
-            }
-            Err(e) => {
-                tracing::warn!(target: "atlas_comms::bridge", "open_conversation {conv_id}: calls fetch failed: {e}");
+        if mgr.has_calls() {
+            match mgr.rest().calls(&org_id, &conv_id).await {
+                Ok(list) => {
+                    tracing::debug!(
+                        target: "atlas_comms::bridge",
+                        "open_conversation {conv_id}: fetched {} calls",
+                        list.calls.len()
+                    );
+                    mgr.adopt_calls(&session, list.calls);
+                }
+                Err(e) => {
+                    tracing::warn!(target: "atlas_comms::bridge", "open_conversation {conv_id}: calls fetch failed: {e}");
+                }
             }
         }
     }
@@ -903,7 +910,7 @@ pub fn comms_ready(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn comms_reconnect(app: AppHandle) -> Result<(), String> {
     let mgr = manager(&app)?;
-    let target = mgr.org_id().map(|org_id| OrgTarget { org_id });
+    let target = mgr.target();
     // Force a fresh attempt: clearing the target first makes `set_target`
     // reconcile rather than treat this as a no-op.
     mgr.set_target(None);
@@ -948,6 +955,7 @@ pub async fn comms_start_call(
             return Err("provider must be mesh or rtk".into());
         }
     }
+    super::auth::require_feature(&app, feature::CALLS)?;
     let mgr = manager(&app)?;
     mgr.start_call(&conv_id, &mode, public, provider.as_deref())
         .await
@@ -972,6 +980,7 @@ pub async fn comms_save_transcript(
     dest: String,
 ) -> Result<(), String> {
     crate::commands::save_guard::guard_save_dest(&dest)?;
+    super::auth::require_feature(&app, feature::CALLS)?;
     let mgr = manager(&app)?;
     let bytes = mgr.download_transcript(&call_id).await.map_err(map_err)?;
     tokio::task::spawn_blocking(move || std::fs::write(&dest, &bytes))
@@ -985,6 +994,7 @@ pub async fn comms_call_recordings(
     app: AppHandle,
     call_id: String,
 ) -> Result<atlas_comms::rest::RecordingsResponse, String> {
+    super::auth::require_feature(&app, feature::CALLS)?;
     let mgr = manager(&app)?;
     let org_id = org(&mgr)?;
     mgr.rest()
@@ -1005,6 +1015,7 @@ pub async fn comms_save_recording(
     download_id: String,
 ) -> Result<(), String> {
     crate::commands::save_guard::guard_save_dest(&dest)?;
+    super::auth::require_feature(&app, feature::CALLS)?;
     let mgr = manager(&app)?;
     let bytes = mgr
         .download_recording(&url, &download_id)
@@ -1032,6 +1043,7 @@ pub async fn comms_fetch_recording(
     track_id: String,
     filename: String,
 ) -> Result<String, String> {
+    super::auth::require_feature(&app, feature::CALLS)?;
     let mgr = manager(&app)?;
     if track_id.contains('/') || track_id.contains("..") {
         return Err("bad track id".into());

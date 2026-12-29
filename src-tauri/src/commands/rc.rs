@@ -50,6 +50,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use agent_client_protocol::v1::schema as acp;
 use atlas_remote_control::gate::Refusal;
@@ -408,13 +409,7 @@ pub async fn rc_start(
     host: State<'_, Arc<AgentHost>>,
     rc: State<'_, RcState>,
 ) -> Result<RcStarted, String> {
-    if let crate::auth::AuthSnapshot::SignedIn { server, .. } =
-        app.state::<AuthState>().core().snapshot()
-    {
-        if !server.has(atlas_endpoints::feature::REMOTE_CONTROL) {
-            return Err("This Atlas server has no remote control.".into());
-        }
-    }
+    super::auth::require_feature(&app, atlas_endpoints::feature::REMOTE_CONTROL)?;
     let Some(_claim) = rc.claim_start(&session_id) else {
         return Err("Remote control is already starting for this session.".into());
     };
@@ -647,11 +642,23 @@ async fn stop_room(app: &AppHandle, rc: &RcState, session_id: &str) {
         return;
     };
     room.handle.stop();
+    end_room(app, rc, session_id, room).await;
+}
+
+/// How long the close door is waited for. An account change waits for every
+/// room, and has to be done before the credential is given up on.
+const CLOSE_DEADLINE: Duration = Duration::from_secs(8);
+
+/// Close a room already taken out of the table and stopped, and let go of its
+/// session. The session is let go whatever the server answers.
+async fn end_room(app: &AppHandle, rc: &RcState, session_id: &str, room: LiveRoom) {
     let closed = match rc.client(app) {
-        Ok(client) => client
-            .close_room(&room.wire.room_id)
+        Ok(client) => tokio::time::timeout(CLOSE_DEADLINE, client.close_room(&room.wire.room_id))
             .await
-            .map_err(|e| e.to_string()),
+            .map_or_else(
+                |_| Err("the server did not answer in time".into()),
+                |closed| closed.map_err(|e| e.to_string()),
+            ),
         Err(e) => Err(e),
     };
     release(app, session_id, room.tap, &room.holder, &room.owner_user_id).await;
@@ -682,14 +689,22 @@ async fn stop_room(app: &AppHandle, rc: &RcState, session_id: &str) {
 /// (CC-1: a sign-in change on the host ends the room and leaves the session
 /// running). Call it **before** the credential goes, so the close door still
 /// has a bearer; a room that cannot be closed ends on its own grace.
+///
+/// Every room stops taking commands before the first close is waited for, and
+/// the closes run together, so one slow answer keeps no other room open.
 pub async fn close_all_rooms(app: &AppHandle) {
     let Some(rc) = app.try_state::<RcState>() else {
         return;
     };
-    let sessions: Vec<String> = rc.rooms().keys().cloned().collect();
-    for session_id in sessions {
-        stop_room(app, rc.inner(), &session_id).await;
+    let rc = rc.inner();
+    let rooms: Vec<(String, LiveRoom)> = rc.rooms().drain().collect();
+    for (_, room) in &rooms {
+        room.handle.stop();
     }
+    futures::future::join_all(rooms.into_iter().map(|(session_id, room)| async move {
+        end_room(app, rc, &session_id, room).await;
+    }))
+    .await;
 }
 
 /// Whether a room in the table is one `rc_start` may hand back: an ended

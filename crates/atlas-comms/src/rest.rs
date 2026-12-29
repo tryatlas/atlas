@@ -29,6 +29,43 @@ pub struct RestClient {
     token_epoch: std::sync::atomic::AtomicU64,
 }
 
+/// The tokens of one credential, refused once another is in use.
+struct OneAccount {
+    tokens: Arc<dyn TokenSource>,
+    credential: u64,
+}
+
+impl OneAccount {
+    fn check(&self) -> Result<()> {
+        if self.tokens.credential() == self.credential {
+            return Ok(());
+        }
+        Err(CommsError::Refused {
+            code: "account_changed".into(),
+            message: "You changed accounts before this finished. Try again.".into(),
+            detail: None,
+        })
+    }
+}
+
+impl TokenSource for OneAccount {
+    fn mint(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Access>> + Send + '_>> {
+        Box::pin(async move {
+            self.check()?;
+            let access = self.tokens.mint().await;
+            // Again: the account may have changed while the token was minted.
+            self.check()?;
+            access
+        })
+    }
+
+    fn credential(&self) -> u64 {
+        self.tokens.credential()
+    }
+}
+
 /// A minted token, the credential it came from ([`TokenSource::credential`]),
 /// and when.
 struct Cached {
@@ -147,6 +184,22 @@ impl RestClient {
             tokens,
             cached: std::sync::Mutex::new(None),
             token_epoch: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// This client, for the account signed in now and no other: every request
+    /// fails once another credential is in use. For work that spans several
+    /// requests about one thing, such as a file sent in parts.
+    pub fn pinned(&self) -> Self {
+        Self {
+            http: self.http.clone(),
+            ..Self::new(
+                self.service,
+                Arc::new(OneAccount {
+                    credential: self.tokens.credential(),
+                    tokens: self.tokens.clone(),
+                }),
+            )
         }
     }
 
@@ -1091,6 +1144,49 @@ mod call_tests {
         );
         client.invalidate_token();
         assert_eq!(client.access().await.unwrap().token, "account-3");
+    }
+
+    /// An upload starts as one account and must end as it: after a switch the
+    /// next part would go to another server, with that server's token.
+    #[tokio::test]
+    async fn a_pinned_client_never_sends_for_another_account() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        struct Accounts(AtomicU64);
+        impl TokenSource for Accounts {
+            fn mint(
+                &self,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Access>> + Send + '_>>
+            {
+                let account = self.0.load(Ordering::SeqCst);
+                Box::pin(
+                    async move { Ok(stub("http://127.0.0.1:1", format!("account-{account}"))) },
+                )
+            }
+            fn credential(&self) -> u64 {
+                self.0.load(Ordering::SeqCst)
+            }
+        }
+        let source = Arc::new(Accounts(AtomicU64::new(1)));
+        let client = RestClient::chat(source.clone());
+        let pinned = client.pinned();
+        assert_eq!(pinned.access().await.unwrap().token, "account-1");
+
+        source.0.store(2, Ordering::SeqCst);
+        let changed = |e: CommsError| matches!(&e, CommsError::Refused { code, .. } if code == "account_changed");
+        assert!(changed(pinned.access().await.unwrap_err()));
+        assert!(changed(
+            pinned
+                .upload_part("org", "file", 2, vec![0])
+                .await
+                .unwrap_err()
+        ));
+        assert!(changed(
+            pinned
+                .space_media_put("org", "conv", "hash", "image/png", vec![0])
+                .await
+                .unwrap_err()
+        ));
+        assert_eq!(client.access().await.unwrap().token, "account-2");
     }
 
     /// A token for the server at this base.
