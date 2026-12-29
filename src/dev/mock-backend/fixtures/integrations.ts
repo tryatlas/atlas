@@ -115,13 +115,14 @@ const SELF_HOSTED_ACCOUNT: SignedIn = {
 
 /** The accounts signed in to on this "device", by server address. */
 const held = new Map<string | null, SignedIn>([[null, SIGNED_IN]]);
-let lastServer: string | null = null;
+/** The self-hosted addresses signed in at, newest first. */
+let recentServers: string[] = [];
 
 /** Land in the self-hosted account, as if it had been signed in to: the
  *  `self-hosted` scenario starts here. */
 export function startSelfHosted(): void {
   held.set(SELF_HOSTED_URL, structuredClone(SELF_HOSTED_ACCOUNT));
-  lastServer = SELF_HOSTED_URL;
+  recentServers = [SELF_HOSTED_URL];
   snapshot = structuredClone(SELF_HOSTED_ACCOUNT);
 }
 
@@ -661,6 +662,10 @@ export const integrationsHandlers: TypedHandlers<IntegrationsResponses> = {
   auth_sign_in: ({ target }): AuthSnapshot => {
     const { kind } = target as SignInTarget;
     const landing = kind === "cloud" ? SIGNED_IN : SELF_HOSTED_ACCOUNT;
+    // The same grant, asked for again: its page reopens and nothing restarts.
+    if (snapshot.status === "connecting" && snapshot.server.url === landing.server.url) {
+      return snapshot;
+    }
     before = snapshot.status === "signed-in" ? snapshot : null;
     snapshot = {
       status: "connecting",
@@ -675,7 +680,8 @@ export const integrationsHandlers: TypedHandlers<IntegrationsResponses> = {
       if (snapshot.status !== "connecting") return;
       snapshot = structuredClone(landing);
       held.set(landing.server.url, landing);
-      if (landing.server.url) lastServer = landing.server.url;
+      const { url } = landing.server;
+      if (url) recentServers = [url, ...recentServers.filter((other) => other !== url)].slice(0, 3);
       broadcast();
     }, 2_500);
     return snapshot;
@@ -702,7 +708,7 @@ export const integrationsHandlers: TypedHandlers<IntegrationsResponses> = {
           active: server.url === active,
         }))
         .sort((a, b) => Number(b.active) - Number(a.active)),
-      lastServer,
+      recentServers,
     };
   },
   auth_switch_account: ({ server }): AuthSnapshot => {

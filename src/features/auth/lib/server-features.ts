@@ -8,18 +8,15 @@
 
 import { useAuthStore } from "../stores/auth-store";
 import type { ServerView } from "./auth-api";
+import type { ServerFeature } from "./server-name";
 
-/** The names a self-hosted server answers with, for the parts it may lack. */
-export type ServerFeature =
-  | "chat"
-  | "calls"
-  | "spaces"
-  | "agent"
-  | "remoteControl"
-  | "sharedThreads";
+export type { ServerFeature };
 
 /** Atlas Cloud's web app, for when nobody is signed in to say. */
 const CLOUD_WEB_ORIGIN = "https://app.tryatlas.cc";
+
+/** Its host, for the sign-in screen to name before anybody is signed in. */
+export const CLOUD_WEB_HOST = new URL(CLOUD_WEB_ORIGIN).host;
 
 export function serverHas(server: ServerView | null, feature: ServerFeature): boolean {
   return server?.kind !== "selfHosted" || server.features[feature] === true;

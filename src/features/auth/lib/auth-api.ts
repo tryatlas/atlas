@@ -24,8 +24,6 @@ export interface ServerView {
   kind: "cloud" | "selfHosted";
   /** The server's address; `null` for Atlas Cloud. */
   url: string | null;
-  /** What a person calls it: "tryatlas.cc", "localhost:8000". */
-  host: string;
   /** Where its web pages are, with no trailing slash. */
   webUrl: string;
   /** Where its chat service answers, for a file's own address. */
@@ -41,6 +39,15 @@ export type SignInTarget = { kind: "cloud" } | { kind: "selfHosted"; url: string
 /** What came of asking an address whether it is an Atlas server. */
 export type ServerProbe =
   | { kind: "ready"; url: string; features: Record<string, boolean> }
+  /** Ready too, but over plain http: say `message` and let the person decide. */
+  | {
+      kind: "unencrypted";
+      url: string;
+      /** Which Atlas server it says it is, such as `community`. */
+      edition: string | null;
+      features: Record<string, boolean>;
+      message: string;
+    }
   /** No account on it yet, so nobody could approve a sign-in. */
   | { kind: "needsSetup"; url: string; setupUrl: string; message: string }
   /** Not there, but `url` can be tried instead, if the person says so. */
@@ -60,8 +67,9 @@ export interface AccountEntry {
 export interface Accounts {
   /** At most one per server, the active one first. */
   accounts: AccountEntry[];
-  /** The self-hosted address last signed in at. Only ever fills the field. */
-  lastServer: string | null;
+  /** The self-hosted addresses signed in at, newest first. They only ever
+   *  fill the field: the first by itself, another when it is picked. */
+  recentServers: string[];
 }
 
 /** No credential stored. */

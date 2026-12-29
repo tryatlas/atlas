@@ -9,7 +9,7 @@ import { switchOrg, deleteOrgAndData } from "../lib/org-switch";
 import { filterOrgs, onSeveralServers, orgAccess } from "../lib/org-switcher-model";
 import { serverName } from "@/features/auth/lib/server-name";
 import { remoteIdHere } from "../lib/org-server";
-import { isSyncedOrg, type Organisation } from "../types";
+import { isSyncedOrg, serverUrlOf, type Organisation } from "../types";
 import { CreateOrgDialog } from "./create-org-dialog";
 import { MembersModal } from "./members-modal";
 import { ConfirmOrgDialogView } from "./views/confirm-org-dialog-view";
@@ -258,7 +258,7 @@ export function useOrgMenu(): {
           else toast.error("Could not copy the organization ID");
         }}
         sync={sync}
-        syncServer={activeIsSynced ? (active.server ?? null) : (server?.url ?? null)}
+        syncServer={activeIsSynced ? serverUrlOf(active) : (server?.url ?? null)}
         onEnableSync={() => {
           // Signed out, enableSync opens sign-in and returns instantly — no
           // spinner. Signed in, it round-trips, so show the syncing state

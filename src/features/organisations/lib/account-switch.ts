@@ -9,7 +9,7 @@ import { auth, type AccountEntry, type SignedIn } from "@/features/auth/lib/auth
 import { useAuthStore } from "@/features/auth/stores/auth-store";
 import { commsActions } from "@/features/comms/stores/comms-store";
 import { useOrgStore } from "../stores/org-store";
-import { isSyncedOrg, type Organisation } from "../types";
+import { isSyncedOrg, serverUrlOf, type Organisation } from "../types";
 import { isOnServer } from "./org-server";
 import { switchOrg } from "./org-switch";
 
@@ -20,7 +20,7 @@ export function landingOrg(
   server: string | null,
   lastRemoteId: string | null,
 ): Organisation | null {
-  const there = organisations.filter((o) => isSyncedOrg(o) && (o.server ?? null) === server);
+  const there = organisations.filter((o) => isSyncedOrg(o) && serverUrlOf(o) === server);
   return there.find((o) => o.remoteId === lastRemoteId) ?? there[0] ?? null;
 }
 

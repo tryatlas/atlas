@@ -16,6 +16,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { auth } from "@/features/auth/lib/auth-api";
 import { useAuthStore } from "@/features/auth/stores/auth-store";
 import { useOrgStore } from "../stores/org-store";
+import { serverUrlOf } from "../types";
 import { isOnServer, remoteIdHere } from "./org-server";
 import { confirmCloseFileTabs, dirtyFileTabs } from "@/features/editor/lib/dirty-close";
 import {
@@ -92,11 +93,11 @@ export async function switchOrg(id: string): Promise<void> {
   const { server, accounts } = useAuthStore.getState();
   const elsewhere = server
     ? !isOnServer(target, server)
-    : accounts?.some((a) => a.server.url === (target.server ?? null));
+    : accounts?.some((a) => a.server.url === serverUrlOf(target));
   if (target.remoteId && elsewhere) {
     commsActions().beginSwitch(target.remoteId);
     try {
-      const next = await auth.switchAccount(target.server ?? null);
+      const next = await auth.switchAccount(serverUrlOf(target));
       useAuthStore.getState().actions.setSnapshot(next);
     } catch (e) {
       toast.error(typeof e === "string" ? e : "Couldn't switch accounts.");

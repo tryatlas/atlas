@@ -5,7 +5,6 @@ import type { ServerView } from "@/features/auth/lib/auth-api";
 export const CLOUD_SERVER: ServerView = {
   kind: "cloud",
   url: null,
-  host: "tryatlas.cc",
   webUrl: "https://app.tryatlas.cc",
   chatUrl: "https://chat.tryatlas.cc",
   features: {},
@@ -19,7 +18,6 @@ export function selfHostedServer(
   return {
     kind: "selfHosted",
     url,
-    host: new URL(url).host,
     webUrl: url,
     chatUrl: `${url}/chat`,
     features,

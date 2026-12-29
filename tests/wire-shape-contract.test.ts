@@ -1028,7 +1028,7 @@ describe("model download progress: DownloadProgress ↔ download-progress.ts (#1
 
 describe("the server an account is on: auth/mod.rs ↔ auth-api.ts (#19)", () => {
   const rust = read("src-tauri", "src", "auth", "mod.rs");
-  const instance = read("src-tauri", "src", "auth", "instance.rs");
+  const serverCheck = read("src-tauri", "src", "auth", "server_check.rs");
   const commands = read("src-tauri", "src", "commands", "auth.rs");
   const api = read("src", "features", "auth", "lib", "auth-api.ts");
 
@@ -1042,16 +1042,27 @@ describe("the server an account is on: auth/mod.rs ↔ auth-api.ts (#19)", () =>
     }
   });
 
+  it("names every feature Rust acts on in the one list the window has", () => {
+    const names = read("src", "features", "auth", "lib", "server-name.ts");
+    const list = /const FEATURE_NAMES = \{([\s\S]*?)\n\} as const;/.exec(names)?.[1] ?? "";
+    const known = [...list.matchAll(/^\s*(\w+):/gm)].map((m) => m[1]);
+    const server = read("crates", "atlas-endpoints", "src", "server.rs");
+    const mod = /pub mod feature \{([\s\S]*?)\n\}/.exec(server)?.[1] ?? "";
+    const acted = [...mod.matchAll(/pub const \w+: &str = "(\w+)"/g)].map((m) => m[1]);
+    expect(acted.length).toBeGreaterThan(3);
+    expect(acted.filter((name) => !known.includes(name))).toEqual([]);
+  });
+
   it("answers an address check with the tags the dialog switches on", () => {
-    const { attrs } = rustItem(instance, "enum", "Probe");
+    const { attrs } = rustItem(serverCheck, "enum", "Probe");
     expect(attrs).toMatch(/tag\s*=\s*"kind"/);
-    const { body } = rustItem(instance, "enum", "Probe");
+    const { body } = rustItem(serverCheck, "enum", "Probe");
     const tags = [...body.matchAll(/^\s*([A-Z]\w+)\s*\{/gm)].map(
       (m) => m[1][0].toLowerCase() + m[1].slice(1),
     );
     const union = /export type ServerProbe =([\s\S]*?);\n\n/.exec(api)?.[1] ?? "";
     const seen = [...union.matchAll(/kind: "(\w+)"/g)].map((m) => m[1]);
-    expect(tags.length).toBe(4);
+    expect(tags.length).toBe(5);
     expect(seen.sort()).toEqual(tags.sort());
   });
 

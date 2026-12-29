@@ -9,7 +9,7 @@
 import { useAuthStore } from "@/features/auth/stores/auth-store";
 import type { ServerView } from "@/features/auth/lib/auth-api";
 import { useOrgStore } from "../stores/org-store";
-import type { Organisation } from "../types";
+import { serverUrlOf, type Organisation } from "../types";
 
 type Linked = Pick<Organisation, "remoteId" | "server">;
 
@@ -17,7 +17,7 @@ type Linked = Pick<Organisation, "remoteId" | "server">;
  *  no server is known: a persisted organisation is read at launch before the
  *  credential is, and its readers wait for the sign-in themselves. */
 export function isOnServer(org: Linked, server: ServerView | null): boolean {
-  return !org.remoteId || !server || (org.server ?? null) === server.url;
+  return !org.remoteId || !server || serverUrlOf(org) === server.url;
 }
 
 /** The id `org` goes by on the server signed in to, or `null`. */

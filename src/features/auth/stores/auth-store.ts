@@ -61,6 +61,13 @@ interface AuthStoreState {
   server: ServerView | null;
   /** Every account this device is signed in to, the one in use included. */
   accounts: AccountEntry[];
+  /** The self-hosted addresses signed in at, newest first. */
+  recentServers: string[];
+  /** A sign-in landed with the dialog open, which now says so. */
+  arrived: boolean;
+  /** The grant is being abandoned for another choice: the account in use being
+   *  reported again meanwhile is not a sign-in landing. */
+  backingOut: boolean;
   /** The choice of server, from the dialog opening until a sign-in lands or is
    *  abandoned: a failed one goes back to it as it was. */
   choice: ServerChoice | null;
@@ -73,8 +80,8 @@ interface AuthStoreState {
   actions: {
     setSnapshot: (snapshot: AuthSnapshot) => void;
     setError: (message: string) => void;
-    /** Re-read `accounts`; answers the address last signed in at. */
-    refreshAccounts: () => Promise<string | null>;
+    /** Re-read `accounts` and `recentServers`. */
+    refreshAccounts: () => Promise<void>;
     /** Show the dialog: the running grant's code, or the choice of server. A
      *  sign-in always starts from the choice. */
     beginSignIn: () => Promise<void>;
@@ -83,6 +90,9 @@ interface AuthStoreState {
     submitChoice: () => Promise<void>;
     /** Back from a failure to the choice, as it was. */
     chooseAgain: () => void;
+    /** Back to the choice, from the check of a server or from the code. A
+     *  running grant is abandoned; the dialog stays. */
+    backToChoice: () => Promise<void>;
     /** Dismiss the dialog and abandon the grant. */
     cancelSignIn: () => Promise<void>;
     /** Dismiss the dialog, leaving the grant running. */
@@ -111,6 +121,10 @@ const freshChoice = (): ServerChoice => ({
   probe: null,
 });
 
+function snapshotServer(snapshot: AuthSnapshot): ServerView | null {
+  return snapshot.status === "signed-in" ? snapshot.server : null;
+}
+
 function sameServer(a: ServerView | null, b: ServerView | undefined): boolean {
   return !!a && !!b && JSON.stringify(a) === JSON.stringify(b);
 }
@@ -136,6 +150,9 @@ const useAuthStoreBase = create<AuthStoreState>()((set, get) => ({
   snapshot: { status: "signed-out" },
   server: null,
   accounts: [],
+  recentServers: [],
+  arrived: false,
+  backingOut: false,
   choice: null,
   dialogOpen: false,
   error: null,
@@ -149,10 +166,13 @@ const useAuthStoreBase = create<AuthStoreState>()((set, get) => ({
         // A sign-in finished, rather than the account in use being reported
         // again: by a refresh behind the dialog, or because another account's
         // sign-in failed (its error is here already).
+        // One that beat the cancel to it is a sign-in all the same: it is on
+        // a server that was not in use.
+        const sameAccount = !!s.server && s.server.url === snapshotServer(snapshot)?.url;
         const landed =
           snapshot.status === "signed-in" &&
           !s.error &&
-          (s.snapshot.status !== "signed-in" || s.server?.url !== snapshot.server?.url);
+          (!sameAccount || (s.snapshot.status !== "signed-in" && !s.backingOut));
         return {
           snapshot,
           server:
@@ -167,8 +187,9 @@ const useAuthStoreBase = create<AuthStoreState>()((set, get) => ({
                 : s.server,
           choice: landed ? null : s.choice,
           starting: landed || snapshot.status !== "signed-in" ? false : s.starting,
-          // Signing in is the end of the flow — close the dialog for them.
-          dialogOpen: landed ? false : s.dialogOpen,
+          // The dialog says so, and offers where to go next. Whoever draws it
+          // closes it when there is nothing to offer.
+          arrived: landed ? s.dialogOpen : s.arrived && snapshot.status === "signed-in",
         };
       });
     },
@@ -177,12 +198,10 @@ const useAuthStoreBase = create<AuthStoreState>()((set, get) => ({
 
     refreshAccounts: async () => {
       try {
-        const { accounts, lastServer } = await auth.accounts();
-        set({ accounts });
-        return lastServer;
+        const { accounts, recentServers } = await auth.accounts();
+        set({ accounts, recentServers });
       } catch {
         // What is listed already is as good as we know.
-        return null;
       }
     },
 
@@ -199,8 +218,15 @@ const useAuthStoreBase = create<AuthStoreState>()((set, get) => ({
         return;
       }
       const generation = ++signInGeneration;
-      set({ dialogOpen: true, error: null, starting: false, choice: freshChoice() });
-      const lastServer = await get().actions.refreshAccounts();
+      set({
+        dialogOpen: true,
+        error: null,
+        starting: false,
+        arrived: false,
+        choice: freshChoice(),
+      });
+      await get().actions.refreshAccounts();
+      const lastServer = get().recentServers[0];
       if (generation !== signInGeneration || !lastServer) return;
       // Only the field, and only if nobody has typed in it: which server is
       // still theirs to choose.
@@ -224,6 +250,11 @@ const useAuthStoreBase = create<AuthStoreState>()((set, get) => ({
       if (!choice || starting) return;
       if (choice.kind === "cloud") {
         await start({ kind: "cloud" });
+        return;
+      }
+      // They have read that the connection is not encrypted, and went on.
+      if (choice.probe?.kind === "unencrypted") {
+        await start({ kind: "selfHosted", url: choice.probe.url });
         return;
       }
       // "This server calls itself …": pressing Continue on that is choosing it.
@@ -253,9 +284,29 @@ const useAuthStoreBase = create<AuthStoreState>()((set, get) => ({
     chooseAgain: () =>
       set((s) => ({ error: null, starting: false, choice: s.choice ?? freshChoice() })),
 
+    backToChoice: async () => {
+      const generation = ++signInGeneration;
+      const running = get().snapshot.status === "connecting";
+      set((s) => ({
+        error: null,
+        starting: false,
+        backingOut: running,
+        choice: { ...(s.choice ?? freshChoice()), probe: null },
+      }));
+      if (!running) return;
+      try {
+        const snapshot = await auth.cancelSignIn();
+        if (generation === signInGeneration) get().actions.setSnapshot(snapshot);
+      } catch {
+        // The choice is on screen either way; the next Continue starts afresh.
+      } finally {
+        set({ backingOut: false });
+      }
+    },
+
     cancelSignIn: async () => {
       const generation = ++signInGeneration;
-      set({ dialogOpen: false, error: null, starting: false, choice: null });
+      set({ dialogOpen: false, error: null, starting: false, arrived: false, choice: null });
       try {
         const snapshot = await auth.cancelSignIn();
         if (generation === signInGeneration) get().actions.setSnapshot(snapshot);
@@ -264,7 +315,7 @@ const useAuthStoreBase = create<AuthStoreState>()((set, get) => ({
       }
     },
 
-    closeDialog: () => set({ dialogOpen: false }),
+    closeDialog: () => set({ dialogOpen: false, arrived: false }),
 
     signOut: async () => {
       try {

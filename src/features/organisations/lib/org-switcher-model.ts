@@ -6,7 +6,7 @@
  */
 
 import { serverName } from "@/features/auth/lib/server-name";
-import { isSyncedOrg, type Organisation } from "../types";
+import { isSyncedOrg, serverUrlOf, type Organisation } from "../types";
 
 export type OrgAccess = { ok: true } | { ok: false; reason: string };
 
@@ -54,7 +54,7 @@ export function orgAccess(
   },
 ): OrgAccess {
   if (!isSyncedOrg(org)) return { ok: true };
-  const home = org.server ?? null;
+  const home = serverUrlOf(org);
   if (!signedIn || home !== server) {
     if (held.includes(home)) return { ok: true };
     return {
@@ -75,7 +75,7 @@ export function orgAccess(
 /** Whether the organisations are on more than one server, so a row has to say
  *  which is whose. */
 export function onSeveralServers(orgs: readonly Organisation[]): boolean {
-  return new Set(orgs.filter(isSyncedOrg).map((o) => o.server ?? null)).size > 1;
+  return new Set(orgs.filter(isSyncedOrg).map(serverUrlOf)).size > 1;
 }
 
 /** The orgs a query keeps. Name AND slug: two orgs can share a display name,

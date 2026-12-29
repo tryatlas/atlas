@@ -3,7 +3,7 @@ import { logEvent } from "@/features/log/lib/log";
 import { flushAppStateSave, scheduleAppStateSave } from "@/features/app/stores/app-store";
 import { useProjectStore } from "@/features/projects/stores/project-store";
 import type { Organisation } from "../types";
-import { isSyncedOrg, slugify } from "../types";
+import { isSyncedOrg, serverUrlOf, slugify } from "../types";
 import { noteOrgLifecycle, syncOrgTelemetry } from "../lib/org-telemetry";
 import { auth, type AccountOrg } from "@/features/auth/lib/auth-api";
 import { useAuthStore } from "@/features/auth/stores/auth-store";
@@ -257,7 +257,7 @@ export const useOrgStore = create<OrgState>()((set, get) => ({
       // adopt-by-name path needs an existing unlinked org, which there wasn't.
       // Appending blindly is what produced two identical rows. Adopt instead.
       const raced = remoteId
-        ? get().organisations.find((o) => o.remoteId === remoteId && (o.server ?? null) === server)
+        ? get().organisations.find((o) => o.remoteId === remoteId && serverUrlOf(o) === server)
         : undefined;
       if (raced) {
         set((s) => ({
@@ -365,7 +365,7 @@ export const useOrgStore = create<OrgState>()((set, get) => ({
 
       const linked = new Set(
         get()
-          .organisations.filter((o) => (o.server ?? null) === server)
+          .organisations.filter((o) => serverUrlOf(o) === server)
           .map((o) => o.remoteId)
           .filter((x): x is string => !!x),
       );
@@ -386,7 +386,7 @@ export const useOrgStore = create<OrgState>()((set, get) => ({
           // server's name is applied even if it collides with a local-only
           // org's (`nameTaken` is a rule for local edits, not for the truth).
           // At most one row matches: `collapseDuplicateRemotes` ran above.
-          const idx = next.findIndex((o) => o.remoteId === s.id && (o.server ?? null) === server);
+          const idx = next.findIndex((o) => o.remoteId === s.id && serverUrlOf(o) === server);
           if (idx !== -1 && next[idx].name !== s.name) {
             next = next.map((o, i) => (i === idx ? { ...o, name: s.name } : o));
             changed = true;
