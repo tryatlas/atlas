@@ -2,9 +2,6 @@
 
 use url::{Host, Url};
 
-/// What the address field holds before anybody has typed in it.
-pub const DEFAULT_ADDRESS: &str = "http://localhost:8000";
-
 /// Why a typed address cannot be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddressError {
@@ -13,7 +10,7 @@ pub enum AddressError {
     Invalid,
     /// `user:password@host`: a credential in an address is one that gets shown.
     Credentials,
-    /// Plain `http` to another computer.
+    /// Plain `http` to a computer that is not on a private network.
     Plaintext,
 }
 
@@ -26,7 +23,7 @@ impl AddressError {
             }
             Self::Credentials => "Leave the user name and password out of the address.",
             Self::Plaintext => {
-                "Use https for a server on another computer. Your sign-in would travel in the open."
+                "Use https for a server on the internet. Your sign-in would travel in the open."
             }
         }
     }
@@ -43,9 +40,10 @@ impl std::error::Error for AddressError {}
 /// Turn what a person typed into an origin: scheme, host and port, no slash.
 ///
 /// With no scheme, a loopback host is `http` and any other is `https`. Path,
-/// query and fragment are dropped. Plain `http` is accepted for a loopback
-/// host only: everything a client sends rides on this address, the credential
-/// included.
+/// query and fragment are dropped. Plain `http` is accepted for a loopback host
+/// and for an address on a private network, never for any other: everything a
+/// client sends rides on this address, the credential included. Whoever signs
+/// a person in over [`is_unencrypted_origin`] has to tell them first.
 pub fn parse_address(typed: &str) -> Result<String, AddressError> {
     let typed = typed.trim();
     if typed.is_empty() {
@@ -68,10 +66,16 @@ pub fn parse_address(typed: &str) -> Result<String, AddressError> {
     if !url.username().is_empty() || url.password().is_some() {
         return Err(AddressError::Credentials);
     }
-    if url.scheme() == "http" && !is_loopback(&url) {
+    if url.scheme() == "http" && !is_loopback(&url) && !is_private(&url) {
         return Err(AddressError::Plaintext);
     }
     Ok(url.origin().ascii_serialization())
+}
+
+/// Is this already an origin a person could have signed in at, exactly as
+/// [`parse_address`] returns one? What is read back from a file is held to it.
+pub fn is_usable_origin(url: &str) -> bool {
+    parse_address(url).as_deref() == Ok(url)
 }
 
 /// Does this origin mean "the computer reading it"?
@@ -85,6 +89,27 @@ fn is_loopback(url: &Url) -> bool {
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
         Some(Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
+    }
+}
+
+/// Is this origin an address on a private network? By number only: a name says
+/// nothing about where it leads.
+pub fn is_private_origin(origin: &str) -> bool {
+    Url::parse(origin).is_ok_and(|url| is_private(&url))
+}
+
+/// Does what is sent to this origin cross a network in the open?
+pub fn is_unencrypted_origin(origin: &str) -> bool {
+    Url::parse(origin).is_ok_and(|url| url.scheme() == "http" && !is_loopback(&url))
+}
+
+/// The ranges a self-hosted server itself answers to by number: `10.0.0.0/8`,
+/// `172.16.0.0/12`, `192.168.0.0/16` and `fc00::/7`.
+fn is_private(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(ip)) => ip.is_private(),
+        Some(Host::Ipv6(ip)) => ip.segments()[0] & 0xfe00 == 0xfc00,
+        Some(Host::Domain(_)) | None => false,
     }
 }
 
@@ -129,12 +154,14 @@ mod tests {
     }
 
     #[test]
-    fn plain_http_is_for_this_computer_only() {
+    fn plain_http_stays_on_this_computer_or_a_private_network() {
         for typed in [
-            "http://192.168.0.229:8000",
             "http://atlas.example.com",
             "http://localhost.example.com",
-            "http://10.0.0.1",
+            "http://192.168.0.229.example.com",
+            "http://8.8.8.8:8000",
+            "http://172.32.0.1",
+            "http://[2001:db8::1]:8000",
         ] {
             assert_eq!(
                 parse_address(typed),
@@ -142,7 +169,29 @@ mod tests {
                 "{typed}"
             );
         }
-        assert!(parse_address("http://127.1.2.3:9").is_ok());
+        for typed in [
+            "http://127.1.2.3:9",
+            "http://192.168.0.229:8000",
+            "http://10.0.0.1",
+            "http://172.16.0.1:8000",
+            "http://[fd00::1]:8000",
+        ] {
+            assert_eq!(parse_address(typed).as_deref(), Ok(typed), "{typed}");
+        }
+    }
+
+    #[test]
+    fn only_http_to_another_computer_is_unencrypted() {
+        assert!(is_unencrypted_origin("http://192.168.0.229:8000"));
+        assert!(!is_unencrypted_origin("https://192.168.0.229:8000"));
+        assert!(!is_unencrypted_origin("http://localhost:8000"));
+    }
+
+    #[test]
+    fn a_usable_origin_is_one_parsing_leaves_alone() {
+        assert!(is_usable_origin("http://localhost:8000"));
+        assert!(!is_usable_origin("http://localhost:8000/"));
+        assert!(!is_usable_origin("http://atlas.example.com"));
     }
 
     #[test]

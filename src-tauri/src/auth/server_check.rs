@@ -7,7 +7,9 @@
 
 use std::time::Duration;
 
-use atlas_endpoints::{is_loopback_origin, parse_address, Features};
+use atlas_endpoints::{
+    is_loopback_origin, is_private_origin, is_unencrypted_origin, parse_address, Features,
+};
 use serde::{Deserialize, Serialize};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -17,38 +19,44 @@ const PROTOCOL: u64 = 1;
 
 /// What a server says about itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Instance {
-    /// The address it believes it is at, as an origin when it is a usable one.
+pub struct FoundServer {
+    /// The address it says it is at, as it says it.
     pub url: String,
+    /// Which Atlas server it says it is, such as `community`. Empty when it
+    /// does not say.
+    pub edition: String,
     pub needs_setup: bool,
     pub features: Features,
 }
 
 /// Why an address did not answer as an Atlas server.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NoInstance {
+pub enum NoServer {
     Unreachable,
     /// It refuses this name for itself (`400`, and not JSON).
     OtherName,
     /// It redirects to `https` on the same host.
     Secure(String),
     NotAtlas,
+    /// It answers in JSON and does not say which product it is, as an Atlas
+    /// server from before that was asked for does.
+    Outdated,
     TooNew,
 }
 
 /// Ask `origin` what it is.
-pub async fn fetch(origin: &str) -> Result<Instance, NoInstance> {
+pub async fn fetch(origin: &str) -> Result<FoundServer, NoServer> {
     // Its own client: a redirect here is an answer, not a step.
     let http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(TIMEOUT)
         .build()
-        .map_err(|_| NoInstance::Unreachable)?;
+        .map_err(|_| NoServer::Unreachable)?;
     let res = http
         .get(format!("{origin}/api/instance"))
         .send()
         .await
-        .map_err(|_| NoInstance::Unreachable)?;
+        .map_err(|_| NoServer::Unreachable)?;
 
     if res.status().is_redirection() {
         let location = res
@@ -57,10 +65,10 @@ pub async fn fetch(origin: &str) -> Result<Instance, NoInstance> {
             .and_then(|v| v.to_str().ok());
         return Err(location
             .and_then(|to| secure_twin(origin, to))
-            .map_or(NoInstance::NotAtlas, NoInstance::Secure));
+            .map_or(NoServer::NotAtlas, NoServer::Secure));
     }
     let status = res.status();
-    let body = res.bytes().await.map_err(|_| NoInstance::Unreachable)?;
+    let body = res.bytes().await.map_err(|_| NoServer::Unreachable)?;
     read_answer(status.as_u16(), &body)
 }
 
@@ -72,7 +80,7 @@ fn secure_twin(origin: &str, to: &str) -> Option<String> {
         .then(|| to.origin().ascii_serialization())
 }
 
-fn read_answer(status: u16, body: &[u8]) -> Result<Instance, NoInstance> {
+fn read_answer(status: u16, body: &[u8]) -> Result<FoundServer, NoServer> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Answer {
@@ -83,6 +91,8 @@ fn read_answer(status: u16, body: &[u8]) -> Result<Instance, NoInstance> {
         #[serde(default)]
         url: String,
         #[serde(default)]
+        edition: String,
+        #[serde(default)]
         needs_setup: bool,
         #[serde(default)]
         features: serde_json::Map<String, serde_json::Value>,
@@ -90,20 +100,28 @@ fn read_answer(status: u16, body: &[u8]) -> Result<Instance, NoInstance> {
 
     let Ok(json) = serde_json::from_slice::<serde_json::Value>(body) else {
         return Err(if status == 400 {
-            NoInstance::OtherName
+            NoServer::OtherName
         } else {
-            NoInstance::NotAtlas
+            NoServer::NotAtlas
         });
     };
-    let answer: Answer = serde_json::from_value(json).map_err(|_| NoInstance::NotAtlas)?;
-    if !(200..300).contains(&status) || answer.product != "atlas" {
-        return Err(NoInstance::NotAtlas);
+    let unnamed = json
+        .as_object()
+        .is_some_and(|answer| !answer.contains_key("product"));
+    let answer: Answer = serde_json::from_value(json).map_err(|_| NoServer::NotAtlas)?;
+    let ok = (200..300).contains(&status);
+    if ok && unnamed {
+        return Err(NoServer::Outdated);
+    }
+    if !ok || answer.product != "atlas" {
+        return Err(NoServer::NotAtlas);
     }
     if answer.protocol > PROTOCOL {
-        return Err(NoInstance::TooNew);
+        return Err(NoServer::TooNew);
     }
-    Ok(Instance {
-        url: answer.url.trim_end_matches('/').to_string(),
+    Ok(FoundServer {
+        url: answer.url,
+        edition: answer.edition,
         needs_setup: answer.needs_setup,
         features: answer
             .features
@@ -123,6 +141,16 @@ fn read_answer(status: u16, body: &[u8]) -> Result<Instance, NoInstance> {
 pub enum Probe {
     /// Sign in at `url`.
     Ready { url: String, features: Features },
+    /// Sign in at `url`, once the person has read that the connection to it is
+    /// not encrypted and chosen to go on.
+    /// The dialog draws what the server is and has beside the warning, so it
+    /// carries the edition too.
+    Unencrypted {
+        url: String,
+        edition: Option<String>,
+        features: Features,
+        message: String,
+    },
     /// No account on it yet: nobody could approve a sign-in.
     NeedsSetup {
         url: String,
@@ -145,62 +173,105 @@ pub async fn probe(typed: &str) -> Probe {
             }
         }
     };
-    judge(&origin, fetch(&origin).await)
+    let found = fetch(&origin).await;
+    if found == Err(NoServer::Unreachable) {
+        if let Some(plain) = plain_twin(typed, &origin) {
+            let answer = fetch(&plain).await;
+            if answer != Err(NoServer::Unreachable) {
+                return judge(&plain, answer);
+            }
+        }
+    }
+    judge(&origin, found)
 }
 
-fn judge(origin: &str, found: Result<Instance, NoInstance>) -> Probe {
+/// `origin` over `http`, to try when nothing answers over `https`: only for a
+/// private address typed with no scheme. A typed `https://` is never lowered.
+fn plain_twin(typed: &str, origin: &str) -> Option<String> {
+    (!typed.contains("://") && is_private_origin(origin))
+        .then(|| parse_address(&format!("http://{}", typed.trim())).ok())
+        .flatten()
+}
+
+fn judge(origin: &str, found: Result<FoundServer, NoServer>) -> Probe {
     let refused = |message: String| Probe::Refused { message };
     let found = match found {
         Ok(found) => found,
-        Err(NoInstance::Unreachable) => {
+        Err(NoServer::Unreachable) => {
             return refused(format!("Nothing answers at {origin}. Is Atlas running?"))
         }
-        Err(NoInstance::OtherName) => {
+        Err(NoServer::OtherName) => {
             return refused(format!(
                 "{origin} is an Atlas server set up under another address. \
                  Use the one in its APP_URL."
             ))
         }
-        Err(NoInstance::Secure(url)) => {
+        Err(NoServer::Secure(url)) => {
             return Probe::Elsewhere {
                 message: format!("This server is at {url}."),
                 url,
             }
         }
-        Err(NoInstance::NotAtlas) => {
+        Err(NoServer::NotAtlas) => {
+            return refused(format!("There is no Atlas server at {origin}."))
+        }
+        Err(NoServer::Outdated) => {
             return refused(format!(
                 "There is no Atlas server at {origin}, or it needs an update."
             ))
         }
-        Err(NoInstance::TooNew) => {
+        Err(NoServer::TooNew) => {
             return refused("This server needs a newer version of Atlas on this computer.".into())
         }
     };
 
-    let url = if found.url == origin {
-        origin.to_string()
-    } else if is_loopback_origin(&found.url) && is_loopback_origin(origin) {
+    // Before what it calls itself: a server nobody has set up may not know its
+    // address yet, and this is the one the person can reach it at.
+    if found.needs_setup {
+        return Probe::NeedsSetup {
+            url: origin.to_string(),
+            setup_url: format!("{origin}/setup"),
+            message: "This server has no account yet.".into(),
+        };
+    }
+
+    if found.url.is_empty() {
+        return refused(format!(
+            "This server does not say what its address is. Set APP_URL on it to {origin}."
+        ));
+    }
+    // Read as if it had been typed, so that a path or a capital letter in it
+    // does not make one server look like two.
+    let Ok(named) = parse_address(&found.url) else {
+        return elsewhere(&found.url);
+    };
+    let url = if named == origin {
+        named
+    } else if is_loopback_origin(&named) && is_loopback_origin(origin) {
         // `localhost` and `127.0.0.1` are one server when the port agrees, and
         // its own name for itself is the one its links and tokens carry.
-        if port(&found.url) != port(origin) {
-            return elsewhere(&found.url);
+        if port(&named) != port(origin) {
+            return elsewhere(&named);
         }
-        found.url.clone()
-    } else if is_loopback_origin(&found.url) {
+        named
+    } else if is_loopback_origin(&named) {
         // Its address means "this computer" to whoever reads it, and this is
         // not the computer it runs on.
         return refused(format!(
             "This server is set up for its own computer only. Set APP_URL on it to {origin}."
         ));
     } else {
-        return elsewhere(&found.url);
+        return elsewhere(&named);
     };
 
-    if found.needs_setup {
-        return Probe::NeedsSetup {
-            setup_url: format!("{url}/setup"),
+    if is_unencrypted_origin(&url) {
+        return Probe::Unencrypted {
+            message: "Anyone on the same network could read your sign-in and your work. \
+                      Go on only if you trust this network."
+                .into(),
             url,
-            message: "This server has no account yet.".into(),
+            edition: Some(found.edition).filter(|edition| !edition.is_empty()),
+            features: found.features,
         };
     }
     Probe::Ready {
@@ -242,6 +313,7 @@ mod tests {
         match probe {
             Probe::Refused { message }
             | Probe::Elsewhere { message, .. }
+            | Probe::Unencrypted { message, .. }
             | Probe::NeedsSetup { message, .. } => message,
             Probe::Ready { .. } => panic!("expected a message"),
         }
@@ -285,6 +357,43 @@ mod tests {
     }
 
     #[test]
+    fn plain_http_on_a_private_network_is_asked_about_first() {
+        let origin = "http://192.168.0.229:8000";
+        let body = BODY.replace("http://localhost:8000", origin);
+        let Probe::Unencrypted {
+            url,
+            edition,
+            message,
+            ..
+        } = at(origin, &body)
+        else {
+            panic!("unencrypted");
+        };
+        assert_eq!(url, origin);
+        assert_eq!(edition.as_deref(), Some("community"));
+        assert!(message.contains("trust this network"));
+        // A server nobody has set up says so first.
+        let new = body.replace(r#""needsSetup":false"#, r#""needsSetup":true"#);
+        assert!(matches!(at(origin, &new), Probe::NeedsSetup { .. }));
+    }
+
+    #[test]
+    fn only_a_private_address_typed_with_no_scheme_is_tried_over_http() {
+        assert_eq!(
+            plain_twin(" 192.168.0.229:8000 ", "https://192.168.0.229:8000").as_deref(),
+            Some("http://192.168.0.229:8000")
+        );
+        assert_eq!(
+            plain_twin("https://192.168.0.229:8000", "https://192.168.0.229:8000"),
+            None
+        );
+        assert_eq!(
+            plain_twin("atlas.example.com", "https://atlas.example.com"),
+            None
+        );
+    }
+
+    #[test]
     fn a_server_with_another_address_offers_it_only_when_it_can_be_used() {
         let named = |url: &str| BODY.replace("http://localhost:8000", url);
         assert_eq!(
@@ -306,6 +415,33 @@ mod tests {
             panic!("needs setup");
         };
         assert_eq!(setup_url, "http://localhost:8000/setup");
+        // Reached from another computer, still calling itself localhost: its
+        // setup page is offered at the address that was typed.
+        let Probe::NeedsSetup { setup_url, .. } = at("http://192.168.0.229:8000", &body) else {
+            panic!("needs setup");
+        };
+        assert_eq!(setup_url, "http://192.168.0.229:8000/setup");
+    }
+
+    #[test]
+    fn a_servers_own_address_is_read_like_a_typed_one() {
+        let named = |url: &str| BODY.replace("http://localhost:8000", url);
+        for claims in [
+            "https://atlas.example.com/",
+            "https://Atlas.Example.com",
+            "https://atlas.example.com:443/app",
+        ] {
+            let Probe::Ready { url, .. } = at("https://atlas.example.com", &named(claims)) else {
+                panic!("{claims} is the address that was typed");
+            };
+            assert_eq!(url, "https://atlas.example.com");
+        }
+        // One that is no address at all is never signed in at.
+        assert!(matches!(
+            at("https://atlas.example.com", &named("not an address")),
+            Probe::Refused { .. }
+        ));
+        assert!(message(at("https://atlas.example.com", &named(""))).contains("APP_URL"));
     }
 
     #[test]
@@ -319,15 +455,19 @@ mod tests {
         assert!(says(400, "Bad Request").contains("under another address"));
         // A JSON 400 is some other program's.
         assert!(says(400, r#"{"error":"no"}"#).contains("no Atlas server"));
-        assert!(says(200, "<!doctype html>").contains("or it needs an update"));
-        assert!(says(200, r#"{"product":"other"}"#).contains("no Atlas server"));
-        assert!(says(200, "[]").contains("no Atlas server"));
+        for not_atlas in ["<!doctype html>", r#"{"product":"other"}"#, "[]"] {
+            let said = says(200, not_atlas);
+            assert!(said.contains("no Atlas server"), "{said}");
+            assert!(!said.contains("update"), "{said}");
+        }
+        // Only an Atlas server from before `product` looks like this.
+        assert!(says(200, r#"{"needsSetup":false}"#).contains("or it needs an update"));
         assert!(
             says(200, &BODY.replace(r#""protocol":1"#, r#""protocol":2"#))
                 .contains("newer version of Atlas")
         );
         assert!(
-            message(judge("http://localhost:8000", Err(NoInstance::Unreachable)))
+            message(judge("http://localhost:8000", Err(NoServer::Unreachable)))
                 .contains("Nothing answers")
         );
     }

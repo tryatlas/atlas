@@ -2469,6 +2469,9 @@ fn a_self_hosted_session_file_names_its_server_and_keeps_what_it_does_not_know()
     "url": "http://localhost:8000",
     "token": "home-tok",
     "features": {
+      "limits": {
+        "seats": 5
+      },
       "sync": true
     },
     "nickname": "attic"
@@ -2567,7 +2570,7 @@ async fn accounts_on_two_servers_are_kept_and_switched_between() {
     let (cloud, home) = (Stub::start().await, Stub::start().await);
     let dir = TempDir::new();
     scripted_grant(&cloud);
-    let auth = core(&cloud, &dir);
+    let auth = Arc::new(core(&cloud, &dir));
     sign_in(&auth).await;
     let cloud_file = session_file(&dir);
 
@@ -2585,7 +2588,7 @@ async fn accounts_on_two_servers_are_kept_and_switched_between() {
     }
 
     sign_in_at(&auth, home.self_hosted("home-tok", "ada")).await;
-    assert_eq!(auth.accounts().len(), 2);
+    assert_eq!(auth.known_accounts().sessions.len(), 2);
     assert!(auth.take_superseded().is_none(), "nothing was replaced");
     assert_eq!(*left.lock().unwrap(), [None]);
 
@@ -2593,18 +2596,18 @@ async fn accounts_on_two_servers_are_kept_and_switched_between() {
     assert_eq!(session_file(&dir), cloud_file, "exactly as it was left");
     let home_url = home.base();
     assert_eq!(left.lock().unwrap().last(), Some(&Some(home_url.clone())));
-    assert_eq!(auth.accounts().len(), 2);
+    assert_eq!(auth.known_accounts().sessions.len(), 2);
 
     auth.switch_account(Some(&home_url)).await.unwrap();
     assert_eq!(auth.stored().unwrap().credential.token, "home-tok");
-    assert_eq!(auth.accounts().len(), 2);
+    assert_eq!(auth.known_accounts().sessions.len(), 2);
 
     // Signing out is this account's alone.
     let ticket = auth.sign_out().unwrap();
     assert!(auth.revoke(ticket).await);
     assert_eq!(home.hits("/api/auth/sign-out"), 1);
     assert_eq!(auth.snapshot(), AuthSnapshot::SignedOut);
-    assert_eq!(auth.accounts().len(), 1);
+    assert_eq!(auth.known_accounts().sessions.len(), 1);
     assert!(auth.switch_account(Some(&home_url)).await.is_err());
     auth.switch_account(None).await.unwrap();
     assert!(signed_in(&auth.snapshot()));
@@ -2635,7 +2638,7 @@ async fn signing_in_again_on_one_server_replaces_and_ends_the_old_session() {
     sign_in_at(&auth, home.self_hosted("first", "ada")).await;
     sign_in_at(&auth, home.self_hosted("second", "bob")).await;
 
-    assert_eq!(auth.accounts().len(), 1);
+    assert_eq!(auth.known_accounts().sessions.len(), 1);
     assert_eq!(auth.stored().unwrap().credential.token, "second");
     let old = auth.take_superseded().expect("the first session is over");
     assert!(auth.revoke(old).await);
@@ -2688,15 +2691,50 @@ async fn work_begun_under_one_account_cannot_mint_as_the_next() {
 fn a_remembered_address_that_could_not_be_signed_in_at_is_not_offered() {
     let dir = TempDir::new();
     let auth = AuthCore::new("http://127.0.0.1:1", dir.path(), reqwest::Client::new());
-    assert_eq!(auth.last_server(), None);
+    let offered = || auth.known_accounts().recent_servers;
+    assert!(offered().is_empty());
     auth.remember_server("http://localhost:8000");
-    assert_eq!(auth.last_server().as_deref(), Some("http://localhost:8000"));
+    assert_eq!(offered(), ["http://localhost:8000"]);
     std::fs::write(
         dir.path().join("atlas-accounts.json"),
-        r#"{"lastServer":"http://evil.example","accounts":[]}"#,
+        r#"{"lastServer":"http://evil.example","recentServers":["http://evil.example",
+            "http://a.example","http://b.example","https://atlas.example.com"],"accounts":[]}"#,
     )
     .unwrap();
-    assert_eq!(auth.last_server(), None);
+    // The ones that are no use do not take the place of one that is.
+    assert_eq!(offered(), ["https://atlas.example.com"]);
+}
+
+#[test]
+fn the_addresses_signed_in_at_are_offered_again_newest_first() {
+    let dir = TempDir::new();
+    let auth = AuthCore::new("http://127.0.0.1:1", dir.path(), reqwest::Client::new());
+    // A file from before there was a list has its last address only.
+    std::fs::write(
+        dir.path().join("atlas-accounts.json"),
+        r#"{"lastServer":"http://localhost:8000","accounts":[]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        auth.known_accounts().recent_servers,
+        ["http://localhost:8000"]
+    );
+    for url in [
+        "http://192.168.0.229:8000",
+        "https://atlas.example.com",
+        "http://localhost:8000",
+        "https://second.example.com",
+    ] {
+        auth.remember_server(url);
+    }
+    assert_eq!(
+        auth.known_accounts().recent_servers,
+        [
+            "https://second.example.com",
+            "http://localhost:8000",
+            "https://atlas.example.com"
+        ]
+    );
 }
 
 #[test]

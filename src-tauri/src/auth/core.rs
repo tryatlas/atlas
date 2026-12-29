@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::backoff::{self, Backoff};
 use super::store::{self, Credential, Role, StoredIdentity, StoredOrg, StoredSession};
-use super::{accounts, avatar, instance, AuthSnapshot, ServerView};
+use super::{accounts, avatar, server_check, AuthSnapshot, ServerView};
 
 /// RFC 8628 `client_id` for this app, matching the server's device plugin.
 const CLIENT_ID: &str = "atlas-desktop";
@@ -27,6 +27,16 @@ const MIN_POLL_INTERVAL: Duration = Duration::from_millis(200);
 /// would otherwise leave "Continue in your browser…" on screen forever, long
 /// after the credential was safely written.
 const AUTHED_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Every account this device holds, and the servers it has signed in at.
+pub struct KnownAccounts {
+    /// The active one first, when there is one.
+    pub sessions: Vec<StoredSession>,
+    /// Whether the first of [`Self::sessions`] is the one in use.
+    pub active: bool,
+    /// The self-hosted addresses signed in at, newest first.
+    pub recent_servers: Vec<String>,
+}
 
 /// A grant awaiting approval in the browser.
 #[derive(Debug, Clone)]
@@ -428,7 +438,8 @@ impl AuthCore {
             _ => false,
         };
         // A sign-in replaces an account kept aside on the same server too.
-        let aside = accounts::parked(&self.dir)
+        let aside = accounts::kept(&self.dir)
+            .parked
             .into_iter()
             .find(|s| s.credential.server.is_same(&credential.server));
         store::save(&self.dir, &StoredSession::granted(credential.clone()))?;
@@ -454,24 +465,28 @@ impl AuthCore {
     // ---- accounts -------------------------------------------------------
 
     /// Every account this device holds, at most one per server: the active one
-    /// first, then those kept aside.
-    pub fn accounts(&self) -> Vec<StoredSession> {
+    /// first, then those kept aside. And the addresses to offer again.
+    pub fn known_accounts(&self) -> KnownAccounts {
         let active = self.stored();
-        let mut all: Vec<StoredSession> = active.into_iter().collect();
-        for session in accounts::parked(&self.dir) {
-            if !all
+        let accounts::Kept {
+            parked,
+            recent_servers,
+        } = accounts::kept(&self.dir);
+        let mut known = KnownAccounts {
+            active: active.is_some(),
+            sessions: active.into_iter().collect(),
+            recent_servers,
+        };
+        for session in parked {
+            if !known
+                .sessions
                 .iter()
                 .any(|s| s.credential.server.is_same(&session.credential.server))
             {
-                all.push(session);
+                known.sessions.push(session);
             }
         }
-        all
-    }
-
-    /// The self-hosted address last signed in at, to fill the field with.
-    pub fn last_server(&self) -> Option<String> {
-        accounts::last_server(&self.dir)
+        known
     }
 
     pub fn remember_server(&self, url: &str) {
@@ -486,36 +501,63 @@ impl AuthCore {
     ///
     /// Whoever must act while the leaving credential still works goes first
     /// ([`Self::on_credential_leaving`]).
-    pub async fn switch_account(&self, server: Option<&str>) -> Result<(), String> {
-        let held = |core: &Self| {
-            accounts::parked(&core.dir)
-                .into_iter()
-                .find(|s| s.credential.server.url() == server)
-        };
-        if self
-            .stored()
-            .is_some_and(|s| s.credential.server.url() == server)
-        {
+    pub async fn switch_account(self: &Arc<Self>, server: Option<&str>) -> Result<(), String> {
+        let wanted = server.map(str::to_string);
+        let switching = self
+            .on_disk(move |core| {
+                let current = core.stored().map(|s| s.credential.server);
+                if current
+                    .as_ref()
+                    .is_some_and(|on| on.url() == wanted.as_deref())
+                {
+                    return Ok(None);
+                }
+                core.kept_on(wanted.as_deref())?;
+                Ok(Some(current.is_some()))
+            })
+            .await?;
+        let Some(leaving) = switching else {
             return Ok(());
-        }
-        if held(self).is_none() {
-            return Err("That account is no longer signed in on this device.".into());
-        }
+        };
         self.cancel_grant();
-        if self.stored().is_some() {
+        if leaving {
             self.credential_leaving().await;
         }
 
-        let _guard = self.file_guard();
-        // Read again: the sign-in may have been replaced while rooms closed.
-        let target = held(self).ok_or("That account is no longer signed in on this device.")?;
-        // The current account is kept aside before the other takes its place,
-        // so a crash between the two writes loses neither.
-        if let Some(current) = self.stored() {
-            accounts::park(&self.dir, &current, &target.credential.server)?;
-        }
-        store::save(&self.dir, &target)?;
-        accounts::unpark(&self.dir, &target.credential.server)
+        let wanted = server.map(str::to_string);
+        self.on_disk(move |core| {
+            let _guard = core.file_guard();
+            // Read again: the sign-in may have been replaced while rooms closed.
+            let target = core.kept_on(wanted.as_deref())?;
+            // The current account is kept aside before the other takes its
+            // place, so a crash between the two writes loses neither.
+            if let Some(current) = core.stored() {
+                accounts::park(&core.dir, &current, &target.credential.server)?;
+            }
+            store::save(&core.dir, &target)?;
+            accounts::unpark(&core.dir, &target.credential.server)
+        })
+        .await
+    }
+
+    /// The account kept aside on `server`.
+    fn kept_on(&self, server: Option<&str>) -> Result<StoredSession, String> {
+        accounts::kept(&self.dir)
+            .parked
+            .into_iter()
+            .find(|s| s.credential.server.url() == server)
+            .ok_or_else(|| "That account is no longer signed in on this device.".into())
+    }
+
+    /// Do file work off the runtime, which the window's own channel shares.
+    async fn on_disk<T: Send + 'static>(
+        self: &Arc<Self>,
+        work: impl FnOnce(&Self) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let core = Arc::clone(self);
+        tokio::task::spawn_blocking(move || work(&core))
+            .await
+            .map_err(|e| e.to_string())?
     }
 
     /// What the frontend may see.
@@ -758,9 +800,10 @@ impl AuthCore {
         // What a self-hosted server has can change under a session: an update,
         // or a setting. Unanswered, what it last said stands.
         let features = match &credential.server {
-            Server::SelfHosted { url, .. } => {
-                instance::fetch(url).await.ok().map(|found| found.features)
-            }
+            Server::SelfHosted { url, .. } => server_check::fetch(url)
+                .await
+                .ok()
+                .map(|found| found.features),
             Server::Cloud => None,
         };
 

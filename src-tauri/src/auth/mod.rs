@@ -27,13 +27,13 @@ mod accounts;
 mod avatar;
 mod backoff;
 mod core;
-mod instance;
+mod server_check;
 mod store;
 
 pub use core::{
     AuthCore, AuthFailure, CreatedOrg, GrantError, OrgInvitation, OrgMember, Validation,
 };
-pub use instance::{probe, Probe};
+pub use server_check::{probe, Probe};
 pub use store::Role;
 
 use atlas_endpoints::{Endpoints, Features, Server};
@@ -101,8 +101,6 @@ pub struct ServerView {
     /// The server's address. `None` for Atlas Cloud, as everywhere a server is
     /// recorded.
     pub url: Option<String>,
-    /// What a person calls it: "localhost:8000", "tryatlas.cc".
-    pub host: String,
     /// Where its web pages are, with no trailing slash.
     pub web_url: String,
     /// Where its chat service answers, for a file's own address.
@@ -122,7 +120,7 @@ pub enum ServerKind {
 impl ServerView {
     /// Does the server have this part of Atlas? Atlas Cloud has all of them.
     pub fn has(&self, feature: &str) -> bool {
-        self.kind == ServerKind::Cloud || self.features.get(feature).copied().unwrap_or(false)
+        self.kind == ServerKind::Cloud || atlas_endpoints::is_on(&self.features, feature)
     }
 
     pub fn of(server: &Server) -> Self {
@@ -135,7 +133,6 @@ impl ServerView {
             Server::Cloud => Self {
                 kind: ServerKind::Cloud,
                 url: None,
-                host: "tryatlas.cc".into(),
                 web_url,
                 chat_url,
                 features: Features::new(),
@@ -143,7 +140,6 @@ impl ServerView {
             Server::SelfHosted { url, features } => Self {
                 kind: ServerKind::SelfHosted,
                 url: Some(url.clone()),
-                host: atlas_endpoints::host_label(url),
                 web_url,
                 chat_url,
                 features: features.clone(),

@@ -20,9 +20,12 @@ mod address;
 mod endpoints;
 mod server;
 
-pub use address::{host_label, is_loopback_origin, parse_address, AddressError, DEFAULT_ADDRESS};
+pub use address::{
+    host_label, is_loopback_origin, is_private_origin, is_unencrypted_origin, is_usable_origin,
+    parse_address, AddressError,
+};
 pub use endpoints::{ws_scheme, Endpoints};
-pub use server::{feature, Features, Server};
+pub use server::{feature, is_on, Features, Server};
 
 use std::sync::Arc;
 

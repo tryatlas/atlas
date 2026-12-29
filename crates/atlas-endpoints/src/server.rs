@@ -9,9 +9,17 @@ pub type Features = BTreeMap<String, bool>;
 /// The feature names this app acts on.
 pub mod feature {
     pub const CHAT: &str = "chat";
+    pub const CALLS: &str = "calls";
     pub const SPACES: &str = "spaces";
     pub const AGENT: &str = "agent";
     pub const REMOTE_CONTROL: &str = "remoteControl";
+    pub const SHARED_THREADS: &str = "sharedThreads";
+}
+
+/// Does a self-hosted server that answered `features` have this one? A name it
+/// does not mention is off.
+pub fn is_on(features: &Features, feature: &str) -> bool {
+    features.get(feature).copied().unwrap_or(false)
 }
 
 /// The server a session belongs to.
@@ -55,7 +63,7 @@ impl Server {
     pub fn has(&self, feature: &str) -> bool {
         match self {
             Self::Cloud => true,
-            Self::SelfHosted { features, .. } => features.get(feature).copied().unwrap_or(false),
+            Self::SelfHosted { features, .. } => is_on(features, feature),
         }
     }
 

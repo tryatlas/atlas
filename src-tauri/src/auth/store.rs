@@ -38,7 +38,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use atlas_endpoints::Server;
+use atlas_endpoints::{Features, Server};
 use serde::{Deserialize, Serialize};
 
 /// File name inside the app config directory.
@@ -290,6 +290,8 @@ type Members = serde_json::Map<String, serde_json::Value>;
 pub(crate) struct Unknown {
     session: Members,
     server: Members,
+    /// Features whose value is not a yes or a no.
+    features: Members,
 }
 
 /// `atlas-session.json` as it is written.
@@ -323,35 +325,36 @@ impl TryFrom<SessionFile> for StoredSession {
     type Error = String;
 
     fn try_from(file: SessionFile) -> Result<Self, String> {
-        let (credential, server_unknown) = match (file.session_token, file.server) {
-            (Some(token), None) => (
-                Credential {
-                    server: Server::Cloud,
-                    token,
-                },
-                Members::new(),
-            ),
+        let mut unknown = Unknown {
+            session: file.unknown,
+            ..Unknown::default()
+        };
+        let credential = match (file.session_token, file.server) {
+            (Some(token), None) => Credential {
+                server: Server::Cloud,
+                token,
+            },
             (None, Some(block)) => {
                 // An address nobody could have signed in at is damage, and the
                 // token beside it goes nowhere.
-                if atlas_endpoints::parse_address(&block.url).as_deref() != Ok(&block.url) {
+                if !atlas_endpoints::is_usable_origin(&block.url) {
                     return Err("the session names an unusable server".into());
                 }
-                let features = block
-                    .features
-                    .into_iter()
-                    .filter_map(|(name, on)| on.as_bool().map(|on| (name, on)))
-                    .collect();
-                (
-                    Credential {
-                        server: Server::SelfHosted {
-                            url: block.url,
-                            features,
-                        },
-                        token: block.token,
+                let mut features = Features::new();
+                for (name, value) in block.features {
+                    match value.as_bool() {
+                        Some(on) => drop(features.insert(name, on)),
+                        None => drop(unknown.features.insert(name, value)),
+                    }
+                }
+                unknown.server = block.unknown;
+                Credential {
+                    server: Server::SelfHosted {
+                        url: block.url,
+                        features,
                     },
-                    block.unknown,
-                )
+                    token: block.token,
+                }
             }
             // Both, or neither: there is no telling whose token this is.
             _ => return Err("the session does not say which server it is for".into()),
@@ -361,10 +364,7 @@ impl TryFrom<SessionFile> for StoredSession {
             saved_at: file.saved_at,
             identity: file.identity,
             pinned_org: file.pinned_org,
-            unknown: Unknown {
-                session: file.unknown,
-                server: server_unknown,
-            },
+            unknown,
         })
     }
 }
@@ -374,18 +374,20 @@ impl From<StoredSession> for SessionFile {
         let Credential { server, token } = session.credential;
         let (session_token, server) = match server {
             Server::Cloud => (Some(token), None),
-            Server::SelfHosted { url, features } => (
-                None,
-                Some(ServerBlock {
-                    url,
-                    token,
-                    features: features
-                        .into_iter()
-                        .map(|(name, on)| (name, on.into()))
-                        .collect(),
-                    unknown: session.unknown.server,
-                }),
-            ),
+            Server::SelfHosted { url, features } => {
+                // What the server has since said of a feature wins.
+                let mut written = session.unknown.features;
+                written.extend(features.into_iter().map(|(name, on)| (name, on.into())));
+                (
+                    None,
+                    Some(ServerBlock {
+                        url,
+                        token,
+                        features: written,
+                        unknown: session.unknown.server,
+                    }),
+                )
+            }
         };
         Self {
             session_token,
