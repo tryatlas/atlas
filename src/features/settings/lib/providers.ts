@@ -253,6 +253,14 @@ export const PROVIDERS: ProviderDef[] = [
     chat: true,
   },
   {
+    id: "quicksilverpro",
+    name: "QuickSilver Pro",
+    env: "QUICKSILVERPRO_API_KEY",
+    category: "Gateway",
+    docsUrl: "https://quicksilverpro.io/dashboard/",
+    chat: true,
+  },
+  {
     id: "litellm",
     name: "LiteLLM Proxy",
     env: "LITELLM_API_KEY",
