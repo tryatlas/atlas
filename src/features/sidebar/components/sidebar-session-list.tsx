@@ -35,6 +35,8 @@ import {
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useChatStore } from "@/features/chat/stores/chat-store";
+import { openNewAgentChat } from "@/features/chat/lib/open-agent-session";
+import { useProjectStore } from "@/features/projects/stores/project-store";
 import { cn } from "@/lib/utils";
 import {
   registerSettleAndAdvance,
@@ -92,6 +94,8 @@ export function SidebarSessions() {
   const live = useLiveSessions();
   const activeSessionId = useActiveSessionId();
   const settleShortcut = useActionShortcut("chat.settleSession")?.label ?? null;
+  const newSessionShortcut = useActionShortcut("tabs.newChat")?.label;
+  const activeProjectId = useProjectStore((s) => s.activeProjectId);
   const renamingThreadId = useSidebarStore((s) => s.renamingThreadId);
   // The empty list's "Import sessions" (the picker opens its own).
   const [importOpen, setImportOpen] = useState(false);
@@ -319,6 +323,9 @@ export function SidebarSessions() {
         searchResultCount={results.length}
         activeSearchResultIndex={activeResultIndex}
         onClearSearch={() => search.setQuery("")}
+        onNewSession={() => openNewAgentChat()}
+        newSessionDisabled={!activeProjectId}
+        newSessionShortcut={newSessionShortcut}
       />
       <SessionRowMenu
         scopedToProject={scopeProjectId !== null}

@@ -100,28 +100,35 @@ test("a seeded scenario opens on its conversation and raises its scripted prompt
   expect(decision).toMatchObject({ option_id: "allow_once" });
 });
 
-test("a new chat starts no agent session until the user writes", async ({ page }) => {
-  await openScenario(page, "northwind");
-  const started = () =>
-    page.evaluate(
-      () =>
-        (window as unknown as { __atlasMock: { calls: () => { cmd: string }[] } }).__atlasMock
-          .calls()
-          .filter((call) => call.cmd === "agents_new_session").length,
-    );
+for (const entry of ["sidebar", "session switcher"]) {
+  test(`a new chat from the ${entry} starts no agent session until the user writes`, async ({
+    page,
+  }) => {
+    await openScenario(page, "northwind");
+    const started = () =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __atlasMock: { calls: () => { cmd: string }[] } }).__atlasMock
+            .calls()
+            .filter((call) => call.cmd === "agents_new_session").length,
+      );
 
-  await page.getByRole("button", { name: /Switch session/ }).click();
-  await page.getByRole("menu").getByRole("button", { name: "New session", exact: true }).click();
-  await expect(composer(page)).toBeFocused();
-  await expect(composer(page)).toHaveText("");
-  // Shown and focused is not asked for: an agent that keeps every session it
-  // opens would list one empty session per launch.
-  await page.waitForTimeout(1_500);
-  expect(await started()).toBe(0);
+    if (entry === "session switcher") {
+      await page.getByRole("button", { name: /Switch session/ }).click();
+    }
+    const container = entry === "sidebar" ? sidebar(page) : page.getByRole("menu");
+    await container.getByRole("button", { name: "New session", exact: true }).click();
+    await expect(composer(page)).toBeFocused();
+    await expect(composer(page)).toHaveText("");
+    // Shown and focused is not asked for: an agent that keeps every session it
+    // opens would list one empty session per launch.
+    await page.waitForTimeout(1_500);
+    expect(await started()).toBe(0);
 
-  await page.keyboard.type("h");
-  await expect.poll(started).toBe(1);
-});
+    await page.keyboard.type("h");
+    await expect.poll(started).toBe(1);
+  });
+}
 
 test("a fresh install suggests agents, and installing one starts the chat on it", async ({
   page,

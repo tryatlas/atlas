@@ -1,14 +1,12 @@
-// The list's header: search across every session, and the filter for which
-// projects the list shows (`session-scope-filter.tsx`). A new session starts
-// from the session's own crumb in the title bar (`session-switcher.tsx`), or
-// its shortcut.
+// Search and filter the session list, or start a chat in the active project.
 //
 // The search is a combobox over the list below it: typing swaps the sections
 // for results, the arrow keys move a highlight through them (the field keeps
 // focus), Enter opens the highlighted one and Escape clears.
 
 import type { KeyboardEvent, RefObject } from "react";
-import { Search, X } from "lucide-react";
+import { Plus, Search, X } from "lucide-react";
+import { GlassIconButton } from "./glass-icon-button";
 import { SessionScopeFilter } from "./session-scope-filter";
 import { Icon } from "@tryatlas/design";
 
@@ -24,6 +22,9 @@ export interface SidebarSessionHeaderProps {
   searchResultCount: number;
   activeSearchResultIndex: number;
   onClearSearch: () => void;
+  onNewSession: () => void;
+  newSessionDisabled: boolean;
+  newSessionShortcut: string | undefined;
 }
 
 export function SidebarSessionHeader(props: SidebarSessionHeaderProps) {
@@ -79,8 +80,15 @@ export function SidebarSessionHeader(props: SidebarSessionHeaderProps) {
           </button>
         ) : null}
       </label>
-      <div className="flex shrink-0 items-center">
+      <div className="flex shrink-0 items-center gap-1">
         <SessionScopeFilter />
+        <GlassIconButton
+          icon={Plus}
+          label="New session"
+          shortcut={props.newSessionShortcut}
+          disabled={props.newSessionDisabled}
+          onClick={props.onNewSession}
+        />
       </div>
     </div>
   );
