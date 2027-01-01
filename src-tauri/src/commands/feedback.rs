@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::State;
 
-use crate::auth::AuthSnapshot;
+use crate::auth::{AuthSnapshot, ServerKind};
 use crate::commands::auth::AuthState;
 use crate::telemetry::TelemetryClient;
 
@@ -117,9 +117,12 @@ pub async fn feedback_submit(
             AuthSnapshot::SignedIn {
                 user: Some(user),
                 active_org_id,
+                server,
                 ..
             },
-        ) => (Some(user.id), Some(user.email), active_org_id),
+            // An account on somebody's own server means nothing to Atlas, and
+            // is not Atlas's to know.
+        ) if server.kind == ServerKind::Cloud => (Some(user.id), Some(user.email), active_org_id),
         _ => (None, None, None),
     };
     let anonymous = account_id.is_none();

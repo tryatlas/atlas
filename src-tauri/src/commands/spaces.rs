@@ -45,6 +45,7 @@ fn spaces(app: &AppHandle) -> Result<SpacesManager, String> {
 /// The org + managers every command starts from. Spaces piggybacks on the chat
 /// manager's active org — one source of truth for "which server org am I".
 fn ctx(app: &AppHandle) -> Result<(SpacesManager, atlas_comms::CommsManager, String), String> {
+    super::auth::require_feature(app, atlas_endpoints::feature::SPACES)?;
     let sp = spaces(app)?;
     let mgr = comms_manager(app)?;
     let org = org_of(&mgr)?;
@@ -328,6 +329,8 @@ pub async fn spaces_media_upload(
 ) -> Result<SpaceMediaUploaded, String> {
     safe_id(&conv_id)?;
     let (_, mgr, org) = ctx(&app)?;
+    // The bytes go where the space was reserved, whatever account comes next.
+    let rest = mgr.rest().pinned();
     let file = std::path::PathBuf::from(&path);
     let Some((mime, kind)) = media_mime(&file) else {
         return Err("unsupported media type".to_string());
@@ -355,14 +358,12 @@ pub async fn spaces_media_upload(
     };
 
     let size = bytes.len() as u64;
-    let reserved = mgr
-        .rest()
+    let reserved = rest
         .space_media_reserve(&org, &conv_id, &content_hash, mime, size)
         .await
         .map_err(map_comms_err)?;
     if !reserved.stored {
-        mgr.rest()
-            .space_media_put(&org, &conv_id, &content_hash, mime, bytes)
+        rest.space_media_put(&org, &conv_id, &content_hash, mime, bytes)
             .await
             .map_err(map_comms_err)?;
     }

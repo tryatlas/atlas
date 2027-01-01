@@ -100,6 +100,10 @@ pub fn resolve_org(app: &AppHandle, org_id: Option<&str>) -> Option<OrgIdentity>
         .iter()
         .find(|o| o.id == id)
         .cloned()?;
+    // An organisation on somebody's own server is not Atlas's to know about.
+    if org.server.is_some() {
+        return None;
+    }
 
     // Synced means there is a server row this name is already shared through.
     // Local-only orgs travel as a bare id — see `OrgIdentity`.

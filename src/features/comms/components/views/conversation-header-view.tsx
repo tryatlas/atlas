@@ -199,7 +199,7 @@ export function ConversationTabsView({
   active: ConvSubTab;
   onSelect: (tab: ConvSubTab) => void;
   /** The realtime canvas (ATL-252) — opens as a CENTER tab, one per conversation. */
-  onOpenSpace: () => void;
+  onOpenSpace?: () => void;
 }) {
   return (
     <div className="flex h-[36px] shrink-0 items-center gap-0.5 border-b border-border px-2">
@@ -225,12 +225,14 @@ export function ConversationTabsView({
         </button>
       ))}
 
-      <Hint label="Open this conversation's Space">
-        <Button variant="outline" size="xs" className="ml-auto" onClick={onOpenSpace}>
-          <Icon icon={Frame} size="sm" />
-          Spaces
-        </Button>
-      </Hint>
+      {onOpenSpace && (
+        <Hint label="Open this conversation's Space">
+          <Button variant="outline" size="xs" className="ml-auto" onClick={onOpenSpace}>
+            <Icon icon={Frame} size="sm" />
+            Spaces
+          </Button>
+        </Hint>
+      )}
     </div>
   );
 }

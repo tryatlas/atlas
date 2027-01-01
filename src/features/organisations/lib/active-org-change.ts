@@ -16,6 +16,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useLayoutStore } from "@/features/layout/stores/layout-store";
 import { useSpacesStore } from "@/features/spaces/stores/spaces-store";
+import { remoteIdHere } from "./org-server";
 import { ORG_SCOPED_TYPES } from "@/lib/tab-registry";
 
 /**
@@ -43,7 +44,7 @@ let bootPush: "pending" | "settled" = "pending";
 interface BootPushInput {
   signedIn: boolean;
   /** The desktop's active organisation, once the org store knows it. */
-  activeOrg: { remoteId?: string } | undefined;
+  activeOrg: { remoteId?: string; server?: string } | undefined;
 }
 
 /**
@@ -107,7 +108,7 @@ export function pushActiveOrgAtBoot(input: BootPushInput): boolean {
   }
   if (!input.signedIn || !input.activeOrg) return false;
   bootPush = "settled";
-  void invoke("auth_set_active_org", { orgId: input.activeOrg.remoteId ?? null }).catch((e) => {
+  void invoke("auth_set_active_org", { orgId: remoteIdHere(input.activeOrg) }).catch((e) => {
     console.warn("boot org reconciliation failed:", e);
   });
   return true;

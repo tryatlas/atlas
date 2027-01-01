@@ -14,6 +14,8 @@ import {
   type SlugState,
 } from "../lib/org-switcher-model";
 import { CreateOrgDialogView } from "./views/create-org-dialog-view";
+import { webOrigin } from "@/features/auth/lib/server-features";
+import { serverName } from "@/features/auth/lib/server-name";
 
 /**
  * Create-organisation modal's container: the form state, the debounced
@@ -31,6 +33,9 @@ export function CreateOrgDialog({
 }) {
   const { createOrgSynced } = useOrgStore((s) => s.actions);
   const signedIn = useAuthStore((s) => s.snapshot).status === "signed-in";
+
+  const server = useAuthStore((s) => s.server);
+  const webUrl = server?.webUrl;
 
   const [name, setName] = useState("");
   const [handle, setHandle] = useState("");
@@ -116,6 +121,8 @@ export function CreateOrgDialog({
       open={open}
       onOpenChange={onOpenChange}
       signedIn={signedIn}
+      handlePrefix={`${new URL(webUrl || webOrigin()).host}/`}
+      server={server?.url ? serverName(server.url) : null}
       name={name}
       onNameChange={setName}
       handle={effectiveHandle}

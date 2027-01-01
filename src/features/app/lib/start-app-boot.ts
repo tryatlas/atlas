@@ -50,7 +50,7 @@ export function startAppBoot(): () => void {
       // sign-in that landed before this bootstrap would be overwritten.
       const snap = useAuthStore.getState().snapshot;
       if (snap.status === "signed-in" && snap.orgs) {
-        useOrgStore.getState().actions.mergeServerOrgs(snap.orgs);
+        useOrgStore.getState().actions.mergeServerOrgs(snap.orgs, snap.server.url);
       }
     },
     applyEmptyState: (opts) => {

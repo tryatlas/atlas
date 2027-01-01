@@ -17,6 +17,7 @@ import {
   DropdownMenuTrigger,
   HintItem,
 } from "@tryatlas/design";
+import { useServerFeature } from "@/features/auth/lib/server-features";
 
 const MENUS = inWindowMenus();
 
@@ -34,6 +35,7 @@ const MENUS = inWindowMenus();
  * platforms still list the same commands. macOS never renders this.
  */
 export function AppMenuButton({ className }: { className?: string }) {
+  const hasChat = useServerFeature("chat");
   return (
     <DropdownMenu>
       <HintItem label="Menu" className={className}>
@@ -56,7 +58,9 @@ export function AppMenuButton({ className }: { className?: string }) {
             <DropdownMenuSubTrigger>{menu.label}</DropdownMenuSubTrigger>
             <DropdownMenuSubContent className="min-w-56">
               {menu.items.map((item, index) =>
-                item.type === "separator" ? (
+                item.type === "action" &&
+                item.id === "panels.teamChat" &&
+                !hasChat ? null : item.type === "separator" ? (
                   <DropdownMenuSeparator key={`sep-${index}`} />
                 ) : item.type === "role" ? null : (
                   <MenuItem key={item.id} item={item} />

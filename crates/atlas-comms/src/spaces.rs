@@ -275,15 +275,15 @@ impl SpacesManager {
         conv_id: &str,
         generation: u64,
     ) -> ExitReason {
-        let token = match self.inner.tokens.mint().await {
-            Ok(t) => t,
+        let access = match self.inner.tokens.mint().await {
+            Ok(access) => access,
             Err(e) => {
                 tracing::warn!(target: "atlas_comms::spaces", "token mint failed: {e}");
                 return ExitReason::Transport("mint".into());
             }
         };
-        let url = spaces_socket_url(&slot.org_id, conv_id);
-        let request = match ticket_request(url, &token) {
+        let url = spaces_socket_url(&access, &slot.org_id, conv_id);
+        let request = match ticket_request(url, &access.token) {
             Ok(r) => r,
             Err(e) => {
                 tracing::error!(target: "atlas_comms::spaces", "bad request: {e}");
@@ -449,8 +449,9 @@ impl SpacesManager {
     ) -> crate::Result<String> {
         let mut reminted = false;
         loop {
-            let token = self.inner.tokens.mint().await?;
-            let request = ticket_request(spaces_socket_url(org_id, conv_id), &token)?;
+            let access = self.inner.tokens.mint().await?;
+            let request =
+                ticket_request(spaces_socket_url(&access, org_id, conv_id), &access.token)?;
             match crate::conn::connect(request).await {
                 Ok((stream, _response)) => {
                     let (write, read) = stream.split();

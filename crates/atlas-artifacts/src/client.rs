@@ -15,7 +15,7 @@ use crate::model::{
     ArtifactShare, Comment, EntryPayload, InboxKind, InboxPage, SessionBoardPage,
     SessionDetailPage, TracePage,
 };
-use crate::{ingest_base, AnchorKind, TokenSource};
+use crate::{Access, AnchorKind, TokenSource};
 
 /// The board read's page size. The server clamps at 100 and silently falls back
 /// rather than refusing, so this is a request, not a guarantee.
@@ -120,7 +120,6 @@ pub struct NewComment<'a> {
 
 pub struct ArtifactsClient {
     http: reqwest::Client,
-    base: String,
     tokens: Arc<dyn TokenSource>,
     /// The last token minted, and when. Every request used to mint its own —
     /// a `GET /token` round trip per board page, per detail page and per
@@ -128,8 +127,16 @@ pub struct ArtifactsClient {
     /// the auth server into `429`, after which the agent could not mint
     /// either and its turn died on "Missing bearer token". Dropped on any
     /// `401`, so a rejected token is never offered twice.
-    cached: std::sync::Mutex<Option<(String, std::time::Instant)>>,
+    cached: std::sync::Mutex<Option<Cached>>,
     token_epoch: std::sync::atomic::AtomicU64,
+}
+
+/// A minted token, the credential it came from ([`TokenSource::credential`]),
+/// and when.
+struct Cached {
+    access: Access,
+    credential: u64,
+    minted: std::time::Instant,
 }
 
 /// How long a minted token is reused. Access JWTs live about ten minutes;
@@ -145,23 +152,10 @@ impl ArtifactsClient {
             .map_err(|e| Error::Transport(format!("building http client: {e}")))?;
         Ok(Self {
             http,
-            base: ingest_base(),
             tokens,
             cached: std::sync::Mutex::new(None),
             token_epoch: std::sync::atomic::AtomicU64::new(0),
         })
-    }
-
-    /// A client against another base, for tests that answer on loopback.
-    #[cfg(test)]
-    fn at(base: &str, tokens: Arc<dyn TokenSource>) -> Self {
-        Self {
-            http: reqwest::Client::new(),
-            base: base.trim_end_matches('/').to_string(),
-            tokens,
-            cached: std::sync::Mutex::new(None),
-            token_epoch: std::sync::atomic::AtomicU64::new(0),
-        }
     }
 
     /// The route `segments` name under the base: each one percent-encoded as
@@ -170,19 +164,18 @@ impl ArtifactsClient {
     /// cannot find, not another Workspace's Session. A blank id, `.` or `..`
     /// is refused before anything is sent: a URL parser drops or resolves
     /// those rather than encoding them.
-    fn url(&self, segments: &[&str]) -> Result<reqwest::Url> {
+    fn url(access: &Access, segments: &[&str]) -> Result<reqwest::Url> {
+        let base = &access.endpoints.ingest;
         if let Some(bad) = segments
             .iter()
             .find(|s| s.is_empty() || **s == "." || **s == "..")
         {
             return Err(Error::Protocol(format!("\"{bad}\" is not an id")));
         }
-        let mut url = reqwest::Url::parse(&self.base)
-            .map_err(|e| Error::Transport(format!("the artifacts base {}: {e}", self.base)))?;
+        let mut url = reqwest::Url::parse(base)
+            .map_err(|e| Error::Transport(format!("the artifacts base {base}: {e}")))?;
         url.path_segments_mut()
-            .map_err(|()| {
-                Error::Transport(format!("the artifacts base {} takes no path", self.base))
-            })?
+            .map_err(|()| Error::Transport(format!("the artifacts base {base} takes no path")))?
             .pop_if_empty()
             .extend(segments);
         Ok(url)
@@ -198,10 +191,11 @@ impl ArtifactsClient {
         let mut cursor: Option<String> = None;
 
         for _ in 0..MAX_BOARD_PAGES {
+            let access = self.access().await?;
             let mut req = self
                 .http
-                .get(format!("{}/sessions", self.base))
-                .bearer_auth(self.token().await?)
+                .get(format!("{}/sessions", access.endpoints.ingest))
+                .bearer_auth(&access.token)
                 .query(&[("org", org_id), ("limit", &BOARD_PAGE.to_string())]);
             if let Some(project) = project_id {
                 req = req.query(&[("workspace", project)]);
@@ -243,10 +237,11 @@ impl ArtifactsClient {
             .limit
             .unwrap_or(BOARD_PAGE_MAX)
             .clamp(1, BOARD_PAGE_MAX);
+        let access = self.access().await?;
         let mut req = self
             .http
-            .get(format!("{}/sessions", self.base))
-            .bearer_auth(self.token().await?)
+            .get(format!("{}/sessions", access.endpoints.ingest))
+            .bearer_auth(&access.token)
             .query(&[("org", org_id), ("limit", &limit.to_string())]);
         if let Some(workspace) = query.workspace_id {
             req = req.query(&[("workspace", workspace)]);
@@ -264,10 +259,11 @@ impl ArtifactsClient {
     /// One page of the trace: the Sessions active in a window, each with its
     /// Checkpoints. The caller walks `next_cursor`.
     pub async fn trace_page(&self, org_id: &str, query: TraceQuery<'_>) -> Result<TracePage> {
+        let access = self.access().await?;
         let mut req = self
             .http
-            .get(format!("{}/sessions/trace", self.base))
-            .bearer_auth(self.token().await?)
+            .get(format!("{}/sessions/trace", access.endpoints.ingest))
+            .bearer_auth(&access.token)
             .query(&[("org", org_id), ("from", query.from), ("to", query.to)]);
         if let Some(workspace) = query.workspace_id {
             req = req.query(&[("workspace", workspace)]);
@@ -293,10 +289,11 @@ impl ArtifactsClient {
         limit: Option<u32>,
     ) -> Result<SessionDetailPage> {
         let limit = limit.unwrap_or(ENTRY_PAGE).clamp(1, ENTRY_PAGE_MAX);
+        let access = self.access().await?;
         let mut req = self
             .http
-            .get(self.url(&["sessions", project_id, session_id])?)
-            .bearer_auth(self.token().await?)
+            .get(Self::url(&access, &["sessions", project_id, session_id])?)
+            .bearer_auth(&access.token)
             .query(&[("org", org_id), ("limit", &limit.to_string())]);
         if let Some(cursor) = cursor {
             req = req.query(&[("cursor", cursor)]);
@@ -324,10 +321,11 @@ impl ArtifactsClient {
         let mut cursor: Option<String> = None;
 
         for page_no in 0..MAX_ENTRY_PAGES {
+            let access = self.access().await?;
             let mut req = self
                 .http
-                .get(self.url(&["sessions", project_id, session_id])?)
-                .bearer_auth(self.token().await?)
+                .get(Self::url(&access, &["sessions", project_id, session_id])?)
+                .bearer_auth(&access.token)
                 .query(&[("org", org_id), ("limit", &ENTRY_PAGE.to_string())]);
             if let Some(ref c) = cursor {
                 req = req.query(&[("cursor", c.as_str())]);
@@ -369,12 +367,16 @@ impl ArtifactsClient {
         row_id: &str,
         part: &str,
     ) -> Result<EntryPayload> {
+        let access = self.access().await?;
         let req = self
             .http
-            .get(self.url(&[
-                "sessions", project_id, session_id, "entries", row_id, "payload",
-            ])?)
-            .bearer_auth(self.token().await?)
+            .get(Self::url(
+                &access,
+                &[
+                    "sessions", project_id, session_id, "entries", row_id, "payload",
+                ],
+            )?)
+            .bearer_auth(&access.token)
             .query(&[("org", org_id), ("part", part)]);
         self.send(req, "entry payload").await
     }
@@ -394,10 +396,14 @@ impl ArtifactsClient {
             #[serde(default)]
             comments: Vec<Comment>,
         }
+        let access = self.access().await?;
         let req = self
             .http
-            .get(self.url(&["sessions", project_id, session_id, "comments"])?)
-            .bearer_auth(self.token().await?)
+            .get(Self::url(
+                &access,
+                &["sessions", project_id, session_id, "comments"],
+            )?)
+            .bearer_auth(&access.token)
             .query(&[("org", org_id)]);
         let wrapper: Wrapper = self.send(req, "comments").await?;
         Ok(wrapper.comments)
@@ -414,10 +420,11 @@ impl ArtifactsClient {
             #[serde(default)]
             shares: Vec<ArtifactShare>,
         }
+        let access = self.access().await?;
         let req = self
             .http
-            .get(self.url(&["workspaces", project_id, "shares"])?)
-            .bearer_auth(self.token().await?)
+            .get(Self::url(&access, &["workspaces", project_id, "shares"])?)
+            .bearer_auth(&access.token)
             .query(&[("org", org_id)]);
         let wrapper: Wrapper = self.send(req, "shares").await?;
         Ok(wrapper.shares)
@@ -448,10 +455,11 @@ impl ArtifactsClient {
             "session_id": session_id,
             "comments": comments,
         });
+        let access = self.access().await?;
         let req = self
             .http
-            .post(self.url(&["workspaces", project_id, "shares"])?)
-            .bearer_auth(self.token().await?)
+            .post(Self::url(&access, &["workspaces", project_id, "shares"])?)
+            .bearer_auth(&access.token)
             .query(&[("org", org_id)])
             .json(&payload);
         let wrapper: Wrapper = self.send(req, "create share").await?;
@@ -460,10 +468,14 @@ impl ArtifactsClient {
 
     /// Take a link down. Every token already issued against it stops working.
     pub async fn revoke_share(&self, org_id: &str, project_id: &str, share_id: &str) -> Result<()> {
+        let access = self.access().await?;
         let req = self
             .http
-            .delete(self.url(&["workspaces", project_id, "shares", share_id])?)
-            .bearer_auth(self.token().await?)
+            .delete(Self::url(
+                &access,
+                &["workspaces", project_id, "shares", share_id],
+            )?)
+            .bearer_auth(&access.token)
             .query(&[("org", org_id)]);
         self.send_discarding_body(req, "revoke share").await
     }
@@ -489,10 +501,14 @@ impl ArtifactsClient {
             payload["anchor_id"] = serde_json::Value::String(new.anchor_id.to_string());
         }
 
+        let access = self.access().await?;
         let req = self
             .http
-            .post(self.url(&["sessions", at.project_id, at.session_id, "comments"])?)
-            .bearer_auth(self.token().await?)
+            .post(Self::url(
+                &access,
+                &["sessions", at.project_id, at.session_id, "comments"],
+            )?)
+            .bearer_auth(&access.token)
             .query(&[("org", at.org_id)])
             .json(&payload);
         let wrapper: Wrapper = self.send(req, "create comment").await?;
@@ -524,10 +540,14 @@ impl ArtifactsClient {
             return Err(Error::Protocol("an update must change something".into()));
         }
 
+        let access = self.access().await?;
         let req = self
             .http
-            .patch(self.url(&["sessions", project_id, session_id, "comments", comment_id])?)
-            .bearer_auth(self.token().await?)
+            .patch(Self::url(
+                &access,
+                &["sessions", project_id, session_id, "comments", comment_id],
+            )?)
+            .bearer_auth(&access.token)
             .query(&[("org", org_id)])
             .json(&serde_json::Value::Object(payload));
         let wrapper: Wrapper = self.send(req, "update comment").await?;
@@ -555,12 +575,16 @@ impl ArtifactsClient {
                 "a vote is 1, -1 or 0, not {value}"
             )));
         }
+        let access = self.access().await?;
         let req = self
             .http
-            .put(self.url(&[
-                "sessions", project_id, session_id, "comments", comment_id, "vote",
-            ])?)
-            .bearer_auth(self.token().await?)
+            .put(Self::url(
+                &access,
+                &[
+                    "sessions", project_id, session_id, "comments", comment_id, "vote",
+                ],
+            )?)
+            .bearer_auth(&access.token)
             .query(&[("org", org_id)])
             .json(&serde_json::json!({ "value": value }));
         let wrapper: Wrapper = self.send(req, "vote on comment").await?;
@@ -581,10 +605,14 @@ impl ArtifactsClient {
         struct Wrapper {
             comment: Comment,
         }
+        let access = self.access().await?;
         let req = self
             .http
-            .delete(self.url(&["sessions", project_id, session_id, "comments", comment_id])?)
-            .bearer_auth(self.token().await?)
+            .delete(Self::url(
+                &access,
+                &["sessions", project_id, session_id, "comments", comment_id],
+            )?)
+            .bearer_auth(&access.token)
             .query(&[("org", org_id)]);
         let wrapper: Wrapper = self.send(req, "delete comment").await?;
         Ok(wrapper.comment)
@@ -621,10 +649,11 @@ impl ArtifactsClient {
         cursor: Option<&str>,
         limit: Option<u32>,
     ) -> Result<InboxPage> {
+        let access = self.access().await?;
         let mut req = self
             .http
-            .get(format!("{}/inbox", self.base))
-            .bearer_auth(self.token().await?)
+            .get(format!("{}/inbox", access.endpoints.ingest))
+            .bearer_auth(&access.token)
             .query(&[("org", org_id)]);
         if unread_only {
             req = req.query(&[("unread", "true")]);
@@ -650,40 +679,48 @@ impl ArtifactsClient {
             InboxRead::Ids(ids) => serde_json::json!({ "ids": ids }),
             InboxRead::All { org_id } => serde_json::json!({ "all": true, "org": org_id }),
         };
+        let access = self.access().await?;
         let req = self
             .http
-            .post(format!("{}/inbox/read", self.base))
-            .bearer_auth(self.token().await?)
+            .post(format!("{}/inbox/read", access.endpoints.ingest))
+            .bearer_auth(&access.token)
             .json(&body);
         self.send_discarding_body(req, "mark inbox read").await
     }
 
-    async fn token(&self) -> Result<String> {
+    /// A token and where it may go, for one request.
+    async fn access(&self) -> Result<Access> {
         let epoch = self.token_epoch.load(std::sync::atomic::Ordering::SeqCst);
+        let credential = self.tokens.credential();
         {
             let cached = self
                 .cached
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some((token, minted)) = cached.as_ref() {
-                if minted.elapsed() < TOKEN_REUSE {
-                    return Ok(token.clone());
+            if let Some(held) = cached.as_ref() {
+                if held.credential == credential && held.minted.elapsed() < TOKEN_REUSE {
+                    return Ok(held.access.clone());
                 }
             }
         }
-        let token = self.tokens.mint().await?;
+        let access = self.tokens.mint().await?;
+        let changed = self.tokens.credential() != credential;
         let mut cached = self
             .cached
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.token_epoch.load(std::sync::atomic::Ordering::SeqCst) != epoch {
+        if changed || self.token_epoch.load(std::sync::atomic::Ordering::SeqCst) != epoch {
             return Err(Error::from_status(
                 401,
                 "account changed while minting credential",
             ));
         }
-        *cached = Some((token.clone(), std::time::Instant::now()));
-        Ok(token)
+        *cached = Some(Cached {
+            access: access.clone(),
+            credential,
+            minted: std::time::Instant::now(),
+        });
+        Ok(access)
     }
 
     /// Invalidate on sign-in, sign-out and changed organisation membership.
@@ -799,10 +836,46 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
+    fn stub(token: impl Into<String>) -> Access {
+        Access::new(
+            Arc::new(atlas_endpoints::Endpoints::stub("http://unused")),
+            token,
+        )
+    }
+
+    /// A source whose tokens belong to the server at `base`.
+    struct At {
+        base: String,
+        inner: Arc<dyn TokenSource>,
+    }
+
+    impl TokenSource for At {
+        fn mint(&self) -> Pin<Box<dyn Future<Output = Result<Access>> + Send + '_>> {
+            Box::pin(async move {
+                let token = self.inner.mint().await?.token;
+                let endpoints = atlas_endpoints::Endpoints::stub(&self.base);
+                Ok(Access::new(Arc::new(endpoints), token))
+            })
+        }
+        fn credential(&self) -> u64 {
+            self.inner.credential()
+        }
+    }
+
+    impl ArtifactsClient {
+        fn at(base: &str, inner: Arc<dyn TokenSource>) -> Self {
+            Self::new(Arc::new(At {
+                base: base.to_string(),
+                inner,
+            }))
+            .expect("client")
+        }
+    }
+
     struct Tok;
     impl TokenSource for Tok {
-        fn mint(&self) -> Pin<Box<dyn Future<Output = Result<String>> + Send + '_>> {
-            Box::pin(async { Ok("tok".to_string()) })
+        fn mint(&self) -> Pin<Box<dyn Future<Output = Result<Access>> + Send + '_>> {
+            Box::pin(async { Ok(stub("tok")) })
         }
     }
 
@@ -814,7 +887,7 @@ mod tests {
     }
 
     impl TokenSource for ChangingToken {
-        fn mint(&self) -> Pin<Box<dyn Future<Output = Result<String>> + Send + '_>> {
+        fn mint(&self) -> Pin<Box<dyn Future<Output = Result<Access>> + Send + '_>> {
             Box::pin(async move {
                 let account = self.account.load(std::sync::atomic::Ordering::SeqCst);
                 if self
@@ -824,7 +897,7 @@ mod tests {
                     self.entered.notify_one();
                     self.release.notified().await;
                 }
-                Ok(format!("account-{account}"))
+                Ok(stub(format!("account-{account}")))
             })
         }
     }
@@ -841,18 +914,18 @@ mod tests {
         let client = Arc::new(ArtifactsClient::at("http://unused", source.clone()));
         let first = tokio::spawn({
             let client = client.clone();
-            async move { client.token().await }
+            async move { client.access().await }
         });
         source.entered.notified().await;
         source.account.store(2, Ordering::SeqCst);
         client.invalidate_token();
         source.release.notify_one();
         assert!(first.await.unwrap().is_err());
-        assert_eq!(client.token().await.unwrap(), "account-2");
+        assert_eq!(client.access().await.unwrap().token, "account-2");
         source.account.store(3, Ordering::SeqCst);
-        assert_eq!(client.token().await.unwrap(), "account-2");
+        assert_eq!(client.access().await.unwrap().token, "account-2");
         client.invalidate_token();
-        assert_eq!(client.token().await.unwrap(), "account-3");
+        assert_eq!(client.access().await.unwrap().token, "account-3");
     }
 
     #[tokio::test]
@@ -886,17 +959,17 @@ mod tests {
             }
         });
         let client = ArtifactsClient::at(&base, source.clone());
-        assert_eq!(client.token().await.unwrap(), "account-1");
+        assert_eq!(client.access().await.unwrap().token, "account-1");
         source.account.store(2, Ordering::SeqCst);
         let result: Result<serde_json::Value> = client.send(client.http.get(&base), "read").await;
         assert!(result.is_err());
-        assert_eq!(client.token().await.unwrap(), "account-2");
+        assert_eq!(client.access().await.unwrap().token, "account-2");
         source.account.store(3, Ordering::SeqCst);
         assert!(client
             .send_discarding_body(client.http.post(&base), "write")
             .await
             .is_err());
-        assert_eq!(client.token().await.unwrap(), "account-3");
+        assert_eq!(client.access().await.unwrap().token, "account-3");
         serving.await.unwrap();
     }
 

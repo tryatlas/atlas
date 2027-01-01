@@ -105,14 +105,9 @@ pub mod close_code {
 
 /// The web app's page for one room — the link the owner copies to watch from
 /// a phone. The room is the account's, so the link names the room and nothing
-/// else: no `?org=` (a solo room has none, and a viewer may not be in it). The
-/// web base resolves through the artifacts crate's ladder (`ATLAS_WEB_URL`,
-/// else `https://app.tryatlas.cc`).
-pub fn viewer_url(room_id: &str) -> String {
-    viewer_url_at(&atlas_artifacts::web_base(), room_id)
-}
-
-pub fn viewer_url_at(web_base: &str, room_id: &str) -> String {
+/// else: no `?org=` (a solo room has none, and a viewer may not be in it).
+/// `web_base` is the server's the room was opened on.
+pub fn viewer_url(web_base: &str, room_id: &str) -> String {
     format!("{}/rc/rooms/{room_id}", web_base.trim_end_matches('/'))
 }
 
@@ -123,7 +118,7 @@ mod tests {
     #[test]
     fn the_viewer_link_names_the_room_and_nothing_else() {
         assert_eq!(
-            viewer_url_at("http://localhost:3000/", "01ROOM"),
+            viewer_url("http://localhost:3000/", "01ROOM"),
             "http://localhost:3000/rc/rooms/01ROOM"
         );
     }

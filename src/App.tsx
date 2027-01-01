@@ -146,6 +146,9 @@ import { toggleAgentPanel } from "@/features/layout/lib/org-agent";
 import { startOrgAgentBridge } from "@/features/org-agent/lib/org-agent-bridge";
 import { TooltipProvider } from "@tryatlas/design";
 import { emitWindowEvent, onWindowEvent } from "@/lib/window-events";
+import { followAccount } from "@/features/organisations/lib/account-switch";
+import { remoteIdHere, useActiveRemoteOrgId } from "@/features/organisations/lib/org-server";
+import { watchTabsOffServer } from "@/features/layout/lib/server-tabs";
 
 // Developer console toggle for session holds (Universal RC groundwork).
 if (isDev) installDevSessionHold();
@@ -312,16 +315,26 @@ export function App() {
   // so two open windows always agree on who is signed in.
   useEffect(() => {
     const a = useAuthStore.getState().actions;
+    // A sign-in has landed whose organisations are not known yet.
+    let arrived = false;
     const offs: Array<Promise<() => void>> = [
       listenAuthChanged((snapshot) => {
+        const before = useAuthStore.getState();
         a.setSnapshot(snapshot);
+        void a.refreshAccounts();
+        if (snapshot.status !== "signed-in") arrived = false;
+        else if (before.snapshot.status === "connecting") arrived = true;
         if (snapshot.status === "signed-in") noteAtlasSignedIn();
         // Merge the server's org list into the local switcher (adds new ones,
         // takes renamed names onto linked ones, never removes).
         // Guarded on `orgs !== null` (three-state): `null` is "not known yet"
         // (offline), not "no orgs", and must never touch the local list.
         if (snapshot.status === "signed-in" && snapshot.orgs) {
-          useOrgStore.getState().actions.mergeServerOrgs(snapshot.orgs);
+          useOrgStore.getState().actions.mergeServerOrgs(snapshot.orgs, snapshot.server.url);
+          if (arrived) {
+            arrived = false;
+            void followAccount(snapshot);
+          }
         }
       }),
       listenAuthError((e) => a.setError(e.message)),
@@ -331,6 +344,7 @@ export function App() {
       listenAuthSignedOut((e) => notifyAtlasSignedOut(e.message)),
     ];
     void a.hydrate();
+    void a.refreshAccounts();
     // Re-pull on wake so an org renamed on the web shows up when the user
     // comes back to Atlas, not at the next relaunch. `atlas:window-active` is
     // the focus rising edge / page-visible signal from `window-focus.ts`, and
@@ -356,6 +370,7 @@ export function App() {
   // rather than whichever one the server listed first. Once per launch, and
   // not at all after a switch: `pushActiveOrgAtBoot` owns that.
   const bootAuthStatus = useAuthStore((s) => s.snapshot.status);
+  const bootServer = useAuthStore((s) => s.server);
   const bootLocalActiveOrg = useOrgStore((s) => s.activeOrganisationId);
   const bootOrganisations = useOrgStore((s) => s.organisations);
   useEffect(() => {
@@ -388,13 +403,15 @@ export function App() {
   // The organisation agent's socket, into its store, before any of its
   // views mount: an answer landing with the panel closed is still kept.
   useEffect(() => startOrgAgentBridge(), []);
+  // Tabs of what the signed-in server does not have, closed as they appear.
+  useEffect(() => watchTabsOffServer(), []);
   /** The Organisation the presence rosters were heard under. */
   const presenceOrgRef = useRef<string | null>(null);
   useEffect(() => {
     const active = bootOrganisations.find((o) => o.id === bootLocalActiveOrg);
     // A local-only Organisation has no `remoteId` and nothing to point at;
     // `null` is what tears the previous tenant's sockets down.
-    const orgId = bootAuthStatus === "signed-in" ? (active?.remoteId ?? null) : null;
+    const orgId = bootAuthStatus === "signed-in" ? remoteIdHere(active, bootServer) : null;
     // A roster belongs to the tenant it was heard in. Another Organisation's
     // teammates must not show as online here while its sockets dial.
     if (presenceOrgRef.current !== orgId) {
@@ -408,7 +425,7 @@ export function App() {
         console.warn("timeline cloud retarget failed:", e);
       },
     );
-  }, [bootAuthStatus, bootLocalActiveOrg, bootOrganisations, cloudProjectsKey]);
+  }, [bootAuthStatus, bootServer, bootLocalActiveOrg, bootOrganisations, cloudProjectsKey]);
 
   // Team chat: the renderer is a projection of Rust's chat state. The socket
   // lives in Rust for the app's lifetime (it is also the notification
@@ -440,8 +457,7 @@ export function App() {
   // panel closed guaranteed an "Unknown"-titled DM list on first open. Guarded
   // AND keyed on the auth transition (the members-modal pattern): the org id
   // is persisted locally and ready long before the credential is.
-  const bootRemoteOrgId =
-    bootOrganisations.find((o) => o.id === bootLocalActiveOrg)?.remoteId ?? null;
+  const bootRemoteOrgId = useActiveRemoteOrgId();
   const bootSignedIn = bootAuthStatus === "signed-in";
   useEffect(() => {
     if (bootRemoteOrgId && bootSignedIn) {

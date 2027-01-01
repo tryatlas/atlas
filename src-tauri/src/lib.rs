@@ -443,9 +443,7 @@ pub fn run() {
 
                 let core = app.state::<commands::auth::AuthState>().core();
                 app.state::<commands::capture::CaptureState>()
-                    .install_token_provider(Box::new(move || {
-                        tauri::async_runtime::block_on(core.mint_access_token()).ok()
-                    }));
+                    .install_account(Box::new(move || commands::capture::SyncAccount::of(&core)));
             }
 
             app.manage(Arc::new(notifier::Notifier::new(app.handle())));
@@ -562,6 +560,9 @@ pub fn run() {
             commands::notifier::notifier_icon_store,
             commands::auth::auth_snapshot,
             commands::auth::auth_sign_in,
+            commands::auth::auth_probe_server,
+            commands::auth::auth_accounts,
+            commands::auth::auth_switch_account,
             commands::auth::auth_cancel_sign_in,
             commands::auth::auth_sign_out,
             commands::auth::auth_set_active_org,
@@ -605,7 +606,6 @@ pub fn run() {
             commands::comms::comms_search,
             commands::comms::comms_reconnect,
             commands::comms::comms_disconnect,
-            commands::comms::comms_base_url,
             commands::org_agent::org_agent_status,
             commands::org_agent::org_agent_send,
             commands::org_agent::org_agent_reconnect,

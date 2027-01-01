@@ -32,6 +32,7 @@ members = [
   "crates/atlas-checkpoint",
   "crates/atlas-comms",
   "crates/atlas-embed",
+  "crates/atlas-endpoints",
   "crates/atlas-fs",
   "crates/atlas-gh",
   "crates/atlas-git",
@@ -291,6 +292,8 @@ opt-level = 1
 [profile.dev.package.atlas-comms]
 opt-level = 1
 [profile.dev.package.atlas-embed]
+opt-level = 1
+[profile.dev.package.atlas-endpoints]
 opt-level = 1
 [profile.dev.package.atlas-fs]
 opt-level = 1

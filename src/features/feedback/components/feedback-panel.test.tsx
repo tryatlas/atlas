@@ -30,6 +30,8 @@ import { useAuthStore } from "@/features/auth/stores/auth-store";
 
 import { useFeedbackStore } from "../stores/feedback-store";
 
+import { CLOUD_SERVER } from "@/test/servers";
+
 import { FeedbackPanel } from "./feedback-panel";
 
 const USER = {
@@ -48,6 +50,7 @@ describe("feedback anonymity control (issue #69)", () => {
     useAuthStore.setState({
       snapshot: {
         status: "signed-in",
+        server: CLOUD_SERVER,
         user: USER,
         orgs: null,
         activeOrgId: null,

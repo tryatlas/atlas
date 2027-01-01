@@ -1,0 +1,17 @@
+[package]
+name = "atlas-endpoints"
+version = "0.1.0"
+edition = "2021"
+description = "Which Atlas server a session belongs to, and every address that follows from it. The only place a server's address is written down or built."
+
+[lib]
+name = "atlas_endpoints"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+url = "2"
+
+[lints]
+workspace = true

@@ -31,7 +31,7 @@ import type { OrgMember } from "@/features/auth/lib/auth-api";
 import { useAuthStore } from "@/features/auth/stores/auth-store";
 
 import { useMembersStore } from "../stores/members-store";
-import { useOrgStore } from "../stores/org-store";
+import { useActiveRemoteOrgId } from "./org-server";
 
 export interface OrgDirectory {
   /** Members of the active Organisation, by the id that identifies the human. */
@@ -56,11 +56,9 @@ export function useOrgDirectory(): OrgDirectory {
   const currentUserId =
     authSnapshot.status === "signed-in" ? (authSnapshot.user?.id ?? null) : null;
 
-  const organisations = useOrgStore((s) => s.organisations);
-  const activeOrganisationId = useOrgStore((s) => s.activeOrganisationId);
   // The **server** org id. A local-only Organisation has none and no roster to
   // fetch — everything in it belongs to this account anyway.
-  const remoteOrgId = organisations.find((o) => o.id === activeOrganisationId)?.remoteId ?? null;
+  const remoteOrgId = useActiveRemoteOrgId();
 
   const byOrg = useMembersStore((s) => s.byOrg);
   const { load } = useMembersStore((s) => s.actions);

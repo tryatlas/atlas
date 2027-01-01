@@ -4,6 +4,7 @@ import { useAuthStore } from "../stores/auth-store";
 import { AccountAvatar } from "./account-avatar";
 import { AccountMenu } from "./account-menu";
 import { AccountButtonView, type AccountButtonState } from "./views/account-button-view";
+import { switchAccount } from "@/features/organisations/lib/account-switch";
 
 /**
  * The account control at the right of the title bar.
@@ -80,7 +81,12 @@ export function AccountButton({
   // putting that behind a menu adds a step to a state that lasts seconds.
   if (snapshot.status === "connecting") return button;
   return (
-    <AccountMenu account={snapshot} side={menuSide} extra={menuExtra}>
+    <AccountMenu
+      account={snapshot}
+      side={menuSide}
+      extra={menuExtra}
+      onSwitchAccount={(account) => void switchAccount(account)}
+    >
       {button}
     </AccountMenu>
   );

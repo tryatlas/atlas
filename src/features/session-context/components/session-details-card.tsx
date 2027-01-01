@@ -37,6 +37,7 @@ import { RemoteControlSection } from "./remote-control-section";
 import { VersionControlSection } from "./version-control-section";
 import { SessionFooter } from "./session-footer";
 import { WorkspaceSection } from "./workspace-section";
+import { useServerFeature } from "@/features/auth/lib/server-features";
 
 export type DetailsPresentation = "docked" | "popover";
 
@@ -106,6 +107,7 @@ export function SessionDetailsCard({
     return () => observer.disconnect();
   }, [content, density, key]);
 
+  const hasRemoteControl = useServerFeature("remoteControl");
   return (
     <div
       aria-label="Session details"
@@ -145,7 +147,7 @@ export function SessionDetailsCard({
           )}
           {density === "full" && <LineageSection tabId={tabId} projectPath={projectPath} />}
           <ActivitySection tabId={tabId} presentation={presentation} />
-          <RemoteControlSection tabId={tabId} presentation={presentation} />
+          {hasRemoteControl && <RemoteControlSection tabId={tabId} presentation={presentation} />}
         </div>
       </div>
       <SessionFooter tabId={tabId} projectPath={projectPath} />

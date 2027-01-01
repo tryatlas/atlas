@@ -340,7 +340,7 @@ pub struct CaptureState {
     /// Streamed message accumulation per session, flushed at turn end.
     pending_turns: Mutex<HashMap<String, PendingTurn>>,
     /// How the drain gets an access token. Shared with the worker.
-    token: TokenProvider,
+    account: AccountSource,
     /// How the worker tells the UI something was written. Late-bound like
     /// `token`, for the same reason: the app handle does not exist yet when
     /// this state is registered.
@@ -359,9 +359,107 @@ pub struct CaptureState {
     sync_tx: mpsc::Sender<SyncRequest>,
 }
 
-/// A late-bound source of access tokens, shared between the command surface and
-/// the capture worker.
-type TokenProvider = Arc<Mutex<Option<Box<dyn Fn() -> Option<String> + Send>>>>;
+/// The signed-in account, as syncing sees it: read once at the start of a pass
+/// and used for all of it, so a pass never holds one account's address and
+/// another's token.
+pub(crate) struct SyncAccount {
+    /// Which server it is on. `None` for Atlas Cloud.
+    server: Option<String>,
+    /// "Atlas Cloud", "localhost:8000".
+    label: String,
+    /// The server's ingest base.
+    ingest: String,
+    /// Its organisations, once known.
+    organisations: Option<Vec<String>>,
+    /// Which sign-in this is ([`crate::auth::Credential::fingerprint`]).
+    credential: u64,
+    /// A fresh access token for this account, or `None` once it is no longer
+    /// the one signed in.
+    mint: Box<dyn Fn() -> Option<String> + Send>,
+}
+
+impl SyncAccount {
+    /// Who is signed in now, or `None`.
+    pub(crate) fn of(core: &Arc<crate::auth::AuthCore>) -> Option<Self> {
+        let session = core.stored()?;
+        let credential = session.credential;
+        let endpoints = core.endpoints(&credential.server);
+        Some(Self {
+            server: endpoints.server,
+            label: credential.server.label(),
+            ingest: endpoints.ingest,
+            organisations: session
+                .identity
+                .and_then(|i| i.orgs)
+                .map(|orgs| orgs.into_iter().map(|o| o.id).collect()),
+            credential: credential.fingerprint(),
+            mint: {
+                let core = Arc::clone(core);
+                Box::new(move || {
+                    // Blocking on the async mint is fine here: every caller
+                    // runs on a `spawn_blocking` thread or the sync worker,
+                    // never a runtime core thread and never the UI thread.
+                    match tauri::async_runtime::block_on(core.mint_for(&credential)) {
+                        Ok(token) => token,
+                        // `None` parks the caller as "not signed in"; without
+                        // this line a mint failure is indistinguishable from an
+                        // unreachable registry.
+                        Err(e) => {
+                            tracing::warn!(target: "atlas::capture", "access token mint failed: {e:?}");
+                            None
+                        }
+                    }
+                })
+            },
+        })
+    }
+
+    /// The account a command acts for.
+    fn current(app: &AppHandle) -> Result<Self, String> {
+        Self::of(&app.state::<crate::commands::auth::AuthState>().core())
+            .ok_or_else(|| "not signed in".into())
+    }
+
+    fn sender(&self) -> atlas_checkpoint::Sender<'_> {
+        atlas_checkpoint::Sender {
+            server: self.server.as_deref(),
+            organisations: self.organisations.as_deref(),
+        }
+    }
+
+    /// May this Project's work go to this account's server?
+    pub(crate) fn may_send(
+        &self,
+        root: &Path,
+        binding: &atlas_checkpoint::Binding,
+    ) -> Result<(), atlas_checkpoint::Parked> {
+        atlas_checkpoint::may_send(&atlas_checkpoint::atlas_dir(root), binding, &self.sender())
+    }
+
+    /// Why a Project is not syncing with this account, for its status line.
+    fn parked_reason(&self, parked: &atlas_checkpoint::Parked) -> Option<String> {
+        use atlas_checkpoint::Parked;
+        Some(match parked {
+            Parked::OtherServer { home } => format!(
+                "Syncs to {}. You are signed in to {}.",
+                home.as_deref()
+                    .map_or_else(|| "Atlas Cloud".into(), atlas_endpoints::host_label),
+                self.label
+            ),
+            Parked::NotAMember => {
+                format!("Syncs to an organization you are not in on {}.", self.label)
+            }
+            Parked::Unclear => {
+                "It is not clear which server this Project syncs to. Connect it again.".into()
+            }
+            // Moments, on a first sign-in. Not worth a warning light.
+            Parked::Waiting => return None,
+        })
+    }
+}
+
+/// A late-bound source of the signed-in account.
+type AccountSource = Arc<Mutex<Option<Box<dyn Fn() -> Option<SyncAccount> + Send>>>>;
 
 /// A late-bound window-event emitter, shared with the capture worker.
 type Notifier = Arc<Mutex<Option<AppHandle>>>;
@@ -522,7 +620,7 @@ impl CaptureState {
         // is registered, so the provider is installed rather than passed in.
         // Until it is, the closure yields no credential — which parks the drain
         // instead of failing it, and is exactly Local-mode behaviour.
-        let token: TokenProvider = Arc::new(Mutex::new(None));
+        let account: AccountSource = Arc::new(Mutex::new(None));
         let notify: Notifier = Arc::new(Mutex::new(None));
         let notify_for_worker = notify.clone();
         let stores: StoreRegistry = Arc::new(Mutex::new(HashMap::new()));
@@ -543,8 +641,8 @@ impl CaptureState {
         // [`SyncRequest`]).
         let (sync_tx, sync_rx) = mpsc::channel();
         let sync_alive = Arc::new(AtomicBool::new(true));
-        let (sync_token, sync_notify, sync_stores, sync_alive_for_worker) = (
-            token.clone(),
+        let (sync_account, sync_notify, sync_stores, sync_alive_for_worker) = (
+            account.clone(),
             notify.clone(),
             stores.clone(),
             sync_alive.clone(),
@@ -552,14 +650,12 @@ impl CaptureState {
         std::thread::Builder::new()
             .name("atlas-capture-sync".into())
             .spawn(move || {
-                let ingest = Box::new(atlas_checkpoint::sync::ingest_base);
                 sync_worker(
                     sync_rx,
-                    sync_token,
+                    sync_account,
                     sync_notify,
                     sync_stores,
                     sync_alive_for_worker,
-                    ingest,
                 )
             })
             .expect("capture sync thread");
@@ -571,7 +667,7 @@ impl CaptureState {
             settled_commits: Mutex::new(HashMap::new()),
             session_calls: Mutex::new(HashMap::new()),
             pending_turns: Mutex::new(HashMap::new()),
-            token,
+            account,
             notify,
             stores,
             worker_alive,
@@ -613,11 +709,11 @@ impl CaptureState {
         self.worker_alive.load(Ordering::Relaxed) && self.sync_alive.load(Ordering::Relaxed)
     }
 
-    /// Install the credential source the drain uses.
+    /// Install where the drain learns who is signed in.
     ///
     /// Called once from `setup`, after the auth core exists.
-    pub fn install_token_provider(&self, provider: Box<dyn Fn() -> Option<String> + Send>) {
-        *lock_ok(&self.token) = Some(provider);
+    pub(crate) fn install_account(&self, source: Box<dyn Fn() -> Option<SyncAccount> + Send>) {
+        *lock_ok(&self.account) = Some(source);
     }
 
     /// Install the handle the worker emits [`CAPTURE_CHANGED`] through.
@@ -1613,6 +1709,16 @@ pub async fn capture_health(
                 .is_some_and(|id| watchers.is_watching(id))
                 || watchers.is_watching_root(root));
 
+        let parked = store
+            .binding()
+            .ok()
+            .flatten()
+            .filter(|binding| binding.mode == ProjectMode::Cloud)
+            .and_then(|binding| {
+                let account = SyncAccount::current(&app).ok()?;
+                let parked = account.may_send(root, &binding).err()?;
+                account.parked_reason(&parked)
+            });
         atlas_checkpoint::evaluate_health(
             &store,
             &project_path,
@@ -1621,6 +1727,7 @@ pub async fn capture_health(
                 expects_watcher,
                 holds_writer: capture.writer_claim(root),
                 worker_alive: capture.is_worker_alive(),
+                parked,
             },
         )
         .map_err(|e| e.to_string())
@@ -2812,8 +2919,10 @@ pub async fn capture_slug_available(
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let project_path = project_id_for(Path::new(&project_path));
-        let token = token_provider(&app);
-        let config = sync_config(&project_path, &org_id, &token);
+        let Ok(account) = SyncAccount::current(&app) else {
+            return Ok("unknown".to_string());
+        };
+        let config = sync_config(&project_path, &org_id, &account);
         Ok(match atlas_checkpoint::sync::check_slug(&config, &slug) {
             atlas_checkpoint::SlugAvailability::Available => "available",
             atlas_checkpoint::SlugAvailability::Taken => "taken",
@@ -2877,8 +2986,8 @@ pub async fn capture_register_cloud(
                 None => detected_git_url,
             };
 
-            let token = token_provider(&app);
-            let config = sync_config(&project_path, &org_id, &token);
+            let account = SyncAccount::current(&app)?;
+            let config = sync_config(&project_path, &org_id, &account);
 
             // Advisory only — the server must accept a registration with neither.
             // The returned id is the Project's wire identity from here on.
@@ -2900,7 +3009,13 @@ pub async fn capture_register_cloud(
             let handle = state.writer(root)?;
             let store = lock_ok(&handle);
             store
-                .set_cloud_binding(&org_id, &slug, Some(&remote_workspace_id))
+                .bind_to_server(
+                    &project_id_for(root),
+                    account.server.as_deref(),
+                    &org_id,
+                    &slug,
+                    &remote_workspace_id,
+                )
                 .map_err(|e| e.to_string())?;
             store
                 .binding()
@@ -2930,8 +3045,8 @@ pub async fn capture_connect_options(
 ) -> Result<ConnectOptions, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let project_path = project_id_for(Path::new(&project_path));
-        let token = token_provider(&app);
-        let config = sync_config(&project_path, &org_id, &token);
+        let account = SyncAccount::current(&app)?;
+        let config = sync_config(&project_path, &org_id, &account);
         let projects = atlas_checkpoint::list_workspaces(&config).map_err(|e| e.to_string())?;
 
         let detection = atlas_checkpoint::detect(std::path::Path::new(&project_path));
@@ -3016,8 +3131,8 @@ pub async fn capture_connect(
         let state = app.state::<CaptureState>();
 
         let detection = atlas_checkpoint::detect(root);
-        let token = token_provider(&app);
-        let config = sync_config(&project_path, &org_id, &token);
+        let account = SyncAccount::current(&app)?;
+        let config = sync_config(&project_path, &org_id, &account);
 
         let outcome = atlas_checkpoint::connect_workspace(
             &config,
@@ -3060,13 +3175,17 @@ pub async fn capture_connect(
         let handle = state.writer(root)?;
         let (binding, moved) = {
             let store = lock_ok(&handle);
-            // `promote_to_cloud`, not `set_cloud_binding`: a Project that was
-            // captured Locally before being connected carries history, and the
-            // binding flip and the `local` → `pending` row flip must commit
-            // together (see `capture_promote`). A freshly enabled Project has
-            // no rows, so this moves zero and is exactly `set_cloud_binding`.
+            // A Project that was captured Locally before being connected
+            // carries history, which is queued with the binding (see
+            // `capture_promote`). A freshly enabled one has none.
             let moved = store
-                .promote_to_cloud(&project_path, &org_id, &remote_slug, Some(&remote_id))
+                .bind_to_server(
+                    &project_path,
+                    account.server.as_deref(),
+                    &org_id,
+                    &remote_slug,
+                    &remote_id,
+                )
                 .map_err(|e| e.to_string())?;
             approve_import_if_nothing_to_disclose(&store, root);
             let binding = store
@@ -3132,8 +3251,8 @@ pub async fn capture_switch_project(
         }
 
         let detection = atlas_checkpoint::detect(root);
-        let token = token_provider(&app);
-        let config = sync_config(&project_path, &org_id, &token);
+        let account = SyncAccount::current(&app)?;
+        let config = sync_config(&project_path, &org_id, &account);
         let outcome = atlas_checkpoint::connect_workspace(
             &config,
             atlas_checkpoint::ConnectRequest {
@@ -3174,7 +3293,13 @@ pub async fn capture_switch_project(
         let (binding, moved) = {
             let store = lock_ok(&handle);
             let moved = store
-                .switch_cloud_project(&project_path, &org_id, &remote_slug, &remote_id)
+                .bind_to_server(
+                    &project_path,
+                    account.server.as_deref(),
+                    &org_id,
+                    &remote_slug,
+                    &remote_id,
+                )
                 .map_err(|e| e.to_string())?;
             let binding = store
                 .binding()
@@ -3290,7 +3415,7 @@ pub struct PromotionPreview {
 ///
 /// Ordering: register on the server first (outside the store lock — a 30-second
 /// round-trip must not stall capture), then flip the binding *and* every local
-/// row in one store transaction (`promote_to_cloud`), so a crash can never
+/// row in one store transaction (`Store::bind_to_server`), so a crash can never
 /// leave a Cloud Project whose history is stranded as `local`. The drain
 /// additionally self-heals stray `local` rows on a Cloud Project, so the
 /// invariant is convergent rather than order-dependent.
@@ -3328,8 +3453,8 @@ pub async fn capture_promote(
         // Registration first, and outside the lock — cancelling or failing
         // leaves the Project exactly as it was: still Local, still captured,
         // nothing sent.
-        let token = token_provider(&app);
-        let config = sync_config(&project_path, &org_id, &token);
+        let account = SyncAccount::current(&app)?;
+        let config = sync_config(&project_path, &org_id, &account);
         let remote_workspace_id = atlas_checkpoint::register_workspace(
             &config,
             atlas_checkpoint::Registration {
@@ -3349,7 +3474,13 @@ pub async fn capture_promote(
             let handle = state.writer(root)?;
             let store = lock_ok(&handle);
             let moved = store
-                .promote_to_cloud(&project_path, &org_id, &slug, Some(&remote_workspace_id))
+                .bind_to_server(
+                    &project_path,
+                    account.server.as_deref(),
+                    &org_id,
+                    &slug,
+                    &remote_workspace_id,
+                )
                 .map_err(|e| e.to_string())?;
             approve_import_if_nothing_to_disclose(&store, root);
             moved
@@ -3364,44 +3495,35 @@ pub async fn capture_promote(
     Ok(moved)
 }
 
-/// A closure the drain can call to mint or refresh an access token.
+/// Is this Project the signed-in account's to send, talk or read about?
 ///
-/// A closure rather than a value because tokens are short-lived and a
-/// post-promotion backlog runs far longer than one lifetime — the drain has to
-/// be able to get a fresh one *during* a long pass.
-fn token_provider(app: &AppHandle) -> impl Fn() -> Option<String> {
-    let core = app.state::<crate::commands::auth::AuthState>().core();
-    move || {
-        // Blocking on the async mint is fine here: every caller runs on a
-        // `spawn_blocking` thread or the capture worker, never a runtime core
-        // thread and never the UI thread.
-        match tauri::async_runtime::block_on(core.mint_access_token()) {
-            Ok(token) => Some(token),
-            // `None` parks the caller as "not signed in"; without this line a
-            // mint failure is indistinguishable from an unreachable registry.
-            Err(e) => {
-                tracing::warn!(target: "atlas::capture", "access token mint failed: {e:?}");
-                None
-            }
-        }
-    }
+/// For everything that names a server Project outside the drain: sockets,
+/// comments, a remote-control room's scope.
+pub(crate) fn sends_here(
+    app: &AppHandle,
+    project_path: &str,
+    binding: &atlas_checkpoint::Binding,
+) -> bool {
+    SyncAccount::current(app)
+        .is_ok_and(|account| account.may_send(Path::new(project_path), binding).is_ok())
 }
 
 fn sync_config<'a>(
     project_path: &str,
     org_id: &str,
-    token: &'a dyn Fn() -> Option<String>,
+    account: &'a SyncAccount,
 ) -> atlas_checkpoint::SyncConfig<'a> {
     atlas_checkpoint::SyncConfig {
-        base_url: atlas_checkpoint::sync::ingest_base(),
+        base_url: account.ingest.clone(),
+        self_hosted: account.server.is_some(),
         org_id: org_id.to_string(),
         workspace_id: project_path.to_string(),
         // Only `drain()` stamps artifacts with the wire identity, and the drain
-        // builds its own config (in `drain_for`) from the binding's registered
-        // id. The callers of this helper — slug check, registration, project
-        // listing — never produce artifacts, so the placeholder is never sent.
+        // sets it (in `drain_for`) from the binding's registered id. The other
+        // callers of this helper — slug check, registration, project listing —
+        // never produce artifacts, so the placeholder is never sent.
         wire_workspace_id: project_path.to_string(),
-        token,
+        token: &*account.mint,
         timeout: std::time::Duration::from_secs(30),
         deadline: None,
     }
@@ -3973,8 +4095,8 @@ fn import_for(
 fn drain_for(
     store: &mut Store,
     root: &std::path::Path,
-    base_url: &str,
-    token: &TokenProvider,
+    account: &SyncAccount,
+    refusals: &mut Refusals,
     backoff: &BackoffMap,
     forced: bool,
     deadline: Option<Instant>,
@@ -3990,11 +4112,25 @@ fn drain_for(
         return false;
     };
 
-    // Terminal until re-registration: the server said this identity may not
-    // push, and retrying a revoked membership every 30 seconds forever is
-    // noise. `set_cloud_binding` clears the gate on a fresh registration.
-    if binding.drain_state == DrainGate::NotAuthorized {
+    // Before anything else, a blob included: is this the Project's own server,
+    // and an organisation this account is in? Parked otherwise, touching
+    // nothing, until the right account is signed in.
+    if let Err(parked) = account.may_send(root, &binding) {
+        tracing::debug!(target: "atlas::capture", project = %root.display(), ?parked, "not sent");
         return false;
+    }
+
+    // Terminal for this sign-in: the server said this identity may not push,
+    // and retrying a revoked membership every 30 seconds forever is noise.
+    // Binding the Project again clears the gate, and so does another sign-in.
+    if binding.drain_state == DrainGate::NotAuthorized {
+        if refusals.stands(root, account.credential) {
+            return false;
+        }
+        if let Err(e) = store.set_drain_state(DrainGate::Ok) {
+            tracing::warn!(target: "atlas::capture", "clearing drain gate failed: {e}");
+            return false;
+        }
     }
 
     // The wire identity is the server-assigned project id (slug as a
@@ -4018,15 +4154,6 @@ fn drain_for(
 
     let project_key = project_id_for(root);
 
-    let provider = token.clone();
-    let mint_token = move || {
-        provider
-            .lock()
-            .ok()
-            .and_then(|guard| guard.as_ref().map(|mint| mint()))
-            .flatten()
-    };
-
     // The wire identity: the server-assigned project id, or the slug for
     // bindings registered before the id was persisted. The gate above already
     // guaranteed one of them exists.
@@ -4036,16 +4163,12 @@ fn drain_for(
         .or_else(|| binding.slug.clone())
         .expect("gated on a wire identity existing");
 
+    // Local row keying is the path rows were written under; the wire identity
+    // is what lands on every artifact.
     let config = atlas_checkpoint::SyncConfig {
-        base_url: base_url.to_string(),
-        org_id,
-        // Local row keying: `pending_artifacts` selects by the path rows were
-        // written under. The wire identity is what lands on every artifact.
-        workspace_id: project_key,
         wire_workspace_id,
-        token: &mint_token,
-        timeout: std::time::Duration::from_secs(30),
         deadline,
+        ..sync_config(&project_key, &org_id, account)
     };
 
     let mut yielded = false;
@@ -4057,6 +4180,7 @@ fn drain_for(
             if let Err(e) = store.set_drain_state(DrainGate::NotAuthorized) {
                 tracing::warn!(target: "atlas::capture", "recording drain gate failed: {e}");
             }
+            refusals.refused(root, account.credential);
             lock_ok(backoff).remove(root);
             tracing::warn!(
                 target: "atlas::capture",
@@ -4094,6 +4218,32 @@ fn drain_for(
     yielded
 }
 
+/// Which sign-in each closed drain gate belongs to.
+///
+/// The gate is stored with the Project; whose it was is only known here. One
+/// found already closed is taken for the account this process started with, so
+/// a relaunch does not ask again and a new sign-in does.
+#[derive(Default)]
+struct Refusals {
+    first: Option<u64>,
+    by_root: HashMap<PathBuf, u64>,
+}
+
+impl Refusals {
+    /// An account was seen signed in.
+    fn see(&mut self, credential: u64) {
+        self.first.get_or_insert(credential);
+    }
+
+    fn stands(&self, root: &Path, credential: u64) -> bool {
+        self.by_root.get(root).copied().or(self.first) == Some(credential)
+    }
+
+    fn refused(&mut self, root: &Path, credential: u64) {
+        self.by_root.insert(root.to_path_buf(), credential);
+    }
+}
+
 /// The sync worker: cloud drains and transcript imports for every Project, off
 /// the recording path ([`SyncRequest`] says why).
 ///
@@ -4108,15 +4258,13 @@ fn drain_for(
 /// the recorder's store lock is taken only for the instant it takes to open
 /// one, so a turn is never recorded late because a Project is syncing.
 ///
-/// `ingest` names the ingest server, read once per pass (the deployed one in
-/// the app; a stub in tests).
+/// `account` is read once per pass: a pass is one account's, start to finish.
 fn sync_worker(
     rx: mpsc::Receiver<SyncRequest>,
-    token: TokenProvider,
+    account: AccountSource,
     notify: Notifier,
     stores: StoreRegistry,
     alive: Arc<AtomicBool>,
-    ingest: Box<dyn Fn() -> String + Send>,
 ) {
     struct AliveGuard(Arc<AtomicBool>);
     impl Drop for AliveGuard {
@@ -4127,6 +4275,8 @@ fn sync_worker(
     let _guard = AliveGuard(alive);
 
     let backoff: BackoffMap = Arc::new(Mutex::new(HashMap::new()));
+    let mut refusals = Refusals::default();
+    let mut last_account = None;
     let mut queue = SyncQueue::default();
     let mut last_scan = Instant::now();
     let mut dirty = false;
@@ -4193,12 +4343,29 @@ fn sync_worker(
         }
         if let Some((root, forced)) = queue.next_drain() {
             let deadline = Some(Instant::now() + SYNC_PASS_BUDGET);
-            let base_url = ingest();
-            let yielded = with_sibling(&stores, &root, |store| {
-                drain_for(store, &root, &base_url, &token, &backoff, forced, deadline)
-            });
-            if yielded == Some(true) {
-                queue.requeue(root);
+            let current = lock_ok(&account).as_ref().and_then(|read| read());
+            // Signed out there is nothing to send with; the rows wait.
+            if let Some(current) = current {
+                refusals.see(current.credential);
+                // Another sign-in, perhaps another server: how long the last
+                // one was unreachable says nothing about it.
+                if last_account.replace(current.credential) != Some(current.credential) {
+                    lock_ok(&backoff).clear();
+                }
+                let yielded = with_sibling(&stores, &root, |store| {
+                    drain_for(
+                        store,
+                        &root,
+                        &current,
+                        &mut refusals,
+                        &backoff,
+                        forced,
+                        deadline,
+                    )
+                });
+                if yielded == Some(true) {
+                    queue.requeue(root);
+                }
             }
             dirty = true;
         }
@@ -5618,17 +5785,24 @@ mod sync_worker_tests {
         lock_ok(&stores).insert(b_root.clone(), b.clone());
 
         let (url, batches) = slow_ingest(Duration::from_millis(900));
-        let token: TokenProvider = Arc::new(Mutex::new(Some(Box::new(|| Some("t".to_string())))));
+        let account: AccountSource = Arc::new(Mutex::new(Some(Box::new(move || {
+            Some(SyncAccount {
+                server: None,
+                label: "Atlas Cloud".into(),
+                ingest: url.clone(),
+                organisations: Some(vec!["org-1".into()]),
+                credential: 1,
+                mint: Box::new(|| Some("t".into())),
+            })
+        }))));
         let (tx, rx) = mpsc::channel();
         let worker = std::thread::spawn(move || {
-            let ingest: Box<dyn Fn() -> String + Send> = Box::new(move || url.clone());
             sync_worker(
                 rx,
-                token,
+                account,
                 Arc::default(),
                 stores,
                 Arc::new(AtomicBool::new(true)),
-                ingest,
             )
         });
         tx.send(SyncRequest::Drain {

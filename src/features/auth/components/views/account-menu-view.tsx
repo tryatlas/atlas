@@ -1,5 +1,14 @@
 import type { ReactElement, ReactNode } from "react";
-import { LogIn, LogOut, Moon, Settings, Shield, Type } from "lucide-react";
+import {
+  ArrowLeftRight,
+  LogIn,
+  LogOut,
+  Moon,
+  Settings,
+  Shield,
+  Type,
+  UserPlus,
+} from "lucide-react";
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import {
   DropdownMenu,
@@ -23,6 +32,13 @@ export interface AccountMenuUser {
   avatar: ReactNode;
 }
 
+/** Another account this device is signed in to. */
+export interface OtherAccount {
+  key: string;
+  label: string;
+  server: string;
+}
+
 export interface ThemeModeOption<T extends string> {
   value: T;
   label: string;
@@ -41,6 +57,9 @@ export interface ThemeModeOption<T extends string> {
 export function AccountMenuView<T extends string>({
   user,
   signedIn,
+  serverName = null,
+  others = [],
+  onSwitch,
   side = "top",
   settingsShortcut,
   settingsShortcutAria,
@@ -65,6 +84,12 @@ export function AccountMenuView<T extends string>({
    */
   user: AccountMenuUser | null;
   signedIn: boolean;
+  /** The self-hosted server this account is on; `null` for Atlas Cloud, which
+   *  goes without saying. */
+  serverName?: string | null;
+  /** The other accounts, to switch to. */
+  others?: readonly OtherAccount[];
+  onSwitch?: (key: string) => void;
   /** Which way the menu opens from the avatar. */
   side?: "top" | "bottom";
   settingsShortcut?: ReactNode;
@@ -92,7 +117,23 @@ export function AccountMenuView<T extends string>({
       <DropdownMenuContent side={side} align="end" sideOffset={6} className="w-60">
         {/* The account zone is always first, whichever state we are in: the
             identity when there is one, the way to get one when there is not. */}
-        {user && <Header user={user} />}
+        {(user || serverName) && <Header user={user} serverName={serverName} />}
+        {others.map((other) => (
+          <DropdownMenuItem key={other.key} onClick={() => onSwitch?.(other.key)}>
+            <ArrowLeftRight />
+            <span className="min-w-0 flex-1 truncate">{other.label}</span>
+            <span className="max-w-28 truncate text-xs text-muted-foreground">{other.server}</span>
+          </DropdownMenuItem>
+        ))}
+        {signedIn && (
+          <>
+            <DropdownMenuItem onClick={onSignIn}>
+              <UserPlus />
+              Add account…
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        )}
         {!signedIn && (
           <>
             <DropdownMenuItem onClick={onSignIn}>
@@ -188,14 +229,14 @@ function ValueChip({ children }: { children: ReactNode }) {
 }
 
 /** Avatar, name and email — the "who am I signed in as" answer. */
-function Header({ user }: { user: AccountMenuUser }) {
+function Header({ user, serverName }: { user: AccountMenuUser | null; serverName: string | null }) {
   // A name is not guaranteed: some providers give us only an address. Falling
   // back to the email keeps the primary line filled rather than showing a blank
   // row above the address, and the second line is dropped when it would just
   // repeat the first.
-  const name = user.name.trim();
-  const email = user.email.trim();
-  const primary = name || email;
+  const name = user?.name.trim() ?? "";
+  const email = user?.email.trim() ?? "";
+  const primary = name || email || serverName;
 
   return (
     <>
@@ -205,13 +246,16 @@ function Header({ user }: { user: AccountMenuUser }) {
           not `DropdownMenuLabel`: that one is the small-caps section eyebrow. */}
       <DropdownMenuGroup>
         <MenuPrimitive.GroupLabel className="flex items-center gap-2.5 px-2 py-1.5">
-          {user.avatar}
+          {user?.avatar}
           {/* `min-w-0` against the content's width is what makes a long
               address truncate rather than stretch the whole menu. */}
           <div className="min-w-0 flex-1">
             <div className="truncate text-sm font-medium text-foreground">{primary}</div>
             {email && email !== primary && (
               <div className="truncate text-xs text-muted-foreground">{email}</div>
+            )}
+            {serverName && primary !== serverName && (
+              <div className="truncate text-xs text-muted-foreground">on {serverName}</div>
             )}
           </div>
         </MenuPrimitive.GroupLabel>

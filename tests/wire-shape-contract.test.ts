@@ -79,6 +79,11 @@ import { bracketBody } from "./support/source";
  *    (`src/lib/download-progress.ts`), and holds both API wrappers to that
  *    type. The Memory tab kept its own snake_case copy, read `file_index` off
  *    a camelCase payload, and showed `NaN%` for the whole download.
+ * #19 pins which server an account is on (`ServerView`, `AccountEntry` in
+ *    `auth/mod.rs` ↔ `auth-api.ts`), what checking an address answers
+ *    (`Probe`'s tags), and the sign-in commands' argument names. `features`
+ *    arriving under another name would read as "off" for all of them, and a
+ *    self-hosted server's chat would vanish with nothing in the console.
  *
  * The session-delta wire's own shapes (`crates/atlas-agent-wire`) are not
  * pinned here: their TypeScript is generated from the Rust types into
@@ -1016,6 +1021,55 @@ describe("model download progress: DownloadProgress ↔ download-progress.ts (#1
       );
       expect(api, `${name} must take DownloadProgress from @/lib/download-progress`).toMatch(
         /import type \{ DownloadProgress \} from "@\/lib\/download-progress"/,
+      );
+    }
+  });
+});
+
+describe("the server an account is on: auth/mod.rs ↔ auth-api.ts (#19)", () => {
+  const rust = read("src-tauri", "src", "auth", "mod.rs");
+  const serverCheck = read("src-tauri", "src", "auth", "server_check.rs");
+  const commands = read("src-tauri", "src", "commands", "auth.rs");
+  const api = read("src", "features", "auth", "lib", "auth-api.ts");
+
+  it("carries the same fields, camelCased", () => {
+    for (const name of ["ServerView", "AccountEntry"]) {
+      const { attrs, body } = rustItem(rust, "struct", name);
+      expect(attrs, name).toMatch(/rename_all\s*=\s*"camelCase"/);
+      const fields = rustStructFields(body).map(snakeToCamel).sort();
+      expect(fields.length, name).toBeGreaterThan(3);
+      expect(tsInterfaceProps(api, name).sort(), name).toEqual(fields);
+    }
+  });
+
+  it("names every feature Rust acts on in the one list the window has", () => {
+    const names = read("src", "features", "auth", "lib", "server-name.ts");
+    const list = /const FEATURE_NAMES = \{([\s\S]*?)\n\} as const;/.exec(names)?.[1] ?? "";
+    const known = [...list.matchAll(/^\s*(\w+):/gm)].map((m) => m[1]);
+    const server = read("crates", "atlas-endpoints", "src", "server.rs");
+    const mod = /pub mod feature \{([\s\S]*?)\n\}/.exec(server)?.[1] ?? "";
+    const acted = [...mod.matchAll(/pub const \w+: &str = "(\w+)"/g)].map((m) => m[1]);
+    expect(acted.length).toBeGreaterThan(3);
+    expect(acted.filter((name) => !known.includes(name))).toEqual([]);
+  });
+
+  it("answers an address check with the tags the dialog switches on", () => {
+    const { attrs } = rustItem(serverCheck, "enum", "Probe");
+    expect(attrs).toMatch(/tag\s*=\s*"kind"/);
+    const { body } = rustItem(serverCheck, "enum", "Probe");
+    const tags = [...body.matchAll(/^\s*([A-Z]\w+)\s*\{/gm)].map(
+      (m) => m[1][0].toLowerCase() + m[1].slice(1),
+    );
+    const union = /export type ServerProbe =([\s\S]*?);\n\n/.exec(api)?.[1] ?? "";
+    const seen = [...union.matchAll(/kind: "(\w+)"/g)].map((m) => m[1]);
+    expect(tags.length).toBe(5);
+    expect(seen.sort()).toEqual(tags.sort());
+  });
+
+  it("passes the argument names each command reads", () => {
+    for (const name of ["auth_sign_in", "auth_probe_server", "auth_switch_account"]) {
+      expect([...tsInvokeArgKeys(api, name)].sort(), name).toEqual(
+        [...rustCommandArgKeys(commands, name)].sort(),
       );
     }
   });

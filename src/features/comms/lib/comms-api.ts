@@ -270,8 +270,6 @@ export const comms = {
   /** The full pin rail, message content riding with each pin. Fetched fresh
    *  per menu open — pins are cheap and the rail is capped at 100. */
   pins: (convId: string) => invoke<ChatPin[]>("comms_pins", { convId }),
-  /** The chat service base, for building a file's canonical URL. */
-  baseUrl: () => invoke<string>("comms_base_url"),
   reconnect: () => invoke<void>("comms_reconnect"),
   disconnect: () => invoke<void>("comms_disconnect"),
 };

@@ -6,11 +6,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use atlas_endpoints::{Access, Endpoints, Server};
 use serde::{Deserialize, Serialize};
 
 use super::backoff::{self, Backoff};
-use super::store::{self, Role, StoredIdentity, StoredOrg, StoredSession};
-use super::{avatar, AuthSnapshot};
+use super::store::{self, Credential, Role, StoredIdentity, StoredOrg, StoredSession};
+use super::{accounts, avatar, server_check, AuthSnapshot, ServerView};
 
 /// RFC 8628 `client_id` for this app, matching the server's device plugin.
 const CLIENT_ID: &str = "atlas-desktop";
@@ -27,9 +28,21 @@ const MIN_POLL_INTERVAL: Duration = Duration::from_millis(200);
 /// after the credential was safely written.
 const AUTHED_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Every account this device holds, and the servers it has signed in at.
+pub struct KnownAccounts {
+    /// The active one first, when there is one.
+    pub sessions: Vec<StoredSession>,
+    /// Whether the first of [`Self::sessions`] is the one in use.
+    pub active: bool,
+    /// The self-hosted addresses signed in at, newest first.
+    pub recent_servers: Vec<String>,
+}
+
 /// A grant awaiting approval in the browser.
 #[derive(Debug, Clone)]
 pub struct PendingGrant {
+    /// Where this code was asked for, and the only place it is polled at.
+    pub server: Server,
     /// The secret the desktop polls with. Never leaves Rust, never logged.
     pub device_code: String,
     /// The short human-readable code. A display string, not a secret.
@@ -103,6 +116,11 @@ pub enum GrantError {
     AlreadyPolling,
     /// Could not even start the grant.
     Start(String),
+    /// The server sent people to approve on a page that is not its own.
+    ForeignPage {
+        server: String,
+        page: String,
+    },
 }
 
 impl GrantError {
@@ -114,6 +132,10 @@ impl GrantError {
             GrantError::Cancelled => "Sign-in canceled.".into(),
             GrantError::AlreadyPolling => "Sign-in is already in progress.".into(),
             GrantError::Start(e) => format!("Could not reach Atlas: {e}"),
+            GrantError::ForeignPage { server, page } => format!(
+                "{server} asks for approval at {page}, which is a different server. \
+                 Set APP_URL on it to the address you sign in at."
+            ),
         }
     }
 
@@ -125,7 +147,7 @@ impl GrantError {
             GrantError::Denied => Some("denied"),
             GrantError::Expired => Some("expired"),
             GrantError::Cancelled => Some("cancelled"),
-            GrantError::Start(_) => Some("start_failed"),
+            GrantError::Start(_) | GrantError::ForeignPage { .. } => Some("start_failed"),
             GrantError::AlreadyPolling => None,
         }
     }
@@ -241,7 +263,7 @@ pub enum Validation {
 /// needs it to work. [`AuthCore::revoke`] then consumes it, so "fired once and
 /// forgotten" is not a discipline anyone has to keep either: there is no second
 /// ticket to retry with.
-pub struct RevocationTicket(String);
+pub struct RevocationTicket(Credential);
 
 impl std::fmt::Debug for RevocationTicket {
     /// Hand-written because this is the one type here whose entire content is a
@@ -254,7 +276,9 @@ impl std::fmt::Debug for RevocationTicket {
 
 /// The auth module's whole public surface.
 pub struct AuthCore {
-    base: String,
+    /// Atlas Cloud's auth base. Never used for a self-hosted credential: see
+    /// [`Self::url`].
+    cloud: String,
     dir: PathBuf,
     http: reqwest::Client,
     /// At most one grant in flight. Guards against a double-click minting two
@@ -275,11 +299,14 @@ pub struct AuthCore {
     /// always uses [`backoff::BASE`].
     backoff_base: Duration,
     /// Told, and awaited, **before** a rejected credential is cleared — see
-    /// [`Self::on_credential_rejected`].
+    /// [`Self::on_credential_leaving`].
     rejection_observers: Mutex<Vec<RejectionObserver>>,
+    /// The session a new sign-in on the same server just replaced, until the
+    /// caller tells that server it is over ([`Self::take_superseded`]).
+    superseded: Mutex<Option<RevocationTicket>>,
 }
 
-/// What [`AuthCore::on_credential_rejected`] registers: work to finish while
+/// What [`AuthCore::on_credential_leaving`] registers: work to finish while
 /// the rejected credential is still on disk.
 pub type RejectionObserver =
     Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
@@ -292,7 +319,7 @@ const REJECTION_OBSERVER_DEADLINE: Duration = Duration::from_secs(15);
 impl AuthCore {
     pub fn new(base: impl Into<String>, dir: impl Into<PathBuf>, http: reqwest::Client) -> Self {
         Self {
-            base: super::config::normalize(&base.into()),
+            cloud: base.into().trim().trim_end_matches('/').to_string(),
             dir: dir.into(),
             http,
             pending: Mutex::new(None),
@@ -301,6 +328,7 @@ impl AuthCore {
             file: Mutex::new(()),
             backoff_base: backoff::BASE,
             rejection_observers: Mutex::new(Vec::new()),
+            superseded: Mutex::new(None),
         }
     }
 
@@ -315,18 +343,19 @@ impl AuthCore {
     /// This module knows nothing about rooms; `commands::rc::install`
     /// registers the hook.
     ///
-    /// Fired only from [`Self::validate_once`], the one path that destroys a
-    /// credential. A 401 on [`Self::mint_access_token`] from any other caller
+    /// Fired from [`Self::validate_once`], the one path that destroys a
+    /// credential, and before an account on another server takes this one's
+    /// place, where the credential does still work. A 401 on [`Self::mint_access_token`] from any other caller
     /// is not a judgement on the credential here and clears nothing, so it
     /// tells no one either.
-    pub fn on_credential_rejected(&self, observer: RejectionObserver) {
+    pub fn on_credential_leaving(&self, observer: RejectionObserver) {
         self.rejection_observers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(observer);
     }
 
-    async fn credential_rejected(&self) {
+    async fn credential_leaving(&self) {
         let observers: Vec<RejectionObserver> = self
             .rejection_observers
             .lock()
@@ -337,7 +366,7 @@ impl AuthCore {
                 .await
                 .is_err()
             {
-                tracing::warn!(target: "atlas::auth", "a credential-rejected observer did not finish in time; signing out anyway");
+                tracing::warn!(target: "atlas::auth", "a credential-leaving observer did not finish in time; signing out anyway");
             }
         }
     }
@@ -360,8 +389,14 @@ impl AuthCore {
         self
     }
 
-    fn url(&self, path: &str) -> String {
-        format!("{}{}", self.base, path)
+    /// `path` on the auth service of the server a credential is for. Taking the
+    /// server here, rather than keeping a current one, is what makes it
+    /// impossible to send a token anywhere but home.
+    fn url(&self, server: &Server, path: &str) -> String {
+        match server {
+            Server::Cloud => format!("{}{path}", self.cloud),
+            hosted => format!("{}{path}", Endpoints::of(hosted).auth),
+        }
     }
 
     // ---- credential ----------------------------------------------------
@@ -370,9 +405,16 @@ impl AuthCore {
         store::load(&self.dir)
     }
 
+    #[cfg(test)]
     pub fn clear_session(&self) -> Result<(), String> {
         let _guard = self.file_guard();
         store::clear(&self.dir)
+    }
+
+    /// Which stored credential a call made now would use; `0` signed out. A
+    /// token cached under another value belongs to a session that is gone.
+    pub fn credential_key(&self) -> u64 {
+        self.stored().map_or(0, |s| s.credential.fingerprint())
     }
 
     /// Write a freshly granted credential, deliberately with **no identity**
@@ -381,17 +423,141 @@ impl AuthCore {
     /// A new grant can be a different person, so carrying the old snapshot over
     /// would show one user another user's name until the profile call returned.
     /// [`Self::refresh_identity`] fills it in a moment later.
-    fn persist(&self, session_token: &str) -> Result<(), String> {
+    ///
+    /// The session it replaces is kept aside when it is on another server, so
+    /// the person can switch back to it, and otherwise is over: the server is
+    /// told once the caller asks for [`Self::take_superseded`].
+    fn persist(&self, credential: Credential) -> Result<(), String> {
         let _guard = self.file_guard();
-        store::save(
-            &self.dir,
-            &StoredSession {
-                session_token: session_token.to_string(),
-                saved_at: chrono::Utc::now().to_rfc3339(),
-                identity: None,
-                pinned_org: None,
-            },
-        )
+        let replaced = self.stored();
+        let kept = match &replaced {
+            Some(old) if !old.credential.server.is_same(&credential.server) => {
+                accounts::park(&self.dir, old, &credential.server)?;
+                true
+            }
+            _ => false,
+        };
+        // A sign-in replaces an account kept aside on the same server too.
+        let aside = accounts::kept(&self.dir)
+            .parked
+            .into_iter()
+            .find(|s| s.credential.server.is_same(&credential.server));
+        store::save(&self.dir, &StoredSession::granted(credential.clone()))?;
+        accounts::unpark(&self.dir, &credential.server)?;
+        let over = if kept { aside } else { replaced.or(aside) };
+        *self
+            .superseded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = over
+            .filter(|old| !old.credential.is_same(&credential))
+            .map(|old| RevocationTicket(old.credential));
+        Ok(())
+    }
+
+    /// The session the last sign-in replaced, to revoke. Once.
+    pub fn take_superseded(&self) -> Option<RevocationTicket> {
+        self.superseded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    // ---- accounts -------------------------------------------------------
+
+    /// Every account this device holds, at most one per server: the active one
+    /// first, then those kept aside. And the addresses to offer again.
+    pub fn known_accounts(&self) -> KnownAccounts {
+        let active = self.stored();
+        let accounts::Kept {
+            parked,
+            recent_servers,
+        } = accounts::kept(&self.dir);
+        let mut known = KnownAccounts {
+            active: active.is_some(),
+            sessions: active.into_iter().collect(),
+            recent_servers,
+        };
+        for session in parked {
+            if !known
+                .sessions
+                .iter()
+                .any(|s| s.credential.server.is_same(&session.credential.server))
+            {
+                known.sessions.push(session);
+            }
+        }
+        known
+    }
+
+    pub fn remember_server(&self, url: &str) {
+        let _guard = self.file_guard();
+        if let Err(e) = accounts::set_last_server(&self.dir, url) {
+            tracing::warn!(target: "atlas::auth", "could not remember the server address: {e}");
+        }
+    }
+
+    /// Make the account on `server` the active one, keeping the current one
+    /// aside. `server` is an address, or `None` for Atlas Cloud.
+    ///
+    /// Whoever must act while the leaving credential still works goes first
+    /// ([`Self::on_credential_leaving`]).
+    pub async fn switch_account(self: &Arc<Self>, server: Option<&str>) -> Result<(), String> {
+        let wanted = server.map(str::to_string);
+        let switching = self
+            .on_disk(move |core| {
+                let current = core.stored().map(|s| s.credential.server);
+                if current
+                    .as_ref()
+                    .is_some_and(|on| on.url() == wanted.as_deref())
+                {
+                    return Ok(None);
+                }
+                core.kept_on(wanted.as_deref())?;
+                Ok(Some(current.is_some()))
+            })
+            .await?;
+        let Some(leaving) = switching else {
+            return Ok(());
+        };
+        self.cancel_grant();
+        if leaving {
+            self.credential_leaving().await;
+        }
+
+        let wanted = server.map(str::to_string);
+        self.on_disk(move |core| {
+            let _guard = core.file_guard();
+            // Read again: the sign-in may have been replaced while rooms closed.
+            let target = core.kept_on(wanted.as_deref())?;
+            // The current account is kept aside before the other takes its
+            // place, so a crash between the two writes loses neither.
+            if let Some(current) = core.stored() {
+                accounts::park(&core.dir, &current, &target.credential.server)?;
+            }
+            store::save(&core.dir, &target)?;
+            accounts::unpark(&core.dir, &target.credential.server)
+        })
+        .await
+    }
+
+    /// The account kept aside on `server`.
+    fn kept_on(&self, server: Option<&str>) -> Result<StoredSession, String> {
+        accounts::kept(&self.dir)
+            .parked
+            .into_iter()
+            .find(|s| s.credential.server.url() == server)
+            .ok_or_else(|| "That account is no longer signed in on this device.".into())
+    }
+
+    /// Do file work off the runtime, which the window's own channel shares.
+    async fn on_disk<T: Send + 'static>(
+        self: &Arc<Self>,
+        work: impl FnOnce(&Self) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let core = Arc::clone(self);
+        tokio::task::spawn_blocking(move || work(&core))
+            .await
+            .map_err(|e| e.to_string())?
     }
 
     /// What the frontend may see.
@@ -399,6 +565,7 @@ impl AuthCore {
         if let Some(p) = self.pending.lock().ok().and_then(|g| g.clone()) {
             if !p.expired() {
                 return AuthSnapshot::Connecting {
+                    server: ServerView::of(&p.server),
                     user_code: p.user_code,
                     verification_uri: p.verification_uri,
                     expires_at: chrono::DateTime::<chrono::Utc>::from(p.expires_at).to_rfc3339(),
@@ -411,6 +578,7 @@ impl AuthCore {
                 let identity = session.identity;
                 let resolved = identity.as_ref().and_then(StoredIdentity::active_org);
                 AuthSnapshot::SignedIn {
+                    server: ServerView::of(&session.credential.server),
                     orgs: identity.as_ref().and_then(|i| {
                         i.orgs
                             .as_ref()
@@ -482,8 +650,8 @@ impl AuthCore {
     /// rather than classified: [`Self::validate_once`] takes its verdict from
     /// `/token` instead, and this call only ever decides a name, a photo, and
     /// which organisation was last made active.
-    async fn fetch_profile(&self) -> Authed<Option<SessionResponse>> {
-        let res = self.authed_get("/get-session").await?;
+    async fn fetch_profile(&self, as_: &Credential) -> Authed<Option<SessionResponse>> {
+        let res = self.get_as(as_, "/get-session").await?;
 
         let body = res
             .text()
@@ -525,10 +693,11 @@ impl AuthCore {
     /// truthful rendering of "we do not know".
     async fn resolve_orgs(
         &self,
+        as_: &Credential,
         access_token: Option<String>,
         previous: Option<&StoredIdentity>,
     ) -> Option<Vec<StoredOrg>> {
-        let Ok(listed) = self.fetch_orgs().await else {
+        let Ok(listed) = self.fetch_orgs(as_).await else {
             // `None` propagates when there was nothing stored either: still not
             // known, which the menu renders as no section rather than as "no
             // organisation".
@@ -544,10 +713,10 @@ impl AuthCore {
             // credential is seconds old and no validation has run yet. A failure
             // costs the roles, never the names.
             None => self
-                .mint_access_token()
+                .mint_as(as_)
                 .await
                 .ok()
-                .and_then(|jwt| org_roles(&jwt)),
+                .and_then(|access| org_roles(&access.token)),
         };
 
         Some(
@@ -579,8 +748,8 @@ impl AuthCore {
     /// [`Self::validate_once`] only loops when `/token` itself fails and
     /// [`Self::refresh_identity`] never runs on the backoff schedule. A
     /// successful validation costs 3 requests and happens about once a launch.
-    async fn fetch_orgs(&self) -> Authed<Vec<OrgEntry>> {
-        let res = self.authed_get("/organization/list").await?;
+    async fn fetch_orgs(&self, as_: &Credential) -> Authed<Vec<OrgEntry>> {
+        let res = self.get_as(as_, "/organization/list").await?;
         res.json::<Vec<OrgEntry>>()
             .await
             .map_err(|e| AuthFailure::indeterminate(format!("unreadable organisations: {e}")))
@@ -606,10 +775,10 @@ impl AuthCore {
         previous: Option<StoredIdentity>,
         access_token: Option<String>,
     ) {
-        let Some(credential) = self.stored().map(|s| s.session_token) else {
+        let Some(credential) = self.stored().map(|s| s.credential) else {
             return;
         };
-        let Ok(Some(session)) = self.fetch_profile().await else {
+        let Ok(Some(session)) = self.fetch_profile(&credential).await else {
             return;
         };
         let profile = session.user;
@@ -624,7 +793,19 @@ impl AuthCore {
         // untouched, so a blip never trades a known-good photo for initials.
         let avatar = avatar::resolve(&self.http, &self.dir, profile.image.as_deref(), &held).await;
 
-        let orgs = self.resolve_orgs(access_token, previous.as_ref()).await;
+        let orgs = self
+            .resolve_orgs(&credential, access_token, previous.as_ref())
+            .await;
+
+        // What a self-hosted server has can change under a session: an update,
+        // or a setting. Unanswered, what it last said stands.
+        let features = match &credential.server {
+            Server::SelfHosted { url, .. } => server_check::fetch(url)
+                .await
+                .ok()
+                .map(|found| found.features),
+            Server::Cloud => None,
+        };
 
         // Re-read *after* the network work rather than reusing an earlier load,
         // and after the photo rather than before it: both calls above are round
@@ -643,7 +824,7 @@ impl AuthCore {
             return;
         };
 
-        if current.session_token != credential {
+        if !current.credential.is_same(&credential) {
             return;
         }
 
@@ -668,6 +849,13 @@ impl AuthCore {
                 .and_then(|i| i.active_org_id.clone())
                 .or(session.session.active_organization_id),
         };
+
+        let mut current = current;
+        if let (Server::SelfHosted { features, .. }, Some(found)) =
+            (&mut current.credential.server, features)
+        {
+            *features = found;
+        }
 
         let _ = store::save(
             &self.dir,
@@ -694,7 +882,10 @@ impl AuthCore {
     /// has to sign in on the web often loses their way back, and clicking the
     /// account button again must return them to the *same* approval page —
     /// now with a browser session in hand — instead of stranding a fresh code.
-    pub async fn start_grant(&self) -> Result<PendingGrant, GrantError> {
+    ///
+    /// Only for the same server, though: a code asked of one server means
+    /// nothing at another, so choosing a different one abandons the first.
+    pub async fn start_grant(&self, server: Server) -> Result<PendingGrant, GrantError> {
         let epoch = self.grant_epoch.load(Ordering::SeqCst);
         let _start = self
             .grant_start
@@ -705,14 +896,17 @@ impl AuthCore {
             return Err(GrantError::Cancelled);
         }
         if let Some(existing) = self.pending.lock().ok().and_then(|g| g.clone()) {
-            if !existing.expired() && !existing.cancel.load(Ordering::SeqCst) {
+            if existing.server.is_same(&server)
+                && !existing.expired()
+                && !existing.cancel.load(Ordering::SeqCst)
+            {
                 return Ok(existing);
             }
         }
 
         let res = self
             .http
-            .post(self.url("/device/code"))
+            .post(self.url(&server, "/device/code"))
             .timeout(AUTHED_TIMEOUT)
             .json(&serde_json::json!({ "client_id": CLIENT_ID }))
             .send()
@@ -728,7 +922,10 @@ impl AuthCore {
             .await
             .map_err(|e| GrantError::Start(format!("unreadable response: {e}")))?;
 
+        own_page(&server, &body.verification_uri)?;
+
         let grant = PendingGrant {
+            server,
             device_code: body.device_code,
             user_code: body.user_code,
             verification_uri: body.verification_uri,
@@ -764,10 +961,10 @@ impl AuthCore {
 
     /// One poll, classified. Anything we cannot interpret is `Transient` —
     /// "we do not know" is never the same as "no".
-    pub async fn poll_once(&self, device_code: &str) -> PollOutcome {
+    pub async fn poll_once(&self, server: &Server, device_code: &str) -> PollOutcome {
         let res = self
             .http
-            .post(self.url("/device/token"))
+            .post(self.url(server, "/device/token"))
             .timeout(AUTHED_TIMEOUT)
             .json(&serde_json::json!({
                 "grant_type": DEVICE_GRANT,
@@ -831,7 +1028,7 @@ impl AuthCore {
                 return Err(GrantError::Cancelled);
             }
 
-            let outcome = self.poll_once(&grant.device_code).await;
+            let outcome = self.poll_once(&grant.server, &grant.device_code).await;
             if grant.cancel.load(Ordering::SeqCst) {
                 return Err(GrantError::Cancelled);
             }
@@ -840,7 +1037,17 @@ impl AuthCore {
                     // Captured before the write: a new grant may be a different
                     // person, and this is what lets the avatar cache prune the
                     // previous user's photo and skip a re-fetch for the same.
-                    let previous = self.stored().and_then(|s| s.identity);
+                    let previous = self.stored();
+                    // Moving to another server: what this account has open there
+                    // is closed while its credential is still the one in use. A
+                    // sign-in that was abandoned never gets here.
+                    if previous
+                        .as_ref()
+                        .is_some_and(|s| !s.credential.server.is_same(&grant.server))
+                    {
+                        self.credential_leaving().await;
+                    }
+                    let previous = previous.and_then(|s| s.identity);
                     {
                         let mut slot = self
                             .pending
@@ -853,7 +1060,11 @@ impl AuthCore {
                         {
                             return Err(GrantError::Cancelled);
                         }
-                        self.persist(&token).map_err(GrantError::Start)?;
+                        self.persist(Credential {
+                            server: grant.server.clone(),
+                            token,
+                        })
+                        .map_err(GrantError::Start)?;
                         *slot = None;
                     }
                     // Inline rather than spawned, so the single state broadcast
@@ -899,22 +1110,21 @@ impl AuthCore {
 
     // ---- token ----------------------------------------------------------
 
-    /// A GET carrying the stored session token as a Bearer.
+    /// One request carrying a session token as a Bearer, to the server it is for.
     ///
     /// **This is the only place a response is classified**, so the distinction
     /// the whole module turns on is written once rather than per endpoint:
     /// [`AuthFailure::Rejected`] is the server looking at the credential and
     /// refusing it, [`AuthFailure::Indeterminate`] is us never finding out.
     /// Conflating them is what signs people out for opening a laptop on a plane.
-    async fn authed_get(&self, path: &str) -> Authed<reqwest::Response> {
-        let Some(stored) = self.stored() else {
-            return Err(AuthFailure::NoCredential);
-        };
-
-        let res = match self
-            .http
-            .get(self.url(path))
-            .bearer_auth(&stored.session_token)
+    async fn send_as(
+        &self,
+        as_: &Credential,
+        path: &str,
+        build: impl FnOnce(&reqwest::Client, String) -> reqwest::RequestBuilder,
+    ) -> Authed<reqwest::Response> {
+        let res = match build(&self.http, self.url(&as_.server, path))
+            .bearer_auth(&as_.token)
             .timeout(AUTHED_TIMEOUT)
             .send()
             .await
@@ -945,88 +1155,42 @@ impl AuthCore {
         Ok(res)
     }
 
-    /// [`Self::authed_get`] with a query string, classified by the same rules.
+    /// The stored credential, read once per call: a call uses its server *and*
+    /// its token, and never one from each side of a sign-in.
+    fn credential(&self) -> Authed<Credential> {
+        self.stored()
+            .map(|s| s.credential)
+            .ok_or(AuthFailure::NoCredential)
+    }
+
+    async fn get_as(&self, as_: &Credential, path: &str) -> Authed<reqwest::Response> {
+        self.send_as(as_, path, reqwest::Client::get).await
+    }
+
+    /// A GET with a query string.
     ///
     /// A separate method rather than callers interpolating into `path`, for two
     /// reasons: an id spliced into a URL by hand is a query-injection waiting to
-    /// happen (reqwest percent-encodes here), and `reason` below logs only the
-    /// bare `path`, so a query value can never reach the log line. Both are the
-    /// same instinct as the body never being logged in `authed_post`.
+    /// happen (reqwest percent-encodes here), and a failure's reason names only
+    /// the bare `path`, so a query value can never reach the log line.
     async fn authed_get_query(
         &self,
         path: &str,
         query: &impl Serialize,
     ) -> Authed<reqwest::Response> {
-        let Some(stored) = self.stored() else {
-            return Err(AuthFailure::NoCredential);
-        };
-
-        let res = match self
-            .http
-            .get(self.url(path))
-            .query(query)
-            .bearer_auth(&stored.session_token)
-            .timeout(AUTHED_TIMEOUT)
-            .send()
-            .await
-        {
-            Ok(res) => res,
-            Err(e) => return Err(AuthFailure::indeterminate(redact(&e.to_string()))),
-        };
-
-        let status = res.status();
-        if status == reqwest::StatusCode::UNAUTHORIZED {
-            return Err(AuthFailure::Rejected);
-        }
-        if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
-            return Err(AuthFailure::Indeterminate {
-                retry_after: retry_after(res.headers()),
-                reason: format!("{path} failed: {status}"),
-            });
-        }
-        if !status.is_success() {
-            return Err(AuthFailure::Denied);
-        }
-        Ok(res)
+        self.send_as(&self.credential()?, path, |http, url| {
+            http.get(url).query(query)
+        })
+        .await
     }
 
-    /// The write sibling of [`Self::authed_get`]: a bearer-authenticated POST
-    /// carrying a JSON body, classified by the exact same rules. Split out for
-    /// the same reason — the one place a credential's fate is decided lives once,
-    /// not per endpoint. The body is never logged: it, and any error body coming
-    /// back, are the places a token could plausibly be echoed.
+    /// A POST carrying a JSON body. The body is never logged: it, and any error
+    /// body coming back, are the places a token could plausibly be echoed.
     async fn authed_post(&self, path: &str, body: &impl Serialize) -> Authed<reqwest::Response> {
-        let Some(stored) = self.stored() else {
-            return Err(AuthFailure::NoCredential);
-        };
-
-        let res = match self
-            .http
-            .post(self.url(path))
-            .bearer_auth(&stored.session_token)
-            .json(body)
-            .timeout(AUTHED_TIMEOUT)
-            .send()
-            .await
-        {
-            Ok(res) => res,
-            Err(e) => return Err(AuthFailure::indeterminate(redact(&e.to_string()))),
-        };
-
-        let status = res.status();
-        if status == reqwest::StatusCode::UNAUTHORIZED {
-            return Err(AuthFailure::Rejected);
-        }
-        if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
-            return Err(AuthFailure::Indeterminate {
-                retry_after: retry_after(res.headers()),
-                reason: format!("{path} failed: {status}"),
-            });
-        }
-        if !status.is_success() {
-            return Err(AuthFailure::Denied);
-        }
-        Ok(res)
+        self.send_as(&self.credential()?, path, |http, url| {
+            http.post(url).json(body)
+        })
+        .await
     }
 
     /// `POST /organization/create` — create an organisation server-side and link
@@ -1466,9 +1630,33 @@ impl AuthCore {
         }
     }
 
-    /// Mint a short-TTL access JWT from the stored session token.
-    pub async fn mint_access_token(&self) -> Authed<String> {
-        let res = self.authed_get("/token").await?;
+    /// Mint a short-TTL access JWT from the stored session token, with the
+    /// addresses of the server that will accept it.
+    pub async fn mint_access(&self) -> Authed<Access> {
+        self.mint_as(&self.credential()?).await
+    }
+
+    /// Mint for this credential and no other: `None` once it is not the stored
+    /// one. For work that began under an account and may outlive it — a long
+    /// upload must stop when the person switches, not carry on as someone else.
+    pub async fn mint_for(&self, as_: &Credential) -> Authed<Option<String>> {
+        if !self.stored().is_some_and(|s| s.credential.is_same(as_)) {
+            return Ok(None);
+        }
+        self.mint_as(as_).await.map(|access| Some(access.token))
+    }
+
+    /// Where a credential's server keeps its services.
+    pub fn endpoints(&self, server: &Server) -> Endpoints {
+        let mut endpoints = Endpoints::of(server);
+        if !server.is_self_hosted() {
+            endpoints.auth.clone_from(&self.cloud);
+        }
+        endpoints
+    }
+
+    async fn mint_as(&self, as_: &Credential) -> Authed<Access> {
+        let res = self.get_as(as_, "/token").await?;
 
         #[derive(Deserialize)]
         struct TokenResponse {
@@ -1480,7 +1668,10 @@ impl AuthCore {
             .json()
             .await
             .map_err(|e| AuthFailure::indeterminate(format!("unreadable token: {e}")))?;
-        Ok(body.token)
+        Ok(Access::new(
+            Arc::new(self.endpoints(&as_.server)),
+            body.token,
+        ))
     }
 
     /// Check the stored credential against the server, once.
@@ -1496,8 +1687,8 @@ impl AuthCore {
             return Validation::NoCredential;
         };
 
-        match self.mint_access_token().await {
-            Ok(jwt) => {
+        match self.mint_as(&current.credential).await {
+            Ok(access) => {
                 // Every successful validation refreshes the snapshot, so a name,
                 // photo, or role changed on the web reaches the desktop without
                 // a re-sign-in. It runs only after the credential is confirmed —
@@ -1507,7 +1698,8 @@ impl AuthCore {
                 // The JWT is handed on rather than dropped: it is the only
                 // source of per-organisation roles, and this call already paid
                 // for it.
-                self.refresh_identity(current.identity, Some(jwt)).await;
+                self.refresh_identity(current.identity, Some(access.token))
+                    .await;
                 Validation::Confirmed
             }
             Err(AuthFailure::NoCredential) => Validation::NoCredential,
@@ -1515,8 +1707,23 @@ impl AuthCore {
             // the bearer one last time (the rooms this desktop hosts) goes
             // first; then the credential.
             Err(AuthFailure::Rejected) => {
-                self.credential_rejected().await;
-                let _ = self.clear_session();
+                //
+                // Only the credential that was refused, though. A sign-in, or
+                // the CLI, may have replaced it while this was in flight, and
+                // the answer says nothing about that one: it is asked again.
+                let still_stored = |core: &Self| {
+                    core.stored()
+                        .is_some_and(|s| s.credential.is_same(&current.credential))
+                };
+                if !still_stored(self) {
+                    return Validation::Indeterminate { retry_after: None };
+                }
+                self.credential_leaving().await;
+                let _guard = self.file_guard();
+                if !still_stored(self) {
+                    return Validation::Indeterminate { retry_after: None };
+                }
+                let _ = store::clear(&self.dir);
                 Validation::Rejected
             }
             Err(AuthFailure::Denied) => Validation::Denied,
@@ -1590,7 +1797,7 @@ impl AuthCore {
             avatar::discard(identity.avatar_path.as_deref());
         }
         let _ = store::clear(&self.dir);
-        stored.map(|s| RevocationTicket(s.session_token))
+        stored.map(|s| RevocationTicket(s.credential))
     }
 
     /// Tell the server the session is over. Best-effort, fired **once**.
@@ -1605,8 +1812,8 @@ impl AuthCore {
     pub async fn revoke(&self, ticket: RevocationTicket) -> bool {
         let res = self
             .http
-            .post(self.url("/sign-out"))
-            .bearer_auth(&ticket.0)
+            .post(self.url(&ticket.0.server, "/sign-out"))
+            .bearer_auth(&ticket.0.token)
             .json(&serde_json::json!({}))
             .timeout(AUTHED_TIMEOUT)
             .send()
@@ -1622,6 +1829,25 @@ impl AuthCore {
             Err(_) => false,
         }
     }
+}
+
+/// The approval page is the server's own, over the web.
+///
+/// The address comes off the wire and is about to be opened in a browser where
+/// the person may be signed in to all sorts of things. For a self-hosted
+/// server it must be the server they chose; a server whose `APP_URL` was left
+/// at its default would otherwise send them to their own computer.
+fn own_page(server: &Server, page: &str) -> Result<(), GrantError> {
+    let foreign = || GrantError::ForeignPage {
+        server: server.label(),
+        page: atlas_endpoints::host_label(page),
+    };
+    let parsed = url::Url::parse(page).map_err(|_| foreign())?;
+    let own = match server {
+        Server::Cloud => matches!(parsed.scheme(), "http" | "https"),
+        Server::SelfHosted { url, .. } => parsed.origin().ascii_serialization() == *url,
+    };
+    own.then_some(()).ok_or_else(foreign)
 }
 
 /// `Retry-After` as delta-seconds.

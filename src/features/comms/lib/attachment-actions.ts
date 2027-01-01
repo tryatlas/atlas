@@ -4,6 +4,7 @@ import { copyText } from "@/lib/clipboard";
 import { comms } from "./comms-api";
 import { useCommsStore } from "../stores/comms-store";
 import type { ChatAttachment } from "../types";
+import { useAuthStore } from "@/features/auth/stores/auth-store";
 
 /** Save an attachment wherever the user wants it. */
 export async function saveAttachment(
@@ -31,7 +32,8 @@ export async function saveAttachment(
  */
 export async function copyAttachmentLink(attachment: ChatAttachment): Promise<void> {
   try {
-    const base = await comms.baseUrl();
+    const base = useAuthStore.getState().server?.chatUrl;
+    if (!base) throw new Error("signed out");
     const org = useCommsStore.getState().connection.orgId;
     const url = `${base}/files/${attachment.id}${org ? `?org=${org}` : ""}`;
     await copyText(url);

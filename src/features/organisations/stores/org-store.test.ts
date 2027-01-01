@@ -13,7 +13,10 @@ vi.mock("@/features/app/stores/app-store", () => ({
 vi.mock("@/features/projects/stores/project-store", () => ({
   useProjectStore: { getState: () => ({ projects: [], actions: {} }) },
 }));
-vi.mock("../lib/org-telemetry", () => ({ syncOrgTelemetry: () => {} }));
+const attributed: (string | null)[] = [];
+vi.mock("../lib/org-telemetry", () => ({
+  syncOrgTelemetry: (id: string | null) => attributed.push(id),
+}));
 vi.mock("@/features/auth/lib/auth-api", () => ({ auth: {} }));
 vi.mock("@/features/auth/stores/auth-store", () => ({
   useAuthStore: { getState: () => ({ snapshot: { status: "signed-out" }, actions: {} }) },
@@ -42,7 +45,7 @@ describe("mergeServerOrgs — reconciling names of already-linked orgs", () => {
   it("takes a renamed server org's name onto the linked local row and persists", () => {
     useOrgStore.setState({ organisations: [linked()] });
 
-    useOrgStore.getState().actions.mergeServerOrgs([server("Acme Corp")]);
+    useOrgStore.getState().actions.mergeServerOrgs([server("Acme Corp")], null);
 
     const [org] = useOrgStore.getState().organisations;
     expect(org.name).toBe("Acme Corp");
@@ -58,7 +61,7 @@ describe("mergeServerOrgs — reconciling names of already-linked orgs", () => {
     const before = [linked()];
     useOrgStore.setState({ organisations: before });
 
-    useOrgStore.getState().actions.mergeServerOrgs([server("Acme")]);
+    useOrgStore.getState().actions.mergeServerOrgs([server("Acme")], null);
 
     expect(useOrgStore.getState().organisations).toBe(before);
     expect(scheduleAppStateSave).not.toHaveBeenCalled();
@@ -70,7 +73,7 @@ describe("mergeServerOrgs — reconciling names of already-linked orgs", () => {
 
     useOrgStore
       .getState()
-      .actions.mergeServerOrgs([server("Acme Renamed"), server("Beta", "srv-2")]);
+      .actions.mergeServerOrgs([server("Acme Renamed"), server("Beta", "srv-2")], null);
 
     const orgs = useOrgStore.getState().organisations;
     expect(orgs.map((o) => o.name)).toEqual(["Acme Renamed", "Scratch", "Beta"]);
@@ -80,7 +83,7 @@ describe("mergeServerOrgs — reconciling names of already-linked orgs", () => {
   it("keeps the active org pointer when the active org is renamed", () => {
     useOrgStore.setState({ organisations: [linked()], activeOrganisationId: "local-1" });
 
-    useOrgStore.getState().actions.mergeServerOrgs([server("Acme Corp")]);
+    useOrgStore.getState().actions.mergeServerOrgs([server("Acme Corp")], null);
 
     expect(useOrgStore.getState().activeOrganisationId).toBe("local-1");
   });
@@ -108,5 +111,57 @@ describe("unlinkOrg — after leaving the only org", () => {
 
     expect(useOrgStore.getState().organisations).toBe(before);
     expect(scheduleAppStateSave).not.toHaveBeenCalled();
+  });
+});
+
+describe("organisations on more than one server", () => {
+  const HOME = "http://localhost:8000";
+  const merge = (orgs: ReturnType<typeof server>[], on: string | null) =>
+    useOrgStore.getState().actions.mergeServerOrgs(orgs, on);
+
+  it("keeps two servers' organisations apart, though they share an id", () => {
+    useOrgStore.setState({ organisations: [linked()] });
+    merge([server("Home Lab")], HOME);
+
+    const orgs = useOrgStore.getState().organisations;
+    expect(orgs.map((o) => [o.name, o.server ?? null, o.remoteId])).toEqual([
+      ["Acme", null, "srv-1"],
+      ["Home Lab", HOME, "srv-1"],
+    ]);
+    // And each is still found by its own server the next time.
+    merge([server("Home Lab 2")], HOME);
+    merge([server("Acme 2")], null);
+    expect(useOrgStore.getState().organisations.map((o) => o.name)).toEqual([
+      "Acme 2",
+      "Home Lab 2",
+    ]);
+  });
+
+  it("adopts a same-named local organisation for Atlas Cloud, never for another server", () => {
+    const local: Org = { id: "local-2", name: "Acme", slug: "acme", syncEnabled: false };
+    useOrgStore.setState({ organisations: [local] });
+    merge([server("Acme")], HOME);
+    expect(useOrgStore.getState().organisations[0]).toEqual(local);
+    expect(useOrgStore.getState().organisations).toHaveLength(2);
+
+    merge([server("Acme", "srv-9")], null);
+    expect(useOrgStore.getState().organisations[0]).toMatchObject({
+      id: "local-2",
+      remoteId: "srv-9",
+    });
+  });
+
+  it("forgets the server with the link", () => {
+    useOrgStore.setState({ organisations: [linked({ server: HOME })] });
+    useOrgStore.getState().actions.unlinkOrg("local-1");
+    expect(useOrgStore.getState().organisations[0].server).toBeUndefined();
+  });
+
+  it("tells analytics nothing of an organisation on somebody's own server", () => {
+    useOrgStore.setState({ organisations: [linked(), linked({ id: "local-3", server: HOME })] });
+    attributed.length = 0;
+    useOrgStore.getState().actions.setActiveOrganisation("local-3");
+    useOrgStore.getState().actions.setActiveOrganisation("local-1");
+    expect(attributed).toEqual([null, "local-1"]);
   });
 });

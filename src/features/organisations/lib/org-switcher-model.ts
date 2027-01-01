@@ -5,7 +5,8 @@
  * containers do.
  */
 
-import { isSyncedOrg, type Organisation } from "../types";
+import { serverName } from "@/features/auth/lib/server-name";
+import { isSyncedOrg, serverUrlOf, type Organisation } from "../types";
 
 export type OrgAccess = { ok: true } | { ok: false; reason: string };
 
@@ -31,17 +32,50 @@ export function orgInitials(name: string): string {
  *
  * `memberOrgIds` is the server orgs THIS account belongs to; `null` = signed
  * out OR never listed on this machine.
+ *
+ * An org on ANOTHER server is open when this device holds an account there
+ * (`held`): opening it changes to that account. Its membership is that
+ * server's to answer, so it is not guessed at here.
  */
 export function orgAccess(
   org: Organisation,
-  { signedIn, memberOrgIds }: { signedIn: boolean; memberOrgIds: ReadonlySet<string> | null },
+  {
+    signedIn,
+    memberOrgIds,
+    server = null,
+    held = [],
+  }: {
+    signedIn: boolean;
+    memberOrgIds: ReadonlySet<string> | null;
+    /** The address of the server signed in to; `null` for Atlas Cloud. */
+    server?: string | null;
+    /** The addresses of the other servers with an account here. */
+    held?: readonly (string | null)[];
+  },
 ): OrgAccess {
   if (!isSyncedOrg(org)) return { ok: true };
-  if (!signedIn) return { ok: false, reason: "Sign in to open this synced organization" };
+  const home = serverUrlOf(org);
+  if (!signedIn || home !== server) {
+    if (held.includes(home)) return { ok: true };
+    return {
+      ok: false,
+      reason: home
+        ? `Sign in to ${serverName(home)} to open this organization`
+        : signedIn
+          ? "Sign in to Atlas Cloud to open this organization"
+          : "Sign in to open this synced organization",
+    };
+  }
   if (memberOrgIds && !memberOrgIds.has(org.remoteId)) {
     return { ok: false, reason: "This account isn't a member of this organization" };
   }
   return { ok: true };
+}
+
+/** Whether the organisations are on more than one server, so a row has to say
+ *  which is whose. */
+export function onSeveralServers(orgs: readonly Organisation[]): boolean {
+  return new Set(orgs.filter(isSyncedOrg).map(serverUrlOf)).size > 1;
 }
 
 /** The orgs a query keeps. Name AND slug: two orgs can share a display name,
@@ -56,9 +90,6 @@ export function filterOrgs<T extends Pick<Organisation, "name" | "slug">>(
 }
 
 // ── Create organisation ─────────────────────────────────────────────────────
-
-/** The web origin an org handle lives under — shown as the static prefix. */
-export const HANDLE_PREFIX = "app.tryatlas.cc/";
 
 /** Don't probe the server until the handle is at least this long. Keeps the
  *  first keystroke or two from spending the shared 100-req/60s auth budget. */

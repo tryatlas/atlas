@@ -1029,7 +1029,6 @@ export interface CommsResponses {
   comms_ready: Unit;
   comms_status: ConnectionInfo;
   comms_snapshot: CommsSnapshot;
-  comms_base_url: string;
   comms_reconnect: Unit;
   comms_disconnect: Unit;
   comms_open_conversation: ConversationWindow;
@@ -1094,7 +1093,6 @@ export const commsHandlers: TypedHandlers<CommsResponses> = {
     online: ONLINE,
     calls: [...calls.values()],
   }),
-  comms_base_url: (): string => "https://chat.acme.dev",
 
   comms_reconnect: (): null => {
     connection = { ...connection, state: "open", reason: null, epoch: connection.epoch + 1 };

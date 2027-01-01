@@ -48,6 +48,26 @@ describe("orgAccess", () => {
   });
 });
 
+describe("orgAccess — an organisation on another server", () => {
+  const home: Organisation = { ...synced, server: "http://localhost:8000" };
+  const onCloud = { signedIn: true, memberOrgIds: new Set(["other"]), server: null };
+
+  it("opens it when an account there is held", () => {
+    expect(orgAccess(home, { ...onCloud, held: ["http://localhost:8000"] })).toEqual({ ok: true });
+  });
+
+  it("says where to sign in when none is", () => {
+    expect(orgAccess(home, onCloud)).toEqual({
+      ok: false,
+      reason: "Sign in to localhost:8000 to open this organization",
+    });
+    expect(orgAccess(synced, { ...onCloud, server: "http://localhost:8000" })).toEqual({
+      ok: false,
+      reason: "Sign in to Atlas Cloud to open this organization",
+    });
+  });
+});
+
 describe("filterOrgs", () => {
   const orgs = [local, synced];
   it("keeps everything for a blank query", () => {

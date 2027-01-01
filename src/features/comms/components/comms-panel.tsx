@@ -22,6 +22,7 @@ import {
   CommsTabsView,
   type CommsTabKind,
 } from "./views/comms-panel-view";
+import { useActiveRemoteOrgId } from "@/features/organisations/lib/org-server";
 
 /**
  * Team chat, a surface tab and a destination (⌘⇧C, ADR-0024).
@@ -63,7 +64,8 @@ export function CommsPanel({ split = false }: { split?: boolean } = {}) {
   const organisations = useOrgStore((s) => s.organisations);
   const activeOrganisationId = useOrgStore((s) => s.activeOrganisationId);
   const activeOrg = organisations.find((o) => o.id === activeOrganisationId) ?? null;
-  const connected = !!(activeOrg?.syncEnabled && activeOrg?.remoteId);
+  const activeRemoteId = useActiveRemoteOrgId();
+  const connected = !!(activeOrg?.syncEnabled && activeRemoteId);
 
   // Chat sends user ids and nothing else, so every name, avatar and resolved
   // mention comes from the org roster. It is keyed by the SERVER org id — and
@@ -71,7 +73,7 @@ export function CommsPanel({ split = false }: { split?: boolean } = {}) {
   // retarget (boot reconciliation fixing a clobbered active org) changes
   // `connection.orgId` without touching the org store, and keying off the
   // stale id kept the previous org's names on screen forever.
-  const remoteId = connection.orgId || activeOrg?.remoteId;
+  const remoteId = connection.orgId || activeRemoteId;
   const signedIn = useAuthStore((s) => s.snapshot).status === "signed-in";
   const rosterByOrg = useMembersStore((s) => s.byOrg);
   const { load: loadMembers } = useMembersStore((s) => s.actions);

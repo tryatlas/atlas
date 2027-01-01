@@ -1,19 +1,28 @@
-import { useEffect, useState } from "react";
-import { Check, Copy, MonitorSmartphone } from "lucide-react";
-import {
-  Button,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-  Icon,
-  Spinner,
-} from "@tryatlas/design";
+import { Button, Callout, Dialog, DialogContent } from "@tryatlas/design";
+import type { ServerChoice, UnencryptedServer } from "../../lib/server-name";
+import { ConnectArrival, type Arrival } from "./connect-arrival";
+import { ConnectChoice, type ChoiceChange } from "./connect-choice";
+import { ConnectCode, type DeviceCode } from "./connect-code";
+import { ConnectScreen } from "./connect-screen";
+import { ConnectServerCheck } from "./connect-server-check";
 
-export interface DeviceCode {
-  userCode: string;
-  verificationUri: string;
-}
+/** What the dialog is showing: one of these at a time. Its `server` is an
+ *  address, or `null` for Atlas Cloud. */
+export type ConnectDialogScreen =
+  /** Which server, while that is still the question. `recent` is the
+   *  self-hosted addresses signed in at before, newest first. */
+  | {
+      kind: "choice";
+      choice: ServerChoice;
+      recent: readonly string[];
+      /** Where Atlas Cloud's web app is, to say under its option. */
+      cloudHost: string;
+      checking: boolean;
+    }
+  | { kind: "unencrypted"; server: UnencryptedServer }
+  | { kind: "code"; code: DeviceCode | null; server: string | null; starting: boolean }
+  | { kind: "error"; message: string }
+  | { kind: "arrival"; arrival: Arrival; server: string | null };
 
 /**
  * The connecting dialog.
@@ -27,6 +36,16 @@ export interface DeviceCode {
  * which grant to approve — and the user reading it across is what guarantees
  * the approved grant is this one.
  *
+ * Before it, the choice of server: Atlas Cloud, or one somebody runs
+ * themselves, by its address. It is asked every time and nothing is contacted
+ * until Continue; an address used before is filled in, not used.
+ * A server reached over plain http is shown with what it has and a warning,
+ * and is signed in to only from there.
+ *
+ * After it, who signed in. When the organisation on screen is kept on this
+ * computer and the account has one of its own, the dialog offers the move:
+ * nothing in a local organisation syncs, and nothing else says so.
+ *
  * So: the code up front, one button that copies it and says so, and the waiting
  * state underneath. No corner close: Escape, a click outside and the footer
  * button are the ways out, and all of them abandon the grant.
@@ -34,125 +53,93 @@ export interface DeviceCode {
 export function ConnectDialogView({
   open,
   onOpenChange,
-  done,
-  error,
-  code,
-  starting,
+  screen,
+  onChoice,
+  onContinue,
+  onOpenSetup,
+  onBack,
   onCopy,
+  onOpenPage,
+  onSwitchOrg,
   onRetry,
   onCancel,
   onClose,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Signed in: the grant was approved. */
-  done: boolean;
-  error: string | null;
-  /** The grant's code, once one is running. */
-  code: DeviceCode | null;
-  starting: boolean;
+  screen: ConnectDialogScreen;
+  onChoice: (change: ChoiceChange) => void;
+  onContinue: () => void;
+  onOpenSetup: (url: string) => void;
+  /** Back to the choice of server. */
+  onBack: () => void;
   /** Copies the code; resolves whether it landed. */
   onCopy: () => Promise<boolean>;
+  /** Open the approval page again. */
+  onOpenPage: () => void;
+  /** Take the organisation on offer. */
+  onSwitchOrg: () => void;
   onRetry: () => void;
   onCancel: () => void;
   onClose: () => void;
 }) {
-  const [copied, setCopied] = useState(false);
-
-  // Revert the button to "Copy" a moment after a copy, so a user who returns to
-  // this dialog to copy again is not looking at a tick that says it is done.
-  useEffect(() => {
-    if (!copied) return;
-    const t = setTimeout(() => setCopied(false), 2000);
-    return () => clearTimeout(t);
-  }, [copied]);
-
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent showCloseButton={false} data-connect-dialog="" className="gap-0 p-0">
-        <div className="flex items-start gap-2.5 border-b border-border px-4 py-3">
-          <Icon icon={MonitorSmartphone} size="lg" className="mt-0.5 text-muted-foreground" />
-          <div>
-            <DialogTitle>Connect your Atlas account</DialogTitle>
-            <DialogDescription className="mt-0.5">
-              Approve this device in your browser to finish.
-            </DialogDescription>
-          </div>
-        </div>
-
-        <div className="p-4">
-          {done ? (
-            <div className="flex items-center gap-2 px-1 py-5 text-xs text-secondary-foreground">
-              <Icon icon={Check} size="md" className="text-success" />
-              Connected.
-            </div>
-          ) : error ? (
-            <div className="flex flex-col items-start gap-3 px-1 py-4">
-              <p className="text-xs text-error">{error}</p>
-              <Button variant="outline" size="sm" onClick={onRetry}>
-                Try again
-              </Button>
-            </div>
-          ) : (
-            <>
-              {code ? (
-                <>
-                  {/* `select-all` so a click-drag grabs the whole code and
-                      nothing else — the clipboard button is the fast path,
-                      not the only one, and it can be refused by the OS. */}
-                  <div className="flex flex-col items-center gap-3 rounded-md border border-border bg-background px-3 py-4">
-                    <p className="select-all text-center font-mono text-2xl tracking-widest text-foreground">
-                      {code.userCode}
-                    </p>
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      onClick={() => {
-                        void onCopy().then((ok) => ok && setCopied(true));
-                      }}
-                    >
-                      {copied ? (
-                        <>
-                          <Icon icon={Check} size="sm" className="text-success" />
-                          Copied
-                        </>
-                      ) : (
-                        <>
-                          <Icon icon={Copy} size="sm" />
-                          Copy code
-                        </>
-                      )}
-                    </Button>
-                  </div>
-
-                  {/* "Approve" is the literal button label on the web page.
-                      Naming it means the instruction ends at something the
-                      user can point at rather than at a step they have to
-                      recognise — and it has to be changed here whenever it
-                      changes there. */}
-                  <p className="mt-3 px-1 text-xs leading-relaxed text-muted-foreground">
-                    Paste this at{" "}
-                    <span className="font-mono text-secondary-foreground">
-                      {code.verificationUri}
-                    </span>
-                    , which just opened in your browser, then press Approve.
-                  </p>
-                </>
-              ) : null}
-
-              <div className="flex items-center gap-2 px-1 pt-4 text-xs text-secondary-foreground">
-                <Spinner size="md" label="" />
-                {starting ? "Starting…" : "Waiting for you to approve in the browser…"}
-              </div>
-            </>
-          )}
-        </div>
-
-        <div className="flex justify-end gap-2 border-t border-border px-4 py-2.5">
-          <Button variant="ghost" size="sm" onClick={done ? onClose : onCancel}>
-            {done ? "Close" : "Cancel"}
-          </Button>
-        </div>
+        {screen.kind === "choice" ? (
+          <ConnectChoice
+            choice={screen.choice}
+            recent={screen.recent}
+            cloudHost={screen.cloudHost}
+            checking={screen.checking}
+            onChoice={onChoice}
+            onContinue={onContinue}
+            onOpenSetup={onOpenSetup}
+            onCancel={onCancel}
+          />
+        ) : screen.kind === "unencrypted" ? (
+          <ConnectServerCheck
+            server={screen.server}
+            onContinue={onContinue}
+            onBack={onBack}
+            onCancel={onCancel}
+          />
+        ) : screen.kind === "code" ? (
+          <ConnectCode
+            code={screen.code}
+            server={screen.server}
+            starting={screen.starting}
+            onCopy={onCopy}
+            onOpenPage={onOpenPage}
+            onBack={onBack}
+            onCancel={onCancel}
+          />
+        ) : screen.kind === "error" ? (
+          <ConnectScreen
+            description="The sign-in did not finish."
+            footer={
+              <>
+                <Button variant="ghost" size="sm" onClick={onCancel}>
+                  Cancel
+                </Button>
+                <Button size="sm" onClick={onRetry}>
+                  Try again
+                </Button>
+              </>
+            }
+          >
+            <Callout tone="error" role="alert">
+              {screen.message}
+            </Callout>
+          </ConnectScreen>
+        ) : (
+          <ConnectArrival
+            arrival={screen.arrival}
+            server={screen.server}
+            onSwitchOrg={onSwitchOrg}
+            onClose={onClose}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );

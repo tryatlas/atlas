@@ -8,6 +8,7 @@ description = "The desktop half of Universal RC: the room's REST doors, the host
 name = "atlas_remote_control"
 
 [dependencies]
+atlas-endpoints = { path = "../atlas-endpoints" }
 # The bearer seam and the socket handshake are the artifacts crate's, reused
 # rather than restated: one `TokenSource`, one `atlas.v1, atlas.ticket.<jwt>`
 # offer, one ingest-base ladder (`ATLAS_INGEST_URL`).

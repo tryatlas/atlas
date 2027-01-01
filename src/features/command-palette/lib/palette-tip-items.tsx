@@ -8,6 +8,7 @@ import { useTipsStore } from "@/features/tips/stores/tips-store";
 import { replayAllTips } from "@/features/tips/lib/replay-tips";
 import type { CommandPaletteActionItem, CommandPaletteSubmenuItem } from "./command-palette-logic";
 import { Icon } from "@tryatlas/design";
+import { hasServerFeature } from "@/features/auth/lib/server-features";
 
 export function paletteTipItems(): {
   showTipItem: CommandPaletteSubmenuItem;
@@ -26,14 +27,16 @@ export function paletteTipItems(): {
       {
         value: "tips",
         label: "Show tip",
-        items: REPLAYABLE_TIPS.map((tip) => ({
-          kind: "action" as const,
-          value: `tip:${tip.id}`,
-          title: tip.steps[0]?.title ?? tip.id,
-          searchTerms: tip.steps.flatMap((s) => [s.title, s.body]),
-          icon: <Icon icon={Lightbulb} size="lg" />,
-          run: () => showByName(tip.id),
-        })),
+        items: REPLAYABLE_TIPS.filter((tip) => !tip.feature || hasServerFeature(tip.feature)).map(
+          (tip) => ({
+            kind: "action" as const,
+            value: `tip:${tip.id}`,
+            title: tip.steps[0]?.title ?? tip.id,
+            searchTerms: tip.steps.flatMap((s) => [s.title, s.body]),
+            icon: <Icon icon={Lightbulb} size="lg" />,
+            run: () => showByName(tip.id),
+          }),
+        ),
       },
     ],
   };

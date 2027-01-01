@@ -73,6 +73,12 @@ you signed in are re-attributed to your account. That is retroactive, it is what
 "merge" means, and it is stated here rather than buried because the previous version
 of this document promised the opposite.
 
+**Signed in to a self-hosted server**, none of that happens. The account is not
+Atlas's: its id, email, name and organisations are never sent, usage is reported
+under the device identity exactly as when signed out, the active Organization is
+left off every event, sign-in and sign-out are not counted, and feedback goes
+anonymously.
+
 Signing out reverts to the device identity. It does not un-merge anything.
 
 Two things still hold:
@@ -100,7 +106,8 @@ Every event carries these, and nothing else implicitly:
 | `atlas_org_kind` | `cloud` (the org is synced) or `local` (it exists only on this machine) |
 
 **Organization scoping.** Every event is attributed to the Organization you are
-working in, so usage can be read per tenant rather than as one global stream.
+working in, so usage can be read per tenant rather than as one global stream
+(an Organization on a self-hosted server excepted: its events carry none).
 That includes **local-only orgs and events sent while signed out** — the active
 Organization is a local fact, not an account one. The id that travels is always
 the _local_ id: a random UUID this install minted, meaningless to anyone else.
