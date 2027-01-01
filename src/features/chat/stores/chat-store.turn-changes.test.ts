@@ -71,7 +71,8 @@ function playTurn(calls: ToolCall[]) {
   closeTurn();
 }
 
-const size = (c: { added: number; removed: number }) => `+${c.added} −${c.removed}`;
+const size = (c: { added: number | null; removed: number | null }) =>
+  `+${c.added ?? 0} −${c.removed ?? 0}`;
 
 /** The timeline's line for each of the turn's tool calls. */
 function timelineLines(): MarkerRow[] {
@@ -500,7 +501,15 @@ describe("the turn card's counts, as the deltas arrive", () => {
 
 describe("every view agrees with the one reading", () => {
   const pathKey = (path: string) => toRepoRelative(path, REPO);
-  const sum = (files: readonly { added: number; removed: number }[]) => size(sumStats(files));
+  const sum = (files: readonly { added: number | null; removed: number | null }[]) =>
+    size(
+      sumStats(
+        files.map((file) => ({
+          ...file,
+          hasCounts: file.added !== null && file.removed !== null,
+        })),
+      ),
+    );
 
   /** Fixtures where one file is touched by more than one call, so the two
    *  ways calls combine (`TurnFoldOptions.combine`) give different answers:
@@ -561,7 +570,7 @@ describe("every view agrees with the one reading", () => {
     });
 
     it("the card and the viewer count the same, unless several calls touched a file", () => {
-      const counts = (files: { path: string; added: number; removed: number }[]) =>
+      const counts = (files: { path: string; added: number | null; removed: number | null }[]) =>
         files.map((f) => `${f.path} ${size(f)}`);
       const viewer = viewerFiles();
       const card = cardFiles().filter((f) => viewer.some((v) => v.path === f.path));

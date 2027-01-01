@@ -192,8 +192,8 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
           <span className="truncate">
             {files.length} changed file{files.length === 1 ? "" : "s"}
           </span>
-          {(total.added > 0 || total.removed > 0) && (
-            <DiffCounts added={total.added} removed={total.removed} className="text-xs" />
+          {total.hasCounts && ((total.added ?? 0) > 0 || (total.removed ?? 0) > 0) && (
+            <DiffCounts added={total.added ?? 0} removed={total.removed ?? 0} className="text-xs" />
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1">
@@ -268,12 +268,14 @@ function GroupHeader({ group }: { group: CardGroup }) {
           )}
         </span>
       )}
-      <DiffCounts
-        added={group.stat.added}
-        removed={group.stat.removed}
-        layout="aligned"
-        className="ml-auto text-2xs"
-      />
+      {group.stat.hasCounts && (
+        <DiffCounts
+          added={group.stat.added ?? 0}
+          removed={group.stat.removed ?? 0}
+          layout="aligned"
+          className="ml-auto text-2xs"
+        />
+      )}
     </div>
   );
 }
@@ -414,10 +416,10 @@ function TreeRow({
         <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground group-hover:text-foreground">
           {node.name}
         </span>
-        {(node.stat.added > 0 || node.stat.removed > 0) && (
+        {node.stat.hasCounts && ((node.stat.added ?? 0) > 0 || (node.stat.removed ?? 0) > 0) && (
           <DiffCounts
-            added={node.stat.added}
-            removed={node.stat.removed}
+            added={node.stat.added ?? 0}
+            removed={node.stat.removed ?? 0}
             layout="aligned"
             className="ml-auto text-2xs"
           />
@@ -441,12 +443,14 @@ function TreeRow({
       <span className="flex min-w-0 font-mono text-xs text-secondary-foreground group-hover:text-foreground">
         <MiddleTruncate value={node.name} />
       </span>
-      <DiffCounts
-        added={file.added}
-        removed={file.removed}
-        layout="aligned"
-        className="ml-auto text-2xs"
-      />
+      {file.hasCounts && (
+        <DiffCounts
+          added={file.added ?? 0}
+          removed={file.removed ?? 0}
+          layout="aligned"
+          className="ml-auto text-2xs"
+        />
+      )}
     </button>
   );
 }

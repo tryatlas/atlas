@@ -88,8 +88,8 @@ describe("changedFilesByRoot", () => {
       roots,
     );
     expect(groups.map((g) => [g.label, g.files.map((f) => f.path), g.stat])).toEqual([
-      ["app", ["src/a.ts"], { added: 2, removed: 1 }],
-      ["docs", ["guide/x.mdx"], { added: 3, removed: 0 }],
+      ["app", ["src/a.ts"], { added: 2, removed: 1, hasCounts: true }],
+      ["docs", ["guide/x.mdx"], { added: 3, removed: 0, hasCounts: true }],
     ]);
     expect(groups[1].files[0].source).toBe("/u/docs/guide/x.mdx");
   });
