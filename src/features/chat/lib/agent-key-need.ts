@@ -102,6 +102,13 @@ const NEEDS: ProviderNeed[] = [
     phrases: ["uberllm api key"],
   },
   {
+    provider: "fluence",
+    label: "Fluence",
+    consoleHint: "inference.fluence.cloud",
+    envVars: ["FLUENCE_API_KEY"],
+    phrases: ["fluence api key"],
+  },
+  {
     provider: "trustedrouter",
     label: "TrustedRouter",
     consoleHint: "trustedrouter.com",
