@@ -17,6 +17,16 @@ describe("plainTerminalText", () => {
     expect(plainTerminalText("12345\rab")).toBe("ab345");
   });
 
+  it("clears the rest of the line on an erase-to-end before a redraw", () => {
+    // A progress line redrawn with `\r`, erase to the end, then the new state.
+    expect(plainTerminalText("Building [====>    ] 3/10: serde\r\x1b[K   Compiling tokio")).toBe(
+      "   Compiling tokio",
+    );
+    expect(plainTerminalText("fetching 100%\r\x1b[0Kdone\nnext")).toBe("done\nnext");
+    // Mid-line, it keeps what is left of the cursor.
+    expect(plainTerminalText("abcdef\rab\x1b[Kc")).toBe("abc");
+  });
+
   it("treats CRLF as a line end, not an overwrite", () => {
     expect(plainTerminalText("one\r\ntwo\r\n")).toBe("one\ntwo\n");
   });
