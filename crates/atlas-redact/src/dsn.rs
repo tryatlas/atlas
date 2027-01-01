@@ -59,7 +59,7 @@ fn shapes() -> &'static [Shape] {
             },
             Shape {
                 pattern: Regex::new(
-                    r#"(?i)\b[a-z][a-z0-9 _-]*=(?:\{[^}]*\}|"[^"]*"|'[^']*'|[^=;"'\s]+)(?:;[a-z][a-z0-9 _-]*=(?:\{[^}]*\}|"[^"]*"|'[^']*'|[^=;"'\s]+)){2,}"#,
+                    r#"(?i)\b[a-z][a-z0-9 _-]*=(?:\{[^}]*\}|"[^"]*"|'[^']*'|[^=;"'\s]+)(?:;\s*[a-z][a-z0-9 _-]*=(?:\{[^}]*\}|"[^"]*"|'[^']*'|[^=;"'\s]+)){2,}"#,
                 )
                 .expect("static pattern"),
                 corroborates: |candidate| {
@@ -100,7 +100,7 @@ fn semicolon_user() -> &'static Regex {
 fn password_assignment() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r#"(?i)(?:^|[?&;\s])(?:password|pwd)=("[^"]*"|'[^']*'|[^&;\s"']+)"#)
+        Regex::new(r#"(?i)(?:^|[?&;\s])(?:password|pwd)=(\{[^}]*\}|"[^"]*"|'[^']*'|[^&;\s"']+)"#)
             .expect("static pattern")
     })
 }
@@ -229,6 +229,26 @@ mod tests {
             spans("Server=db;User Id=app;Password=hunter2;Encrypt=true"),
             vec!["Server=db;User Id=app;Password=hunter2;Encrypt=true"]
         );
+    }
+
+    #[test]
+    fn a_semicolon_connection_string_with_spaces_after_semicolons_is_flagged_whole() {
+        assert_eq!(
+            spans("Server=db.internal; User Id=app; Password=hunter2; Encrypt=true"),
+            vec!["Server=db.internal; User Id=app; Password=hunter2; Encrypt=true"]
+        );
+    }
+
+    #[test]
+    fn a_brace_quoted_password_in_a_semicolon_dsn_is_redacted_whole() {
+        let dsn = "Server=db;User Id=app;Password={my;secret word};Encrypt=true";
+        assert_eq!(spans(dsn), vec![dsn]);
+
+        let value_spans: Vec<&str> = detect_password_values(dsn)
+            .into_iter()
+            .map(|r| &dsn[r.start..r.end])
+            .collect();
+        assert_eq!(value_spans, vec!["{my;secret word}"]);
     }
 
     #[test]
