@@ -34,6 +34,15 @@ function openFileChip(chip: HTMLElement): void {
     .catch(() => {});
 }
 
+/** Decode a `#fragment` id, falling back to the raw string on malformed `%` escapes. */
+function decodeFragment(fragment: string): string {
+  try {
+    return decodeURIComponent(fragment);
+  } catch {
+    return fragment;
+  }
+}
+
 /** Handle a click inside rendered markdown. True when it was taken. */
 export function onMarkdownClick(e: MouseEvent): boolean {
   const chip = fileChipAt(e.target);
@@ -77,7 +86,7 @@ export function onMarkdownClick(e: MouseEvent): boolean {
     e.preventDefault();
     const raw = written;
     if (raw.startsWith("#") && raw.length > 1) {
-      document.getElementById(decodeURIComponent(raw.slice(1)))?.scrollIntoView({ block: "start" });
+      document.getElementById(decodeFragment(raw.slice(1)))?.scrollIntoView({ block: "start" });
     } else if (/^mailto:/i.test(raw)) {
       void import("@tauri-apps/plugin-opener").then((m) => m.openUrl(raw)).catch(() => {});
     }
