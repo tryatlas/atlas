@@ -4,7 +4,32 @@
 // Northwind, not the default scenario: its history rows reopen with their
 // recorded transcripts (the default scenario's resume without history).
 
-import { composer, expect, openScenario, sidebar, test } from "./fixtures";
+import { composer, expect, mod, openScenario, sidebar, test } from "./fixtures";
+
+test("an open chat offers an agent added in Settings", async ({ page }) => {
+  await openScenario(page, "default");
+  const picker = page.getByTitle(/pick an agent and model/);
+  const agents = page.getByRole("toolbar", { name: "Agents" });
+  const codex = agents.getByRole("button", { name: "Codex" });
+  await composer(page).click();
+  await picker.click();
+  await expect(agents).toBeVisible();
+  await expect(codex).toBeHidden();
+  await page.keyboard.press("Escape");
+
+  await page.keyboard.press(`${await mod(page)}+,`);
+  const sections = page.getByRole("navigation", { name: "Settings sections" });
+  await sections.getByRole("button", { name: "Agents" }).click();
+  await page.getByRole("button", { name: /^Codex/ }).click();
+  await page.getByRole("button", { name: "Add Codex" }).click();
+  await expect(page.getByRole("switch", { name: "Enable Codex" })).toBeChecked();
+  await sections.getByRole("button", { name: "Back to the workspace" }).click();
+
+  await composer(page).click();
+  await picker.click();
+  await expect(agents).toBeVisible();
+  await expect(codex).toBeVisible();
+});
 
 test("opens a session from the sidebar and reads its transcript", async ({ page }) => {
   await openScenario(page, "northwind");

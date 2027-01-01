@@ -12,6 +12,7 @@
 // reaches a store): it calls `useAgentMeta(id)` from `agent-meta-context.ts`,
 // or takes an `AgentMeta` or a label as a prop.
 
+import { useMemo } from "react";
 import type { AgentCatalogEntry } from "@/types/agent-catalog";
 import { useAgentRegistryStore } from "../stores/agent-registry-store";
 import { resolveAgentMeta, type AgentMeta } from "./agent-identity";
@@ -63,6 +64,6 @@ export function switchableAgentIds(): string[] {
 /** Reactive variant for components that must re-render when agents are
  *  installed or uninstalled. */
 export function useSwitchableAgents(): string[] {
-  useAgentRegistryStore((s) => s.signature);
-  return switchableAgentIds();
+  const signature = useAgentRegistryStore((s) => s.signature);
+  return useMemo(() => switchableAgentIds(), [signature]);
 }
