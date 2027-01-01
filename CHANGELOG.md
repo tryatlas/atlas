@@ -1,5 +1,80 @@
 # Changelog
 
+## [0.7.0](https://github.com/tryatlas/atlas/compare/alpha-0.6.0...alpha-0.7.0) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **agents:** remove the native agent and run only ACP agents ([#742](https://github.com/tryatlas/atlas/issues/742))
+* **org:** remove the outward organisation actions
+* **agents:** remove the native agent and its engine
+
+### Features
+
+* **agents:** allow Atlas's own tools for every agent without asking ([a79daa6](https://github.com/tryatlas/atlas/commit/a79daa6bf76a8e0b6bd835ee18ba807bf824508b))
+* **agents:** tell an agent about Atlas's tools the way it supports ([b410768](https://github.com/tryatlas/atlas/commit/b4107687b0c35ce4c6e4b26184c0975db0384d6b))
+* **auth:** allow plain http on private networks, and check a server's answer properly ([4e9da95](https://github.com/tryatlas/atlas/commit/4e9da95425aec617481bbffe656fcc8394a7dce1))
+* **auth:** choose Atlas Cloud or a local server, and draw what it has ([2b736f8](https://github.com/tryatlas/atlas/commit/2b736f8f545d9a5edb0a3385893882cffa696962))
+* **auth:** redesign the sign-in dialog, one file per screen ([b637218](https://github.com/tryatlas/atlas/commit/b6372189ab84eb193287ec0c99467b23f6494f25))
+* **auth:** sign in to a self-hosted server and switch accounts ([#748](https://github.com/tryatlas/atlas/issues/748)) ([509b275](https://github.com/tryatlas/atlas/commit/509b2758a25db8e2a591cb139c3043ea701b17f4))
+* **auth:** sign in to a self-hosted server, and keep accounts side by side ([7427e0a](https://github.com/tryatlas/atlas/commit/7427e0afb04fe0c2ea3bf3780c6912c74ba8b9fb))
+* **chat:** suggest agents to install when none is ([a96254b](https://github.com/tryatlas/atlas/commit/a96254b73ca27092fb398b6e880d01951d61f76b))
+* **endpoints:** one place for a server's addresses, with its token ([9a66690](https://github.com/tryatlas/atlas/commit/9a66690c5aa005772cf43f2ab1919b8d12e60d89))
+* **history:** drop the built-in agent's threads from the history ([762e782](https://github.com/tryatlas/atlas/commit/762e782ac4dd063f4cabe9cb5294617bcc14c915))
+* **memory:** every ACP agent reads and saves shared memory ([#744](https://github.com/tryatlas/atlas/issues/744)) ([6129df4](https://github.com/tryatlas/atlas/commit/6129df4654ca39297993b56c201c3315c0e6de54))
+* **memory:** extract memories with the user's own provider only ([1ec3c06](https://github.com/tryatlas/atlas/commit/1ec3c0602e21b4a45880722f2f1dd0ccd124c95c))
+* **memory:** find a document by any of its passages ([c13160b](https://github.com/tryatlas/atlas/commit/c13160bd51df10756dbac0ab370dcf5209dbc26d))
+* **memory:** find documents by keyword without the embedding model ([db34e5b](https://github.com/tryatlas/atlas/commit/db34e5beb99d8d1c3b913b16442f5490b00f4437))
+* **memory:** open the memory guide with the routine an agent must follow ([ddc25d4](https://github.com/tryatlas/atlas/commit/ddc25d4ac8ccb82ac4a766b836f2215c52ff8aee))
+* **memory:** prune old bookkeeping ([b359971](https://github.com/tryatlas/atlas/commit/b3599717b061f8d2d95a51e771a474ab9d988c30))
+* **memory:** show which agents use a project's memory ([96a7f30](https://github.com/tryatlas/atlas/commit/96a7f308a885b7364a3be4fa4923945428bfdc24))
+* **memory:** tell every agent to read and save memory ([9450803](https://github.com/tryatlas/atlas/commit/94508039a199c0cf9386a13743c90ec7a979c4e2))
+* **sync:** send a project's record only to the server it is bound to ([6a84ba7](https://github.com/tryatlas/atlas/commit/6a84ba7b98e86776fac8def58fc3b5a83692a58a))
+* **telemetry:** define every event in one registry, gated by a test ([a4b8058](https://github.com/tryatlas/atlas/commit/a4b8058ca25652c86665fbe779ff0ccf609d5b1f))
+* **telemetry:** define every event in one registry, gated by a test ([#726](https://github.com/tryatlas/atlas/issues/726)) ([fda37de](https://github.com/tryatlas/atlas/commit/fda37def831292512feb2925efbdb58dba382fca))
+
+
+### Fixes
+
+* **auth:** keep work on the account it started under ([ad6054f](https://github.com/tryatlas/atlas/commit/ad6054f770ea8c54e63ef11e6c41c15d32bb77c8))
+* **chat:** keep wrapped permission options from overlapping ([#746](https://github.com/tryatlas/atlas/issues/746)) ([b94e5c7](https://github.com/tryatlas/atlas/commit/b94e5c7c5c0835b6218ca0e713066a4667c43741))
+* **chat:** prevent long permission options from overlapping ([#739](https://github.com/tryatlas/atlas/issues/739)) ([4812134](https://github.com/tryatlas/atlas/commit/4812134d114ec6149ea3394855767ba218f0b47c))
+* **chat:** the plan review's bypass choice holds both of its lines ([5fb1dc7](https://github.com/tryatlas/atlas/commit/5fb1dc717a1671b31c20954b16334b529ad144d1))
+* **history:** back up the old agent's sessions before dropping them ([eef82ce](https://github.com/tryatlas/atlas/commit/eef82cefb16aa1a17c8d653fed299e46402afb03))
+* **linux:** give the window the id its launcher is named for ([a03a235](https://github.com/tryatlas/atlas/commit/a03a235268095513bbd05a5c7230b58abb07c529))
+* **linux:** name the app icon for its identifier, which no icon theme claims ([c60d1fb](https://github.com/tryatlas/atlas/commit/c60d1fbb5fa3efa9a710d07b59108efa73a631a6))
+* **memory:** a cloned repository cannot choose where conversations go ([0fb2165](https://github.com/tryatlas/atlas/commit/0fb216575aa3607819bce9d8d802a4d8eafbe832))
+* **memory:** a slow summary no longer costs the whole briefing ([339846c](https://github.com/tryatlas/atlas/commit/339846c8f1698843461cfe5bc636aa297b42c4c0))
+* **memory:** capture diff-only edits and Codex's outside tool calls ([74fa0b7](https://github.com/tryatlas/atlas/commit/74fa0b7c00f21d9c403e2007c59ae4eb099fc851))
+* **memory:** check citations made in a linked worktree ([6c0aec1](https://github.com/tryatlas/atlas/commit/6c0aec15fe312aead8a38eef35cd9e51bca15daa))
+* **memory:** count a use when another session opens a memory ([ba95d05](https://github.com/tryatlas/atlas/commit/ba95d0571009aa80ab1f19a77badea826c436f6b))
+* **memory:** credit no agent when a memory names none ([a29715c](https://github.com/tryatlas/atlas/commit/a29715ce8cd27a73fddaf7aa8ad35f8a8f8d68d0))
+* **memory:** extract whole conversations and stop asking a failing provider ([2560c49](https://github.com/tryatlas/atlas/commit/2560c49dd582d63d043211346bf4751c405b2f94))
+* **memory:** forgetting in the panel removes the searchable copy at once ([7d3cd2e](https://github.com/tryatlas/atlas/commit/7d3cd2ea2fa6e8c7f03f66990618c5fef38bc181))
+* **memory:** keep a confirmed memory whose cited code changed ([1c0c979](https://github.com/tryatlas/atlas/commit/1c0c97968dc6b7a284fce8f90f91e8ba56f3a149))
+* **memory:** open a project's memory when a session starts ([0a24e6d](https://github.com/tryatlas/atlas/commit/0a24e6d853cfe8385d6094daaea6c65065797c18))
+* **memory:** redact other tools' files before any agent reads them ([9618018](https://github.com/tryatlas/atlas/commit/96180188d5cecd66eede688c217dfa29b9e266c2))
+* **memory:** replace the database only when it is damaged, and erase every copy ([f82e81b](https://github.com/tryatlas/atlas/commit/f82e81b8d7c22a23d264b3e75d495e582084e3e3))
+* **memory:** run each embedding model the way it was trained ([ad7383b](https://github.com/tryatlas/atlas/commit/ad7383be43c72b4b8bfeeafaf7bfcbfdae185652))
+* **memory:** say extraction goes only to your own provider ([13bc785](https://github.com/tryatlas/atlas/commit/13bc785ae5ef5c27b1177f9e797e4f452f3a2772))
+* **memory:** say what an agent read ([42c21d7](https://github.com/tryatlas/atlas/commit/42c21d7b12ba80c444aa5dc02657ecc7b89b2483))
+* **memory:** settle conflicts, order late writes, keep rules in any script ([c4e1a66](https://github.com/tryatlas/atlas/commit/c4e1a66da0c33d9032a24cc696798df9be1a8809))
+* **memory:** the nightly review reads the newest memories, not the oldest ([e0286ee](https://github.com/tryatlas/atlas/commit/e0286ee83445acd2c6f1384d341f02d308a78611))
+* **memory:** turning Atlas-only memory off gives agents their own memory back ([614ac51](https://github.com/tryatlas/atlas/commit/614ac51d20e0fa6b044c8637dd984caefe7d2037))
+
+
+### Performance
+
+* **memory:** embed without holding the memory index lock ([870997c](https://github.com/tryatlas/atlas/commit/870997cef1e443044b4675c25ac896cded6e60a9))
+* **memory:** queue one index pass per project at a time ([16df33c](https://github.com/tryatlas/atlas/commit/16df33c347356833f835b4ac1feb64ed129b41ac))
+
+
+### Refactors
+
+* **agents:** remove the native agent and its engine ([412a531](https://github.com/tryatlas/atlas/commit/412a5318a186754e7194340b6cdcef5971b43bea))
+* **agents:** remove the native agent and run only ACP agents ([#742](https://github.com/tryatlas/atlas/issues/742)) ([c1b2c52](https://github.com/tryatlas/atlas/commit/c1b2c5229efd83d2fd3a464252394bef8841715d))
+* **org:** remove the outward organisation actions ([d6443a3](https://github.com/tryatlas/atlas/commit/d6443a3416b677e3457a5b90adf4e168c127ee9f))
+
 ## [0.6.0](https://github.com/tryatlas/atlas/compare/alpha-0.5.3...alpha-0.6.0) (2026-12-09)
 
 
