@@ -8,6 +8,7 @@
 // and a live one cannot disagree about what a call did.
 
 import type { TurnFile } from "@/types/agent";
+import { toRepoRelative } from "./open-turn-diff";
 import {
   changesOfToolCall,
   foldChanges,
@@ -16,6 +17,26 @@ import {
   type ToolCallFacts,
 } from "./tool-changes";
 import { classifyToolFileKind, getToolFilePath } from "./tool-files";
+
+/** A captured write supersedes a read, but never a turn's explicit edit or rename. */
+export function mergeCapturedFiles(
+  files: TurnFile[],
+  paths: readonly string[],
+  root: string,
+): TurnFile[] {
+  const missing = new Set(paths);
+  for (const file of files) {
+    if (file.kind !== "edit") continue;
+    missing.delete(toRepoRelative(file.path, root));
+    if (file.movedFrom) missing.delete(toRepoRelative(file.movedFrom, root));
+  }
+  if (!missing.size) return files;
+  const merged = files.filter((file) => !missing.has(toRepoRelative(file.path, root)));
+  for (const path of missing) {
+    merged.push({ path, kind: "edit", captureOnly: true, added: 0, removed: 0 });
+  }
+  return merged;
+}
 
 /** A change, as the card keeps it. The card has no word for a deleted file:
  *  it is an edit that removed lines. */

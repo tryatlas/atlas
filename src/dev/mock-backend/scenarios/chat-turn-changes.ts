@@ -14,6 +14,7 @@
 // a live turn that edits and then streams a long answer, for the cost of a
 // streaming frame with settled cards above it.
 
+import { emit } from "@tauri-apps/api/event";
 import type { Scenario } from "../types";
 import type { SessionMessage, ToolCall } from "@/types/agents";
 import { ended, lines, text, thinking, tool, tools, user, t } from "../fixtures/chat";
@@ -198,13 +199,46 @@ async function streamTurn(): Promise<void> {
  *  it before `setup` runs), so the turns are seen arriving. */
 const BIND_WAIT_MS = 1500;
 
+let reportCaptured = false;
+
 export const chatTurnChanges: Scenario = {
   name: "chat-turn-changes",
   description: "Turns that change files: fragments, whole files, diff blocks, a nested chain.",
-  init: seedEmptySession,
+  init: () => {
+    reportCaptured = false;
+    seedEmptySession();
+  },
+  commands: {
+    capture_session_files: () => {
+      if (!reportCaptured) return [];
+      return [
+        {
+          path: "report.txt",
+          toolCallIds: ["write-report"],
+          turns: 1,
+          lastTurnSeq: 5,
+          created: true,
+          deleted: false,
+          outOfRepo: false,
+          added: null,
+          removed: null,
+        },
+      ];
+    },
+  },
   setup: async () => {
     await new Promise((r) => setTimeout(r, BIND_WAIT_MS));
     await playTurns(exchange(0, 0));
+    await playTurns([
+      [
+        user("Save the report.", t(240)),
+        tools([{ ...tool.run("echo done > report.txt"), id: "write-report" }], t(241)),
+        ended(text("Report saved.", t(242)), 2),
+      ],
+    ]);
+    // The recorder finishes after the agent's turn has settled.
+    reportCaptured = true;
+    await emit("atlas:capture-changed");
   },
   actions: { streamTurn },
 };

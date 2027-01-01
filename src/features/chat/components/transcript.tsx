@@ -58,6 +58,7 @@ import { latestResponseRowId } from "../lib/message-footer";
 import { useRcRemoteDriver } from "../stores/rc-store";
 import { pinScope } from "../stores/chat-pins-store";
 import { projectPathForTab } from "../lib/tab-project";
+import { pathsByCall, useSessionFiles } from "../lib/session-files";
 import { useTranscriptWindow } from "../hooks/use-transcript-window";
 import { useTranscriptJumps } from "../hooks/use-transcript-jumps";
 import { TranscriptRowItem, TranscriptView } from "@tryatlas/design/session";
@@ -243,6 +244,12 @@ export const Transcript = forwardRef<TranscriptHandle, TranscriptProps>(function
   // one frame after the tab shows, never on the switch frame itself.
   /** Showing AND caught up — the only state in which this transcript moves. */
   const live = useThawed(tabVisible);
+  const recorded = useSessionFiles(live ? (fileRoot ?? null) : null, acpSessionId);
+  const capture = useMemo(
+    () =>
+      fileRoot && recorded.length ? { root: fileRoot, paths: pathsByCall(recorded) } : undefined,
+    [fileRoot, recorded],
+  );
 
   // Only the just-sent user message plays the bubble entrance (id-scoped —
   // see UserRowView). Primitive selector: changes once per user send.
@@ -343,13 +350,14 @@ export const Transcript = forwardRef<TranscriptHandle, TranscriptProps>(function
         expandedTurns,
         streaming: isStreaming,
         turnInProgress,
+        capture,
         subagents,
       },
       prevProjectionRef.current,
     );
     prevProjectionRef.current = next;
     return next;
-  }, [messages, expanded, expandedTurns, isStreaming, turnInProgress, live, subagents]);
+  }, [messages, expanded, expandedTurns, isStreaming, turnInProgress, live, subagents, capture]);
   const rows: Row[] = projection.rows;
 
   // ── Is the live turn still silent? ───────────────────────────────────

@@ -31,6 +31,17 @@ test("opens a session from the sidebar and reads its transcript", async ({ page 
   await expect(page.getByRole("tree", { name: "Changed files" })).toBeVisible();
 });
 
+test("a captured shell write lists the file without a fabricated diff", async ({ page }) => {
+  await openScenario(page, "chat-turn-changes");
+  const card = page
+    .locator("[data-changed-files]")
+    .filter({ has: page.locator('[data-changed-file="report.txt"]') });
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  await expect(card.locator('[data-changed-file="report.txt"]')).toBeDisabled();
+  await expect(card.getByRole("button", { name: "Open diff" })).toHaveCount(0);
+  await expect(card.getByRole("group", { name: /added.*removed/ })).toHaveCount(0);
+});
+
 test("types in the composer and sends to the agent", async ({ page }) => {
   await openScenario(page, "northwind");
   const send = page.getByRole("button", { name: "Send message" });

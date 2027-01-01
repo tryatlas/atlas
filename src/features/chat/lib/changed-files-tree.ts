@@ -14,6 +14,7 @@ export interface DiffStat {
 
 /** One file the turn changed, by its repo-relative path. */
 export interface ChangedFile extends DiffStat {
+  captureOnly?: boolean;
   path: string;
   /** The path as the turn reported it (absolute, usually), for opening. */
   source: string;
@@ -57,6 +58,7 @@ export function changedFilesOf(files: readonly TurnFile[], repoPath: string): Ch
     out.push({
       path: toRepoRelative(f.path, repoPath),
       source: f.path,
+      captureOnly: f.captureOnly,
       added: f.added,
       removed: f.removed,
       created: f.created === true,
@@ -94,6 +96,7 @@ export function changedFilesByRoot(
       return {
         path: placed.rel || placed.abs,
         source: f.path,
+        captureOnly: f.captureOnly,
         added: f.added,
         removed: f.removed,
         created: f.created === true,

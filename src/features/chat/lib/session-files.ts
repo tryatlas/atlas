@@ -7,7 +7,7 @@
 // is the complete answer — read here, and refreshed on `atlas:capture-changed`
 // the way the Memories card refreshes on `atlas:memory-changed`.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -20,9 +20,24 @@ export interface SessionFile {
   outOfRepo: boolean;
   turns: number;
   lastTurnSeq: number;
+  toolCallIds: string[];
   /** Null when the record holds no patch for the path (a shell edit). */
   added: number | null;
   removed: number | null;
+}
+
+/** A path can belong to multiple calls, including calls in earlier turns. */
+export function pathsByCall(files: readonly SessionFile[]): Map<string, string[]> {
+  const paths = new Map<string, string[]>();
+  for (const file of files) {
+    if (file.outOfRepo) continue;
+    for (const id of file.toolCallIds) {
+      const list = paths.get(id);
+      if (list) list.push(file.path);
+      else paths.set(id, [file.path]);
+    }
+  }
+  return paths;
 }
 
 const EMPTY: SessionFile[] = [];
@@ -45,26 +60,25 @@ export function useSessionFiles(
   projectPath: string | null,
   sessionId: string | null,
 ): SessionFile[] {
-  const [files, setFiles] = useState<SessionFile[]>(EMPTY);
-  const seq = useRef(0);
-  const refresh = useCallback(async () => {
-    if (!projectPath || !sessionId) return;
-    const mine = ++seq.current;
-    try {
-      const next = await fetchSessionFiles(projectPath, sessionId);
-      if (mine === seq.current) setFiles(next);
-    } catch {
-      // A failed read keeps the last answer.
-    }
-  }, [projectPath, sessionId]);
+  const [record, setRecord] = useState<{
+    projectPath: string;
+    sessionId: string;
+    files: SessionFile[];
+  }>();
 
   useEffect(() => {
-    // Another session's files never show under this one, and a read still in
-    // flight for the old session lands nowhere.
-    seq.current++;
-    setFiles((f) => (f.length === 0 ? f : EMPTY));
     if (!projectPath || !sessionId) return;
     let alive = true;
+    let seq = 0;
+    const refresh = async () => {
+      const mine = ++seq;
+      try {
+        const files = await fetchSessionFiles(projectPath, sessionId);
+        if (alive && mine === seq) setRecord({ projectPath, sessionId, files });
+      } catch {
+        // A failed read keeps the last answer for this session.
+      }
+    };
     let timer: ReturnType<typeof setTimeout> | undefined;
     let unlisten: (() => void) | undefined;
     void refresh();
@@ -81,7 +95,10 @@ export function useSessionFiles(
       clearTimeout(timer);
       unlisten?.();
     };
-  }, [projectPath, sessionId, refresh]);
+  }, [projectPath, sessionId]);
 
-  return files;
+  // A session switch renders before the new effect runs.
+  return record?.projectPath === projectPath && record.sessionId === sessionId
+    ? record.files
+    : EMPTY;
 }

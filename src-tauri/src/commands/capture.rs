@@ -1894,6 +1894,8 @@ pub async fn capture_session_summary(
 #[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionFile {
+    /// The agent's call ids survive a chat reload even when turn numbers restart.
+    pub tool_call_ids: Vec<String>,
     /// Project-relative, NFC-normalised — git's spelling of the path.
     pub path: String,
     /// The Session brought the file into being: its first touch found nothing
@@ -1944,12 +1946,15 @@ fn patch_line_counts(patch: &str) -> (i64, i64) {
 pub fn session_files(
     touches: &[atlas_checkpoint::FileTouch],
     edits: &[atlas_checkpoint::AgentEdit],
+    native_ids: &HashMap<String, String>,
 ) -> Vec<SessionFile> {
     let mut order: Vec<String> = Vec::new();
     let mut by_path: HashMap<String, SessionFile> = HashMap::new();
     for touch in touches {
+        let native_id = native_ids.get(&touch.tool_call_id).cloned();
         match by_path.get_mut(&touch.path) {
             Some(file) => {
+                file.tool_call_ids.extend(native_id);
                 file.deleted = touch.deleted;
                 if file.last_turn_seq != touch.turn_seq {
                     file.turns += 1;
@@ -1961,6 +1966,7 @@ pub fn session_files(
                 by_path.insert(
                     touch.path.clone(),
                     SessionFile {
+                        tool_call_ids: native_id.into_iter().collect(),
                         path: touch.path.clone(),
                         created: !touch.existed_before,
                         deleted: touch.deleted,
@@ -2020,10 +2026,19 @@ pub async fn capture_session_files(
         let touches = store
             .file_touches_for_session(&row_id)
             .map_err(|e| e.to_string())?;
+        if touches.is_empty() {
+            return Ok(Vec::new());
+        }
         let edits = store
             .agent_edits_for_session(&row_id)
             .map_err(|e| e.to_string())?;
-        Ok(session_files(&touches, &edits))
+        let native_ids = store
+            .tool_call_anchor_rows(&row_id)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter_map(|call| call.native_call_id.map(|id| (call.id, id)))
+            .collect();
+        Ok(session_files(&touches, &edits, &native_ids))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -5948,7 +5963,13 @@ mod session_files_tests {
             touch("b.ts", 2, 3, true, false),
             touch("a.ts", 3, 4, true, true),
         ];
-        let files = session_files(&touches, &[]);
+        let native_ids = HashMap::from([
+            ("tc-1".into(), "first".into()),
+            ("tc-3".into(), "later".into()),
+        ]);
+        let files = session_files(&touches, &[], &native_ids);
+        assert_eq!(files[0].tool_call_ids, ["first", "later"]);
+        assert!(files[1].tool_call_ids.is_empty());
         assert_eq!(
             files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
             ["b.ts", "a.ts"]
@@ -5972,7 +5993,7 @@ mod session_files_tests {
             edit("s.sh", None),
             edit("ghost.ts", Some("+x\n")),
         ];
-        let files = session_files(&touches, &edits);
+        let files = session_files(&touches, &edits, &HashMap::new());
         assert_eq!((files[0].added, files[0].removed), (Some(2), Some(1)));
         // A shell edit has a touch and no patch: absent, not zero.
         assert_eq!((files[1].added, files[1].removed), (None, None));

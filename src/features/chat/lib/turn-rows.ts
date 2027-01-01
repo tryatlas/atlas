@@ -44,6 +44,7 @@ import type { ChatMessage, Subagent, ToolCallDisplay, TurnInterruption } from "@
 // Shared so a row without images keeps a stable prop for the row's `memo`.
 const NO_ATTACHMENTS: readonly TranscriptImage[] = Object.freeze([]);
 import { isBashToolCall, bashCommandOf } from "./tool-calls";
+import { mergeCapturedFiles } from "./turn-files";
 import { orgToolOf, orgToolRow } from "@/features/org-actions/lib/org-tool-rows";
 import { getFilePathFromInput, classifyToolFileKind } from "./tool-files";
 import { changesOfLoggedCall } from "./tool-changes";
@@ -72,6 +73,7 @@ export interface Turn {
 }
 
 export interface Projection {
+  capture?: ProjectOptions["capture"];
   rows: Row[];
   turns: Turn[];
   /** Per-turn pieces, for the next projection to reuse. See `projectRows`. */
@@ -374,6 +376,8 @@ function derivedProse(m: ChatMessage): string {
 }
 
 export interface ProjectOptions {
+  /** Recorded paths indexed by the agent's original tool-call id. */
+  capture?: { root: string; paths: ReadonlyMap<string, readonly string[]> };
   /** Ids of user bubbles / thinking blocks the reader has expanded. */
   expanded: ReadonlySet<string>;
   /** The trailing assistant message is live. */
@@ -461,7 +465,10 @@ export function projectRows(
 
     const old = prevSegments.get(m.id);
     let seg: Segment;
-    if (old && segmentHolds(old, messages, i, end, opts, final, turnInProgress, childCalls)) {
+    if (
+      old &&
+      segmentHolds(old, messages, i, end, opts, final, turnInProgress, childCalls, prev?.capture)
+    ) {
       seg = old.offset === rows.length && old.start === i ? old : shiftSegment(old, rows.length, i);
     } else {
       seg = projectSegment(messages, i, end, opts, childCalls, rows.length);
@@ -473,7 +480,7 @@ export function projectRows(
     i = end;
   }
 
-  return { rows, turns, segments };
+  return { rows, turns, segments, capture: opts.capture };
 }
 
 /**
@@ -519,6 +526,7 @@ function segmentHolds(
   final: boolean,
   turnInProgress: boolean,
   childCalls: ReadonlyMap<string, readonly ToolCallDisplay[]>,
+  previousCapture: ProjectOptions["capture"],
 ): boolean {
   if (s.final !== final) return false;
   if (final && (s.streaming !== opts.streaming || s.turnInProgress !== turnInProgress)) {
@@ -529,8 +537,26 @@ function segmentHolds(
   if (s.messages.length !== end - start) return false;
   for (let k = 0; k < s.messages.length; k++) {
     if (s.messages[k] !== messages[start + k]) return false;
+    if (capturedFilesChanged(s.messages[k], previousCapture, opts.capture)) return false;
   }
   return delegationHolds(s, opts.subagents, childCalls);
+}
+
+/** Capture can finish after the message is frozen. Only rebuild affected turns. */
+function capturedFilesChanged(
+  message: ChatMessage,
+  previous: ProjectOptions["capture"],
+  current: ProjectOptions["capture"],
+): boolean {
+  if (previous === current) return false;
+  for (const call of message.toolCalls) {
+    const before = previous?.paths.get(call.id);
+    const after = current?.paths.get(call.id);
+    if (!before && !after) continue;
+    if (!before || !after || previous?.root !== current?.root) return true;
+    if (before.length !== after.length || before.some((path, i) => path !== after[i])) return true;
+  }
+  return false;
 }
 
 const NO_CALLS: readonly ToolCallDisplay[] = [];
@@ -723,6 +749,7 @@ function projectSegment(
     /** Children this turn delegated to, flushed after its last row. */
     const delegated: SubagentRow[] = [];
     let footerMsg: ChatMessage | null = null;
+    const captured: string[] = [];
     let interruption: TurnInterruption | null = null;
     let interruptedMsgId = "";
     let headerShown = false;
@@ -770,6 +797,9 @@ function projectSegment(
         // parent's tool count with work it never did.
         if (tc.parentToolCallId && opts.subagents?.[tc.parentToolCallId]) continue;
 
+        if (opts.capture && isBashToolCall(tc) && tc.status === "completed") {
+          for (const path of opts.capture.paths.get(tc.id) ?? []) captured.push(path);
+        }
         toolCount += 1;
         if (tc.status === "failed") sawError = true;
 
@@ -859,7 +889,12 @@ function projectSegment(
       });
     }
 
-    if (footerMsg?.turnSummary) {
+    let files = footerMsg?.turnSummary?.files;
+    if (!turnInProgress && opts.capture && captured.length) {
+      footerMsg ??= messages[i - 1];
+      files = mergeCapturedFiles(files ?? [], captured, opts.capture.root);
+    }
+    if (footerMsg && files) {
       // The response's footer goes at the end of the response, below the
       // card, so it is the last thing the turn shows (see `ProseRow.footerBelow`).
       const response = footerResponse(rows, rowStart);
@@ -868,9 +903,9 @@ function projectSegment(
         id: `f:${footerMsg.id}`,
         turnId,
         firstInTurn: false,
-        files: footerMsg.turnSummary.files,
+        files,
         turnKey: stableTurnKey(messages, { start: turnFirstIdx, end: i }) ?? turnId,
-        repoAtTurn: footerMsg.turnSummary.repoAtTurn,
+        repoAtTurn: footerMsg.turnSummary?.repoAtTurn ?? false,
         messageId: footerMsg.id,
         hasSuggestions: (footerMsg.suggestions?.chips.length ?? 0) > 0,
         contextChip: !!footerMsg.contextUsage || !!footerMsg.usage,
@@ -907,7 +942,7 @@ function projectSegment(
         preview: "",
         timestamp: firstMsg.timestamp,
         toolCount,
-        fileCount: footerMsg?.turnSummary?.files.length ?? 0,
+        fileCount: files?.length ?? 0,
       });
     }
   }

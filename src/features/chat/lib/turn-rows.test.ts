@@ -939,6 +939,64 @@ describe("a marker's duration", () => {
   });
 });
 
+describe("captured shell writes", () => {
+  const shell = toolCall({ id: "sh", kind: "execute", toolName: "Bash" });
+  const capture = { root: "/repo", paths: new Map([["sh", ["a.ts", "b.ts"]]]) };
+
+  it("adds a missing footer when capture arrives after a shell-only turn", () => {
+    const messages = turn(shell);
+    const before = projectRows(messages, OPTS);
+    expect(before.rows.some((r) => r.kind === RowKind.TurnFooter)).toBe(false);
+    const after = projectRows(messages, { ...OPTS, capture }, before);
+    expect(after.rows.find((r) => r.kind === RowKind.TurnFooter)).toMatchObject({
+      files: [
+        { path: "a.ts", captureOnly: true },
+        { path: "b.ts", captureOnly: true },
+      ],
+    });
+    expect(messages[0].turnSummary).toBeUndefined();
+    const refreshed = {
+      ...capture,
+      paths: new Map([
+        ["sh", ["a.ts", "b.ts"]],
+        ["other", ["c.ts"]],
+      ]),
+    };
+    expect(projectRows(messages, { ...OPTS, capture: refreshed }, after).segments[0]).toBe(
+      after.segments[0],
+    );
+    expect(projectRows(messages, OPTS, after).rows.some((r) => r.kind === RowKind.TurnFooter)).toBe(
+      false,
+    );
+  });
+
+  it("keeps explicit counts and promotes a read on a reopened turn", () => {
+    const messages = turn(shell);
+    messages[0].turnSummary = {
+      turnSeq: 0,
+      repoAtTurn: false,
+      files: [
+        { path: "/repo/a.ts", kind: "edit", added: 7, removed: 2 },
+        { path: "/repo/b.ts", kind: "read", added: 0, removed: 0 },
+      ],
+    };
+    const { rows } = projectRows(messages, { ...OPTS, capture });
+    expect(rows.find((r) => r.kind === RowKind.TurnFooter)).toMatchObject({
+      files: [messages[0].turnSummary.files[0], { path: "b.ts", kind: "edit", captureOnly: true }],
+    });
+  });
+
+  it("excludes unrelated calls and waits for the turn to finish", () => {
+    const opts = { ...OPTS, capture };
+    for (const projection of [
+      projectRows(turn({ ...shell, id: "other" }), opts),
+      projectRows(turn({ ...shell, status: "failed" }), opts),
+      projectRows(turn(shell), { ...opts, turnInProgress: true }),
+    ])
+      expect(projection.rows.some((r) => r.kind === RowKind.TurnFooter)).toBe(false);
+  });
+});
+
 describe("the response footer at the end of a turn", () => {
   // The last response's hover footer is drawn after the changed-files card,
   // by the turn footer row, so it ends the whole response.

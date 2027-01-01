@@ -207,18 +207,20 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
               />
             </Hint>
           )}
-          <Hint label="Open this turn's diff" side="top">
-            <Button
-              variant="ghost"
-              size="xs"
-              aria-label="Open diff"
-              onClick={() => openTurnDiff(turnKey)}
-            >
-              <FileDiff size={12} />
-              {/* A narrow card keeps the icon alone. */}
-              <span className="hidden @sm/changed-files:inline">Open diff</span>
-            </Button>
-          </Hint>
+          {files.some((file) => !file.captureOnly) && (
+            <Hint label="Open this turn's diff" side="top">
+              <Button
+                variant="ghost"
+                size="xs"
+                aria-label="Open diff"
+                onClick={() => openTurnDiff(turnKey)}
+              >
+                <FileDiff size={12} />
+                {/* A narrow card keeps the icon alone. */}
+                <span className="hidden @sm/changed-files:inline">Open diff</span>
+              </Button>
+            </Hint>
+          )}
         </div>
       </div>
       <div className="p-2">
@@ -268,12 +270,14 @@ function GroupHeader({ group }: { group: CardGroup }) {
           )}
         </span>
       )}
-      <DiffCounts
-        added={group.stat.added}
-        removed={group.stat.removed}
-        layout="aligned"
-        className="ml-auto text-2xs"
-      />
+      {(group.stat.added > 0 || group.stat.removed > 0) && (
+        <DiffCounts
+          added={group.stat.added}
+          removed={group.stat.removed}
+          layout="aligned"
+          className="ml-auto text-2xs"
+        />
+      )}
     </div>
   );
 }
@@ -347,9 +351,11 @@ const ChangedFilesTree = memo(function ChangedFilesTree({
       </ContextMenuTrigger>
       {menuFile && (
         <ContextMenuContent aria-label="File actions">
-          <ContextMenuItem onClick={() => openTurnDiff(turnKey, menuFile.source)}>
-            Show diff
-          </ContextMenuItem>
+          {!menuFile.captureOnly && (
+            <ContextMenuItem onClick={() => openTurnDiff(turnKey, menuFile.source)}>
+              Show diff
+            </ContextMenuItem>
+          )}
           <ContextMenuItem onClick={() => void openReviewFile(absolute(menuFile))}>
             Open file
           </ContextMenuItem>
@@ -432,8 +438,9 @@ function TreeRow({
       role="treeitem"
       title={file.movedFrom ? `${file.path}\nRenamed from ${file.movedFrom}` : file.path}
       data-changed-file={file.path}
-      onClick={() => onOpen(file)}
-      className={ROW}
+      aria-disabled={file.captureOnly}
+      onClick={file.captureOnly ? undefined : () => onOpen(file)}
+      className={cn(ROW, file.captureOnly && "cursor-default")}
       style={indent}
     >
       {!flat && <span className="size-3.5 shrink-0" aria-hidden />}
@@ -441,12 +448,14 @@ function TreeRow({
       <span className="flex min-w-0 font-mono text-xs text-secondary-foreground group-hover:text-foreground">
         <MiddleTruncate value={node.name} />
       </span>
-      <DiffCounts
-        added={file.added}
-        removed={file.removed}
-        layout="aligned"
-        className="ml-auto text-2xs"
-      />
+      {!file.captureOnly && (
+        <DiffCounts
+          added={file.added}
+          removed={file.removed}
+          layout="aligned"
+          className="ml-auto text-2xs"
+        />
+      )}
     </button>
   );
 }

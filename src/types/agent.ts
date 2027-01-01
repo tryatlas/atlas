@@ -189,6 +189,8 @@ export interface TurnInterruption {
 
 /** One file a turn read or modified, with edit line counts (0 for reads). */
 export interface TurnFile {
+  /** Capture supplied a path but no turn-specific patch or line counts. */
+  captureOnly?: boolean;
   path: string;
   kind: "read" | "edit";
   added: number;

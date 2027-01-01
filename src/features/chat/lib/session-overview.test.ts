@@ -105,6 +105,7 @@ describe("mergeChanges", () => {
     outOfRepo: false,
     turns: 1,
     lastTurnSeq: 1,
+    toolCallIds: [],
     added: null,
     removed: null,
     ...over,
