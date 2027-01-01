@@ -96,10 +96,9 @@ pub async fn dream(
     let prompt = dream::build_prompt(&input);
     let completion =
         tokio::time::timeout(DREAM_TIMEOUT, model.complete(route.clone(), prompt)).await;
-    // A refused admission sent no prompt and remains due. Actual failures or
-    // timeouts count as attempts, so an unavailable provider is not hammered.
-    let admitted = !matches!(&completion, Ok(Err(error)) if error.starts_with(super::memory_extract::GATEWAY_PAUSED));
-    if admitted {
+    // Failures and timeouts count as attempts, so an unavailable provider is
+    // not hammered.
+    {
         let cwd = cwd.clone();
         tokio::task::spawn_blocking(move || {
             store_for(&cwd)?
@@ -125,7 +124,6 @@ pub async fn dream(
     let seen: std::collections::BTreeMap<i64, i64> =
         input.memories.iter().map(|m| (m.id, m.revision)).collect();
     let model_name = match &route {
-        Route::Gateway => "gateway".to_string(),
         Route::Byok { provider, model } => format!("{provider}/{model}"),
     };
     let id = tokio::task::spawn_blocking(move || {
@@ -192,14 +190,15 @@ fn prepare(
     )))
 }
 
-/// The active and candidate entries a dream sees, by id, at most
-/// [`dream::MAX_MEMORIES`], each with whether it is protected and what its
+/// The active and candidate entries a dream sees, most recently written first,
+/// at most [`dream::MAX_MEMORIES`] (the prompt's cap may show fewer still), each with whether it is protected and what its
 /// citations say.
 fn dream_memories(store: &RecordStore, now: i64) -> anyhow::Result<Vec<DreamMemory>> {
     let mut entries = store.durable_active()?;
     entries.extend(store.list_state(State::Candidate, 200)?);
     entries.sort_by_key(|e| e.id);
     entries.dedup_by_key(|e| e.id);
+    entries.sort_by_key(|e| std::cmp::Reverse((e.updated_at, e.id)));
     entries.truncate(dream::MAX_MEMORIES);
     let files =
         atlas_memory::citation::FileResolver::with_worktrees(store.root(), store.scope_dirs());
@@ -378,24 +377,37 @@ pub fn dismiss(cwd: &str, id: i64) -> Result<(), String> {
 /// status: `accepted`, or `obsolete` when memory moved on since.
 #[tauri::command]
 pub async fn memory_dream_accept(
+    app: tauri::AppHandle,
     project_path: String,
     id: i64,
     store: tauri::State<'_, SharedMemoryStore>,
 ) -> Result<String, String> {
     let memory = store.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         accept(&memory, &project_path, id).map(str::to_string)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    // `obsolete` means memory moved on and nothing was written: not a decision.
+    if matches!(result.as_deref(), Ok("accepted")) {
+        let props = serde_json::json!({ "decision": "accepted" });
+        crate::telemetry::track(&app, "memory_dream_reviewed", props);
+    }
+    result
 }
 
 /// Dismiss a nightly-review proposal from the Review tab.
 #[tauri::command]
-pub async fn memory_dream_dismiss(project_path: String, id: i64) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || dismiss(&project_path, id))
+pub async fn memory_dream_dismiss(
+    app: tauri::AppHandle,
+    project_path: String,
+    id: i64,
+) -> Result<(), String> {
+    let result = tauri::async_runtime::spawn_blocking(move || dismiss(&project_path, id))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let props = serde_json::json!({ "decision": "dismissed" });
+    crate::telemetry::track_ok(&app, "memory_dream_reviewed", props, result)
 }
 
 #[cfg(test)]
@@ -410,6 +422,13 @@ mod tests {
     use crate::commands::shared_memory::Writer;
     use atlas_memory::handoff::HandoffNote;
     use atlas_memory::record::Entry;
+
+    fn test_route() -> Route {
+        Route::Byok {
+            provider: "anthropic".into(),
+            model: "claude-haiku".into(),
+        }
+    }
 
     /// A model that answers `answer` and keeps every prompt it was sent.
     struct Fake {
@@ -438,10 +457,6 @@ mod tests {
     }
 
     impl ExtractionModel for Fake {
-        fn signed_in(&self) -> bool {
-            true
-        }
-
         fn complete(&self, _route: Route, prompt: String) -> Completion<'_> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.prompts.lock().push(prompt);
@@ -495,7 +510,7 @@ mod tests {
         dream(
             memory.clone(),
             fake.clone(),
-            Route::Gateway,
+            test_route(),
             CaptureReader::default(),
             p.to_string(),
             now,
@@ -650,7 +665,7 @@ mod tests {
             dream(
                 memory.clone(),
                 fake.clone(),
-                Route::Gateway,
+                test_route(),
                 CaptureReader::default(),
                 p.clone(),
                 now,
@@ -665,51 +680,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_busy_gateway_leaves_the_dream_due_for_the_next_pass() {
-        let p = scratch_project("dream-busy-retry");
-        let memory = SharedMemoryStore::new();
-        let fake = Fake::answering(Err(format!(
-            "{}native agent is busy",
-            crate::commands::memory_extract::GATEWAY_PAUSED
-        )));
-        store_for(&p)
-            .unwrap()
-            .record_episode(&note("s-a", 900, "Use EdDSA"))
-            .unwrap();
-        for now in [1_000, 2_000] {
-            assert!(dream(
-                memory.clone(),
-                fake.clone(),
-                Route::Gateway,
-                CaptureReader::default(),
-                p.clone(),
-                now,
-            )
-            .await
-            .is_err());
-        }
-        assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
-        let _ = std::fs::remove_dir_all(&p);
-    }
-
-    #[tokio::test]
-    async fn overlapping_dreams_share_one_admission_and_release_it_after_refusal() {
+    async fn overlapping_dreams_share_one_admission_and_release_it_after_a_failure() {
         struct HeldAdmission {
             entered: tokio::sync::Notify,
             release: tokio::sync::Notify,
         }
         impl ExtractionModel for HeldAdmission {
-            fn signed_in(&self) -> bool {
-                true
-            }
             fn complete(&self, _: Route, _: String) -> Completion<'_> {
                 Box::pin(async move {
                     self.entered.notify_one();
                     self.release.notified().await;
-                    Err(format!(
-                        "{}native agent is busy",
-                        crate::commands::memory_extract::GATEWAY_PAUSED
-                    ))
+                    Err("the provider is unreachable".to_string())
                 })
             }
         }
@@ -726,7 +707,7 @@ mod tests {
         let first = tokio::spawn(dream(
             memory.clone(),
             held.clone(),
-            Route::Gateway,
+            test_route(),
             CaptureReader::default(),
             p.clone(),
             1_000,
@@ -739,7 +720,11 @@ mod tests {
         assert_eq!(next.calls.load(Ordering::SeqCst), 0);
         held.release.notify_one();
         assert!(first.await.unwrap().is_err());
-        assert!(run(&memory, &next, &p, 3_000).await.is_some());
+        // The failed dream counted as an attempt, so the next is due a full
+        // interval later, and the admission it held is free by then.
+        assert!(run(&memory, &next, &p, 1_000 + DREAM_EVERY_MS)
+            .await
+            .is_some());
         assert_eq!(next.calls.load(Ordering::SeqCst), 1);
         let _ = std::fs::remove_dir_all(&p);
     }

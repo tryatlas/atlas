@@ -1,6 +1,6 @@
 # ADR-0011: The engine is `atlas-engine`, the native agent is Atlas Agent (`atlas-agent`)
 
-**Status:** Accepted (2026-09-23)
+**Status:** Superseded by ADR-0032 (the native agent is removed). Was: Accepted (2026-09-23)
 
 ## Context
 

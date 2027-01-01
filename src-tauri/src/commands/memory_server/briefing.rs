@@ -21,7 +21,7 @@
 //! a store; the two `read_*` functions are the only ones that touch SQLite
 //! (blocking — callers run them off the async runtime).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use atlas_memory::citation::{Citation, Validity};
 use atlas_memory::record::{Entry, EntryKind, Origin, RecordStore, Source, State};
@@ -63,72 +63,55 @@ pub(super) const DURABLE_KINDS: [EntryKind; 4] = [
 // ── Clocks ───────────────────────────────────────────────────────────────────
 
 /// Each session's "last looked" clock: the newest `updated_at` it has seen
-/// through `memory_briefing` or `memory_changes`. Keyed by session id.
+/// through `memory_briefing` or `memory_changes`. Keyed by agent and session
+/// id: agents mint their own ids, and two agents can mint the same one.
 ///
 /// Deliberately still only the clock (ADR-0010 defines it as exactly that).
 /// Whether a session read memory *at all* is a different question with a
-/// different answer, and lives in [`SessionReads`].
+/// different answer, and lives in [`MemoryUse`](super::MemoryUse).
 #[derive(Default)]
-pub struct SessionClocks(Mutex<HashMap<String, i64>>);
+pub struct SessionClocks(Mutex<HashMap<(String, String), i64>>);
 
 impl SessionClocks {
     /// When `session_id` last looked; `None` before its first briefing or
     /// changes call.
-    pub fn last_look(&self, session_id: &str) -> Option<i64> {
-        self.0.lock().get(session_id).copied()
+    pub fn last_look(&self, agent: &str, session_id: &str) -> Option<i64> {
+        self.0.lock().get(&key(agent, session_id)).copied()
     }
 
     /// Record that `session_id` has now seen everything up to `at`. Monotonic.
-    pub fn looked(&self, session_id: &str, at: i64) {
+    pub fn looked(&self, agent: &str, session_id: &str, at: i64) {
         let mut clocks = self.0.lock();
-        let clock = clocks.entry(session_id.to_string()).or_insert(at);
+        let clock = clocks.entry(key(agent, session_id)).or_insert(at);
         if at > *clock {
             *clock = at;
         }
     }
 
     /// Drop `session_id`'s clock (its session ended).
-    pub fn forget(&self, session_id: &str) {
-        self.0.lock().remove(session_id);
+    pub fn forget(&self, agent: &str, session_id: &str) {
+        self.0.lock().remove(&key(agent, session_id));
     }
 }
 
-/// Which sessions have read shared memory.
-///
-/// Separate from [`SessionClocks`] because it answers a different question.
-/// The clock moves only on a briefing or a changes call, so a session that
-/// answered perfectly well from `memory_search` has no clock at all — and
-/// reading "never looked" off the clock would accuse an agent of ignoring
-/// memory it had just used. Every read counts here, and writes do not:
-/// recording a fact is not looking at what was already there.
-#[derive(Default)]
-pub struct SessionReads {
-    read: Mutex<HashSet<String>>,
-}
-
-impl SessionReads {
-    /// Record that `session_id` read memory, by whichever tool.
-    pub fn read(&self, session_id: &str) {
-        self.read.lock().insert(session_id.to_string());
-    }
-
-    /// Whether `session_id` has read memory at all. Asserted by the tests
-    /// that pin "writing is not reading"; nothing in the app asks any more.
-    #[cfg(test)]
-    pub fn has_read(&self, session_id: &str) -> bool {
-        self.read.lock().contains(session_id)
-    }
+fn key(agent: &str, session_id: &str) -> (String, String) {
+    (agent.to_string(), session_id.to_string())
 }
 
 // ── Ranking ──────────────────────────────────────────────────────────────────
 
 /// An entry's index rank: recency (two-week half-life, from its last use or
-/// write, whichever is later) + ln(1 + use count) + confidence.
+/// write, whichever is later) + ln(1 + use count) + confidence. Uses count for
+/// at most [`USES_MAX`]: what the index shows gets opened, and without a cap
+/// what was opened would hold its place for good.
 pub(super) fn score(e: &Entry, now: i64) -> f64 {
     let last = e.last_used_at.unwrap_or(0).max(e.updated_at);
     let age = now.saturating_sub(last).max(0) as f64;
-    0.5f64.powf(age / HALF_LIFE_MS) + (1.0 + f64::from(e.uses)).ln() + e.confidence
+    0.5f64.powf(age / HALF_LIFE_MS) + (1.0 + f64::from(e.uses)).ln().min(USES_MAX) + e.confidence
 }
+
+/// The most use count adds to [`score`]: as much as being written just now.
+const USES_MAX: f64 = 1.0;
 
 /// The index over `entries` (any mix of kinds; working memory is ignored):
 /// each durable kind's best entries up to its display cap, then, best first

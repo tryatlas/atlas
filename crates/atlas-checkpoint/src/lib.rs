@@ -61,6 +61,7 @@ pub mod import;
 mod lock;
 pub mod model;
 mod schema;
+pub mod server;
 pub mod sketch;
 mod store;
 pub mod sync;
@@ -88,6 +89,7 @@ pub use model::{
     ToolStatus, TurnMessages, TurnSpan, TurnState, UsageDeltaRow,
 };
 pub use schema::{REQUIRED_INDEXES, SCHEMA_VERSION};
+pub use server::{may_send, Parked, ProjectServer, Sender};
 pub use store::{CheckpointInput, MessageInput, Store};
 pub use sync::{
     connect_workspace, drain, list_workspaces, preselect, register_workspace, ConnectOutcome,

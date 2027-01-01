@@ -29,7 +29,7 @@ use crate::wire::{
     ClientFrame, Message, ReactionRow, ServerFrame, SessionReference, CHAT_TYPING_INTERVAL_MS,
 };
 use crate::CommsError;
-use crate::{chat_base, socket_url, OrgTarget, TokenSource};
+use crate::{socket_url, OrgTarget, TokenSource};
 
 const RECONNECT_BASE_MS: u64 = 1_000;
 const RECONNECT_MAX_MS: u64 = 30_000;
@@ -140,7 +140,7 @@ impl CommsManager {
                 state: Mutex::new(ChatState::default()),
                 pending: Mutex::new(HashMap::new()),
                 store: Mutex::new(store),
-                rest: RestClient::new(chat_base(), tokens.clone()),
+                rest: RestClient::chat(tokens.clone()),
                 tokens,
                 events,
                 target: Mutex::new(None),
@@ -466,8 +466,8 @@ impl CommsManager {
     /// attempt with nothing to do.
     async fn attempt_once(&self, session: &Session) -> ExitReason {
         let generation = session.generation;
-        let token = match self.inner.tokens.mint().await {
-            Ok(t) => t,
+        let access = match self.inner.tokens.mint().await {
+            Ok(access) => access,
             // Never reached the token endpoint. That is a transport failure and
             // must back off forever, NOT retire the session: a laptop changing
             // network fails its mint for a few seconds, and reading that as an
@@ -501,8 +501,8 @@ impl CommsManager {
             return ExitReason::Closed;
         }
 
-        let url = socket_url(&session.org_id);
-        tokio::spawn(conn::run(url, token, watermark, out_rx, ev_tx));
+        let url = socket_url(&access, &session.org_id);
+        tokio::spawn(conn::run(url, access.token, watermark, out_rx, ev_tx));
 
         // The replay between `hello` and `resumed` is applied quietly.
         self.begin_quiet(generation);
@@ -776,8 +776,10 @@ impl CommsManager {
             // Call history is REST-only here: the replay we just failed to get
             // was the sole other source, and the watermark is about to jump
             // past it for good.
-            if let Ok(list) = self.inner.rest.calls(org_id, &conv_id).await {
-                self.adopt_calls(session, list.calls);
+            if self.has_calls() {
+                if let Ok(list) = self.inner.rest.calls(org_id, &conv_id).await {
+                    self.adopt_calls(session, list.calls);
+                }
             }
             if !self.live(generation) {
                 return;
@@ -1198,6 +1200,9 @@ impl CommsManager {
         path: &std::path::Path,
         upload_id: &str,
     ) -> Result<String> {
+        // Held to the account it starts as: an upload outlives an account
+        // switch, and the rest of a file must not follow it to another server.
+        let rest = self.inner.rest.pinned();
         let org_id = self
             .org_id()
             .ok_or_else(|| CommsError::Protocol("no organization is connected".into()))?;
@@ -1220,9 +1225,7 @@ impl CommsManager {
         self.emit_upload(upload_id, 0, size, "uploading", None);
 
         // The intent is where quota is enforced, before any bytes move.
-        let intent = self
-            .inner
-            .rest
+        let intent = rest
             .create_upload(&org_id, conv_id, &filename, &content_type, size)
             .await
             .inspect_err(|e| {
@@ -1240,7 +1243,7 @@ impl CommsManager {
 
         for part_number in 1..=intent.parts {
             if self.upload_cancelled(upload_id) {
-                let _ = self.inner.rest.abort_upload(&org_id, &intent.file_id).await;
+                let _ = rest.abort_upload(&org_id, &intent.file_id).await;
                 self.finish_upload(upload_id);
                 return Err(CommsError::Protocol("upload canceled".into()));
             }
@@ -1253,15 +1256,13 @@ impl CommsManager {
                 .await
                 .map_err(|e| CommsError::Store(e.to_string()))?;
 
-            let uploaded = match self
-                .inner
-                .rest
+            let uploaded = match rest
                 .upload_part(&org_id, &intent.file_id, part_number, buf)
                 .await
             {
                 Ok(part) => part,
                 Err(e) => {
-                    let _ = self.inner.rest.abort_upload(&org_id, &intent.file_id).await;
+                    let _ = rest.abort_upload(&org_id, &intent.file_id).await;
                     self.emit_upload(upload_id, sent, size, "failed", Some(e.to_string()));
                     self.finish_upload(upload_id);
                     return Err(e);
@@ -1272,12 +1273,7 @@ impl CommsManager {
             self.emit_upload(upload_id, sent, size, "uploading", None);
         }
 
-        let file = match self
-            .inner
-            .rest
-            .complete_upload(&org_id, &intent.file_id, parts)
-            .await
-        {
+        let file = match rest.complete_upload(&org_id, &intent.file_id, parts).await {
             Ok(file) => file,
             Err(e) => {
                 self.emit_upload(upload_id, sent, size, "failed", Some(e.to_string()));
@@ -1479,6 +1475,16 @@ impl CommsManager {
 
     pub fn rest(&self) -> &RestClient {
         &self.inner.rest
+    }
+
+    /// What [`Self::set_target`] was last given.
+    pub fn target(&self) -> Option<OrgTarget> {
+        self.inner.target.lock().unwrap().clone()
+    }
+
+    /// Whether the server this is attached to has calls.
+    pub fn has_calls(&self) -> bool {
+        self.target().is_some_and(|target| target.calls)
     }
 
     /// The org the socket currently targets. Not a guard: a command that
@@ -1965,8 +1971,9 @@ mod tests {
     impl TokenSource for NoToken {
         fn mint(
             &self,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::Result<String>> + Send + '_>>
-        {
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = crate::Result<crate::Access>> + Send + '_>,
+        > {
             Box::pin(async { Err(crate::CommsError::Token("test".into())) })
         }
     }
@@ -1976,8 +1983,9 @@ mod tests {
     impl TokenSource for UnreachableToken {
         fn mint(
             &self,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::Result<String>> + Send + '_>>
-        {
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = crate::Result<crate::Access>> + Send + '_>,
+        > {
             Box::pin(async { Err(crate::CommsError::Transport("no route to host".into())) })
         }
     }
@@ -2030,6 +2038,7 @@ mod tests {
         let mgr = CommsManager::new(store, std::sync::Arc::new(NoToken));
         mgr.set_target(Some(OrgTarget {
             org_id: "org_a".into(),
+            calls: true,
         }));
         {
             let mut state = mgr.inner.state.lock().unwrap();
@@ -2068,6 +2077,7 @@ mod tests {
         let mgr = CommsManager::new(store, std::sync::Arc::new(NoToken));
         mgr.set_target(Some(OrgTarget {
             org_id: "org_a".into(),
+            calls: true,
         }));
         let session = mgr.session().expect("targeted");
         mgr.begin_quiet(session.generation);
@@ -2092,7 +2102,10 @@ mod tests {
     }
 
     fn target(org: &str) -> Option<OrgTarget> {
-        Some(OrgTarget { org_id: org.into() })
+        Some(OrgTarget {
+            org_id: org.into(),
+            calls: true,
+        })
     }
 
     fn fresh() -> CommsManager {
@@ -2408,6 +2421,7 @@ mod tests {
         let mgr = CommsManager::new(store, std::sync::Arc::new(NoToken));
         mgr.set_target(Some(OrgTarget {
             org_id: "org_a".into(),
+            calls: true,
         }));
 
         let call = |id: &str, ended: Option<i64>| crate::wire::Call {
@@ -2463,6 +2477,7 @@ mod tests {
         // on `unavailable` without looping — enough for this invariant.
         mgr.set_target(Some(OrgTarget {
             org_id: "org_a".into(),
+            calls: true,
         }));
 
         assert!(!mgr.is_hydrated("c1"));
@@ -2488,6 +2503,7 @@ mod tests {
         let mgr = CommsManager::new(store, std::sync::Arc::new(NoToken));
         mgr.set_target(Some(OrgTarget {
             org_id: "org_a".into(),
+            calls: true,
         }));
         let mut rx = mgr.subscribe();
 
@@ -2546,6 +2562,7 @@ mod tests {
         let mgr = CommsManager::new(store, std::sync::Arc::new(NoToken));
         mgr.set_target(Some(OrgTarget {
             org_id: "org_a".into(),
+            calls: true,
         }));
 
         mgr.test_mutate_state(|state| {

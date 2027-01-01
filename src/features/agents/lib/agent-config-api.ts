@@ -1,7 +1,6 @@
 // The per-agent settings Settings → Agents edits, written through one command
-// (`agents_configure`, src-tauri/src/commands/agent_config.rs). For an external
-// agent they land in its installed-agents map entry; for the native agent, in
-// Atlas's own config. The answer is the agent's catalog entry as it now
+// (`agents_configure`, src-tauri/src/commands/agent_config.rs). They land in the
+// agent's installed-agents map entry. The answer is the agent's catalog entry as it now
 // stands, and the backend also broadcasts `atlas:agent-catalog:changed`.
 
 import { invoke } from "@tauri-apps/api/core";
@@ -14,7 +13,6 @@ export interface AgentConfigPatch {
   displayName?: string | null;
   hiddenModels?: string[];
   modelOrder?: string[];
-  /** Not for the native agent, whose models come from its gateway. */
   customModels?: CustomModel[];
   launch?: {
     /** Only for an agent with a command of its own (added by hand or from

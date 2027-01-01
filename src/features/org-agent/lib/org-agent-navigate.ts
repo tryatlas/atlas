@@ -17,14 +17,13 @@ import { openSpaceOnPage, openSpaceTab } from "@/features/spaces/lib/open-space"
 import { useOrgAgentStore } from "../stores/org-agent-store";
 import { isAtlasRoute, type OrgAgentTarget } from "./org-agent-links";
 import { emitWindowEvent } from "@/lib/window-events";
+import { webOrigin } from "@/features/auth/lib/server-features";
 
 /** `atlas:comms-jump-to-message`: chat's "jump to this message" request. */
 export interface CommsJumpDetail {
   convId: string;
   messageId: string;
 }
-
-const WEB_ORIGIN = "https://app.tryatlas.cc";
 
 function conversationName(convId: string): string {
   const c = useCommsStore.getState().conversations.find((x) => x.id === convId);
@@ -89,7 +88,7 @@ export function openTarget(target: OrgAgentTarget): void {
     case "web": {
       if (!isAtlasRoute(target.route)) return;
       void import("@tauri-apps/plugin-opener")
-        .then((m) => m.openUrl(`${WEB_ORIGIN}${target.route}`))
+        .then((m) => m.openUrl(`${webOrigin()}${target.route}`))
         .catch(() => {});
       return;
     }

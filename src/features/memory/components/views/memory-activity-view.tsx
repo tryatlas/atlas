@@ -23,6 +23,7 @@ import {
   type ActivityLine,
 } from "../../lib/memory-activity";
 import { pluginIdForSource } from "../../lib/memory-agent";
+import { agentUseText, type AgentUse } from "../../lib/shared-memory-format";
 import { AgentName } from "./memory-entry-parts";
 import { RailNode, RailRow } from "./memory-rail";
 import { FilterMenu } from "./shared-memory-primitives";
@@ -52,6 +53,8 @@ export interface MemoryActivityViewProps {
   /** Whether the log has anything at all, before filters. */
   hasEvents: boolean;
   days: ActivityDay[];
+  /** How each agent used memory since Atlas started. */
+  agents: AgentUse[];
   query: string;
   onQueryChange: (q: string) => void;
   /** The search field's ⌘↵: the typed words, as a memory instruction. */
@@ -101,6 +104,8 @@ export function MemoryActivityView(p: MemoryActivityViewProps) {
           />
         )}
       </div>
+
+      {p.agents.length > 0 && <AgentStrip agents={p.agents} />}
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         {!p.loaded ? (
@@ -178,6 +183,25 @@ export function MemoryActivityView(p: MemoryActivityViewProps) {
         )}
       </div>
     </div>
+  );
+}
+
+/** Whether each agent working here uses memory at all: the list below shows
+ *  only what was written, so an agent that never looks would not be in it. */
+function AgentStrip({ agents }: { agents: AgentUse[] }) {
+  return (
+    <ul
+      aria-label="Agents and memory since Atlas started"
+      title="Since Atlas started"
+      className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-border px-3 py-1.5 text-2xs text-muted-foreground"
+    >
+      {agents.map((use) => (
+        <li key={use.agent} className="flex min-w-0 items-center gap-1.5">
+          <AgentName agent={use.agent} strong />
+          <span>{agentUseText(use)}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 

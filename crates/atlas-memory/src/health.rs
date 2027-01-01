@@ -26,6 +26,13 @@ pub const SNAPSHOT_FILE: &str = "memory.snapshot.sqlite";
 /// A snapshot is refreshed at most this often.
 pub const SNAPSHOT_EVERY_MS: i64 = 24 * 3600 * 1000;
 
+/// [`RecordStore::prune`] keeps everything younger than this, ...
+const KEEP_MS: i64 = 180 * 24 * 3600 * 1000;
+/// ... the newest events whatever their age, ...
+const KEEP_EVENTS: i64 = 5000;
+/// ... and the newest rows of each other kind.
+const KEEP_ROWS: i64 = 500;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Issue {
@@ -264,6 +271,68 @@ impl RecordStore {
         Ok(n)
     }
 
+    /// Drop bookkeeping nobody will read again: old log events, handoff
+    /// notes, verdicts and dreams past what any reader reaches back for, and
+    /// the extraction counters of sessions long over. Memories and their
+    /// revisions are never touched (ADR-0017). Returns how many rows and files
+    /// went.
+    pub fn prune(&self, now: i64) -> Result<usize> {
+        let old = now - KEEP_MS;
+        let mut gone = 0;
+        {
+            let mut conn = self.conn();
+            let tx = conn.transaction()?;
+            for (sql, keep) in [
+                // The newest event stays whatever its age: the next one's
+                // number is counted from it.
+                (
+                    "DELETE FROM events WHERE ts < ?1 AND seq <= (SELECT MAX(seq) FROM events) - ?2",
+                    KEEP_EVENTS,
+                ),
+                (
+                    "DELETE FROM episodes WHERE ended_at < ?1 AND session NOT IN \
+                     (SELECT session FROM episodes ORDER BY ended_at DESC LIMIT ?2)",
+                    KEEP_ROWS,
+                ),
+                (
+                    "DELETE FROM feedback WHERE at < ?1 AND rowid NOT IN \
+                     (SELECT rowid FROM feedback ORDER BY rowid DESC LIMIT ?2)",
+                    KEEP_ROWS,
+                ),
+                (
+                    "DELETE FROM dreams WHERE at < ?1 AND id NOT IN \
+                     (SELECT id FROM dreams ORDER BY id DESC LIMIT ?2) \
+                     AND id NOT IN (SELECT dream_id FROM dream_proposals WHERE status = 'pending')",
+                    KEEP_ROWS,
+                ),
+            ] {
+                gone += tx.execute(sql, [old, keep])?;
+            }
+            gone += tx.execute(
+                "DELETE FROM dream_proposals WHERE dream_id NOT IN (SELECT id FROM dreams)",
+                [],
+            )?;
+            tx.execute(
+                "DELETE FROM retracted_events WHERE seq NOT IN (SELECT seq FROM events)",
+                [],
+            )?;
+            tx.commit()?;
+        }
+        let states = memory_dir(self.root()).join("extract-state");
+        for file in std::fs::read_dir(states).into_iter().flatten().flatten() {
+            let written = file
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(now, |d| i64::try_from(d.as_millis()).unwrap_or(now));
+            if written < old && std::fs::remove_file(file.path()).is_ok() {
+                gone += 1;
+            }
+        }
+        Ok(gone)
+    }
+
     /// Refresh `memory.snapshot.sqlite` when the last one is older than a
     /// day (or missing): `VACUUM INTO` a temp file, then rename. Returns
     /// whether it wrote one. `now` is in ms; the snapshot's age is read from
@@ -308,24 +377,24 @@ impl RecordStore {
 
     /// Archive what nobody wrote or used within
     /// [`EXPIRE_AFTER_MS`](crate::record::EXPIRE_AFTER_MS) (M3, ADR-0018):
-    /// every such candidate, and an active memory only when `resolver` finds
-    /// its citations stale. An active memory without citations never expires
-    /// on time alone: it is the long-term memory. Returns how many archived.
+    /// every such candidate, and an active memory only when every file it
+    /// cites is gone. Lines that changed make a memory stale, which readers
+    /// are told: the code moving on is no proof that what was learned from it
+    /// is wrong. An active memory without citations never expires on time
+    /// alone: it is the long-term memory. Returns how many archived.
     pub fn expire(&self, now: i64, resolver: &dyn crate::citation::Resolver) -> Result<usize> {
-        use crate::citation::{overall, validate, Validity};
+        use crate::citation::Read;
         use crate::record::State;
         let mut ids = Vec::new();
         for e in self.expiry_candidates(now)? {
-            if e.state == State::Candidate {
-                ids.push(e.id);
-                continue;
-            }
-            let each: Vec<Validity> = e
-                .citations()
-                .iter()
-                .map(|c| validate(c, resolver).0)
-                .collect();
-            if overall(&each) == Some(Validity::Stale) {
+            let gone = |c: &crate::citation::Citation| {
+                matches!(
+                    resolver.read_in_tree(&c.path, c.worktree_root.as_deref()),
+                    Read::Missing
+                )
+            };
+            let cited = e.citations();
+            if e.state == State::Candidate || (!cited.is_empty() && cited.iter().all(gone)) {
                 ids.push(e.id);
             }
         }
@@ -363,6 +432,50 @@ mod tests {
             .unwrap()
             .entry
             .id
+    }
+
+    #[test]
+    fn pruning_drops_old_bookkeeping_and_no_memory() {
+        let r = root("prune");
+        let store = open_scope(&r).unwrap();
+        let day = 24 * 3600 * 1000;
+        let now = 1000 * day;
+        let id = write(&store, "Deploys go through Fly", 1);
+        for n in 0..(KEEP_EVENTS + 20) {
+            store
+                .append_event(
+                    crate::record::NewEvent {
+                        agent: "claude".into(),
+                        session_id: format!("s{n}"),
+                        kind: crate::record::EventKind::SessionEnd,
+                        key: String::new(),
+                        payload: serde_json::json!({}),
+                    },
+                    n + 2,
+                )
+                .unwrap();
+        }
+        let states = memory_dir(&r).join("extract-state");
+        std::fs::create_dir_all(&states).unwrap();
+        std::fs::write(states.join("s1.json"), "{}").unwrap();
+
+        assert_eq!(store.prune(100 * day).unwrap(), 0, "nothing is old yet");
+        assert!(store.prune(now).unwrap() >= 20);
+        let kept = store.events_newest(usize::MAX >> 1).unwrap().len();
+        assert_eq!(
+            kept as i64, KEEP_EVENTS,
+            "the newest stay whatever their age"
+        );
+        assert!(states.join("s1.json").exists(), "written just now");
+        assert_eq!(
+            store.get(id, now).unwrap().unwrap().content,
+            "Deploys go through Fly"
+        );
+        assert!(!store.history(id).unwrap().is_empty());
+        assert!(store.check().unwrap().is_empty());
+        let next = store.session_started("later", "claude", now).unwrap();
+        assert_eq!(next.seq as i64, KEEP_EVENTS + 22, "the numbering goes on");
+        assert_eq!(store.prune(now).unwrap(), 1, "one in, the oldest out");
     }
 
     #[test]
@@ -492,12 +605,13 @@ mod tests {
     }
 
     #[test]
-    fn expiry_archives_old_candidates_and_old_stale_citations_only() {
+    fn expiry_archives_old_candidates_and_memories_whose_every_file_is_gone() {
         use crate::citation::{cite, FileResolver};
         use crate::record::{State, CANDIDATE_CONFIDENCE, EXPIRE_AFTER_MS};
         let r = root("expire");
         let store = open_scope(&r).unwrap();
         std::fs::write(r.join("ttl.rs"), "const TTL: u32 = 15;\n").unwrap();
+        std::fs::write(r.join("auth.rs"), "fn auth() {}\n").unwrap();
         let files = FileResolver::new(&r);
         let entry = |content: &str, confidence: f64| NewEntry {
             kind: EntryKind::Fact,
@@ -518,7 +632,10 @@ mod tests {
                 entry("Tokens live 15 minutes", 1.0),
                 1,
                 None,
-                &[cite(&files, "ttl.rs", 1, 1, None).unwrap()],
+                &[
+                    cite(&files, "ttl.rs", 1, 1, None).unwrap(),
+                    cite(&files, "auth.rs", 1, 1, None).unwrap(),
+                ],
             )
             .unwrap()
             .entry
@@ -527,7 +644,12 @@ mod tests {
         let now = 2 + EXPIRE_AFTER_MS;
         // The cited lines still hold: only the candidate expires.
         assert_eq!(store.expire(now, &files).unwrap(), 1);
+        // Changed lines, or one file of two gone: stale, and kept.
         std::fs::write(r.join("ttl.rs"), "const TTL: u32 = 30;\n").unwrap();
+        assert_eq!(store.expire(now, &files).unwrap(), 0);
+        std::fs::remove_file(r.join("ttl.rs")).unwrap();
+        assert_eq!(store.expire(now, &files).unwrap(), 0);
+        std::fs::remove_file(r.join("auth.rs")).unwrap();
         assert_eq!(store.expire(now, &files).unwrap(), 1);
         let state = |id| store.get(id, now).unwrap().unwrap().state;
         assert_eq!(state(candidate), State::Archived);

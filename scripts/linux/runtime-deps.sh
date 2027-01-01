@@ -14,10 +14,6 @@
 #   tray icon      libayatana-appindicator3-1    libayatana-appindicator-gtk3   libayatana-appindicator
 #   GLib           libglib2.0-0                  glib2                          (in gtk3)
 #   TLS            (in libwebkit2gtk)            (in webkit2gtk4.1)             openssl
-#   agent sandbox  bubblewrap                    bubblewrap                     bubblewrap
-#
-# bubblewrap is exec'd, not linked, so no library scan can find it: it must
-# be named here or the native agent cannot run commands.
 
 # shellcheck disable=SC2034 # read by the scripts that source this file
 DEB_DEPENDS=(
@@ -25,7 +21,6 @@ DEB_DEPENDS=(
   libgtk-3-0
   libayatana-appindicator3-1
   libglib2.0-0
-  bubblewrap
 )
 # Libraries the binary links that the deb does not name, because each is a
 # hard dependency of a package in DEB_DEPENDS and apt installs it with that
@@ -55,7 +50,6 @@ RPM_REQUIRES=(
   gtk3
   libayatana-appindicator-gtk3
   glib2
-  bubblewrap
 )
 # shellcheck disable=SC2034
 ARCH_DEPENDS=(
@@ -63,5 +57,4 @@ ARCH_DEPENDS=(
   gtk3
   libayatana-appindicator
   openssl
-  bubblewrap
 )

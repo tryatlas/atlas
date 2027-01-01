@@ -60,6 +60,7 @@ import {
 import { FILE_DOCK_RESERVE } from "@/features/explorer/lib/file-tabs";
 import { Button } from "@tryatlas/design";
 import { onWindowEvent } from "@/lib/window-events";
+import { track } from "@/features/telemetry/lib/track";
 
 /**
  * A file tab: the file's text in the code editor (`codemirror-file-view.tsx`),
@@ -296,6 +297,10 @@ export function EditorPanel({ tabId, filePath, containerHeight }: EditorPanelPro
         summary: path.split("/").pop() ?? path,
         payload: { path, bytes: content.length },
       });
+      // The extension only, as `agent_turn_completed`'s `file_extensions`:
+      // never a name or a stem, and a dotfile reports none.
+      const extension = /^[^.].*\.([a-z0-9]{1,8})$/i.exec(path.split(/[\\/]/).pop() ?? "")?.[1];
+      track("editor_file_saved", extension ? { extension: extension.toLowerCase() } : {});
       // A save mutates the working tree: refresh git status now
       // instead of waiting for the watcher. Lazy, to keep the editor
       // decoupled from the git store.

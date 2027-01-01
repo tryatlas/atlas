@@ -54,6 +54,10 @@
     "cross": true
   },
   {
+    "crate": "atlas-endpoints",
+    "clippy": true
+  },
+  {
     "crate": "atlas-checkpoint",
     "clippy": true
   },
@@ -95,11 +99,6 @@
   {
     "crate": "atlas-memory",
     "clippy": true
-  },
-  {
-    "crate": "atlas-native-agent",
-    "clippy": true,
-    "sandbox": true
   },
   {
     "crate": "atlas-redact",

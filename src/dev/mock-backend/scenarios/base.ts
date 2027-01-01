@@ -184,7 +184,6 @@ export const baseHandlers: MockHandlers = {
 
   // ── agents ──────────────────────────────────────────────────────────────
   ...agentHandlers,
-  agents_set_effort: nothing,
 
   // ── everything else, one fixture file per surface ───────────────────────
   //
@@ -224,6 +223,8 @@ export const baseHandlers: MockHandlers = {
   knowledge_export_workspace_md: nothing,
   knowledge_export_workspace_html: nothing,
   telemetry_set_org: nothing,
+  telemetry_org_lifecycle: nothing,
+  telemetry_track: nothing,
 
   // ── Tauri plugins ───────────────────────────────────────────────────────
   "plugin:app|version": () => "0.0.0-mock",

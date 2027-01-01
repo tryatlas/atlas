@@ -23,8 +23,8 @@ import { WINDOWS_TARGET, crateSteps } from "../scripts/ci-crates.mjs";
  * The second half pins two shapes in the Rust jobs that fail slowly or
  * silently rather than loudly: the per-crate clippy pass, which
  * scripts/ci-crates.mjs builds (one, never two —
- * a second pass with different arguments re-lints the whole ported engine
- * for nothing) and the sccache wiring (a `RUSTC_WRAPPER` with no sccache on
+ * a second pass with different arguments re-lints every workspace member
+ * it reaches for nothing) and the sccache wiring (a `RUSTC_WRAPPER` with no sccache on
  * PATH fails every cargo call; incremental compilation on makes every sccache
  * lookup a miss without an error) and the cache budget (an entry saved from a
  * ref nothing restores from only evicts entries that something does). The
@@ -223,9 +223,9 @@ describe("CI's Rust jobs", () => {
 
   it("installs sccache in every job that routes rustc through it, before any cargo runs", () => {
     const wrapped = [...jobs].filter(([, block]) => /^\s*RUSTC_WRAPPER:\s*sccache\b/m.test(block));
-    // Floor guard: the app, engine dialect and per-crate jobs.
+    // Floor guard: the app and per-crate jobs.
     expect(wrapped.map(([id]) => id)).toEqual(
-      expect.arrayContaining(["app", "app-linux", "engine-dialect", "crates"]),
+      expect.arrayContaining(["app", "app-linux", "crates"]),
     );
     for (const [id, block] of wrapped) {
       const steps = stepsOf(block);
@@ -243,31 +243,6 @@ describe("CI's Rust jobs", () => {
     // call added there.
     const header = src.slice(0, src.search(/^jobs:\s*$/m));
     expect(header).not.toMatch(/^\s*RUSTC_WRAPPER:/m);
-  });
-
-  it("keeps scripts/test-rust.sh testing the same engine crates as the engine dialect job", () => {
-    // `bun run test:rust` is the local subset of CI; its engine `-p` list is
-    // a copy of the job's, and a copy drifts unless something compares them.
-    const packages = (text: string) =>
-      [...text.matchAll(/-p (atlas-engine-[a-z0-9-]+)/g)].map((m) => m[1]).sort();
-    const job = stepsOf(jobs.get("engine-dialect")!)
-      .map((s) => s.run ?? "")
-      .join("\n");
-    const script = readFileSync(path.join(REPO_ROOT, "scripts", "test-rust.sh"), "utf8");
-    expect(packages(job)).toContain("atlas-engine-api");
-    expect(packages(job)).toEqual(
-      expect.arrayContaining([
-        "atlas-engine-app-server",
-        "atlas-engine-backend-client",
-        "atlas-engine-core",
-        "atlas-engine-exec-server",
-        "atlas-engine-hooks",
-        "atlas-engine-linux-sandbox",
-        "atlas-engine-rmcp-client",
-        "atlas-engine-skills-extension",
-      ]),
-    );
-    expect(packages(script)).toEqual(packages(job));
   });
 
   it("keeps incremental compilation off, which sccache requires", () => {

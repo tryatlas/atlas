@@ -88,8 +88,30 @@ pub fn model() -> MenuModel {
 /// accelerators without rebuilding the menu. Only exists where the menu does.
 pub struct MenuItems(pub HashMap<String, MenuItem<tauri::Wry>>);
 
+/// Where each action item sits, so one can be taken out of the menu and put
+/// back: a part of Atlas the signed-in server lacks is not in the menu at all.
+pub struct MenuPlaces(HashMap<String, (Submenu<tauri::Wry>, usize)>);
+
+/// Take `id` out of the menu, or put it back where it was. Nothing to do where
+/// Atlas installs no menu, or when it is already so.
+pub fn set_shown(app: &tauri::AppHandle, id: &str, shown: bool) -> tauri::Result<()> {
+    let (Some(items), Some(places)) = (app.try_state::<MenuItems>(), app.try_state::<MenuPlaces>())
+    else {
+        return Ok(());
+    };
+    let (Some(item), Some((submenu, position))) = (items.0.get(id), places.0.get(id)) else {
+        return Ok(());
+    };
+    match (submenu.get(id).is_some(), shown) {
+        (false, true) => submenu.insert(item, *position),
+        (true, false) => submenu.remove(item),
+        _ => Ok(()),
+    }
+}
+
 pub fn build(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let mut custom = HashMap::new();
+    let mut places = HashMap::new();
     let menu = Menu::new(app)?;
     for def in model().menus {
         let mut submenu = SubmenuBuilder::with_id(app, def.id.as_str(), def.label.as_str());
@@ -126,9 +148,16 @@ pub fn build(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             };
         }
         let submenu: Submenu<tauri::Wry> = submenu.build()?;
+        for (position, item) in submenu.items()?.iter().enumerate() {
+            let id = item.id().0.clone();
+            if custom.contains_key(&id) {
+                places.insert(id, (submenu.clone(), position));
+            }
+        }
         menu.append(&submenu)?;
     }
     app.manage(MenuItems(custom));
+    app.manage(MenuPlaces(places));
     Ok(menu)
 }
 

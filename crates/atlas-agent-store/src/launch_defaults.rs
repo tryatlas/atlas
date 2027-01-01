@@ -86,7 +86,9 @@ impl SeedConditions {
 /// had yet. Returns whether the entry changed.
 ///
 /// A default whose condition doesn't hold is left unseeded, so it can be
-/// seeded on a later start once it does. One whose variable the user already
+/// seeded on a later start once it does; one seeded while it did is taken
+/// back out (turning `atlasOnlyMemory` off gives each agent its own memory
+/// back), unless the user has changed its value since. One whose variable the user already
 /// set is marked seeded without touching their value.
 pub fn seed(agent_id: &str, entry: &mut AgentServerSettings, conditions: SeedConditions) -> bool {
     let Some(defaults) = DEFAULTS.get(agent_id) else {
@@ -96,7 +98,15 @@ pub fn seed(agent_id: &str, entry: &mut AgentServerSettings, conditions: SeedCon
     let mut changed = false;
     for default in defaults {
         let marker = default.marker();
-        if seeded.contains(&marker) || !conditions.holds(default.when) {
+        if !conditions.holds(default.when) {
+            if let Some(at) = seeded.iter().position(|m| *m == marker) {
+                seeded.remove(at);
+                unset(env, default);
+                changed = true;
+            }
+            continue;
+        }
+        if seeded.contains(&marker) {
             continue;
         }
         match &default.target {
@@ -136,8 +146,40 @@ pub fn seed(agent_id: &str, entry: &mut AgentServerSettings, conditions: SeedCon
     changed
 }
 
-/// [`seed`] over every entry of the installed map: the migration for agents
-/// installed before their defaults were written at install. Idempotent.
+/// Take `default` back out of `env` while it still has the value it was
+/// seeded with.
+fn unset(env: &mut HashMap<String, String>, default: &LaunchDefault) {
+    match &default.target {
+        Target::Env { env: name } => {
+            let seeded = default.value.as_str();
+            if env.get(name).map(String::as_str) == seeded {
+                env.remove(name);
+            }
+        }
+        Target::Json { json, key } => {
+            let Some(mut object) = env
+                .get(json)
+                .and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok())
+                .and_then(|v| v.as_object().cloned())
+            else {
+                return;
+            };
+            if object.get(key) != Some(&default.value) {
+                return;
+            }
+            object.remove(key);
+            if object.is_empty() {
+                env.remove(json);
+            } else {
+                env.insert(json.clone(), serde_json::Value::Object(object).to_string());
+            }
+        }
+    }
+}
+
+/// [`seed`] over every entry of the installed map: at boot, for agents
+/// installed before their defaults were written at install, and when a
+/// setting a default depends on changes. Idempotent.
 pub fn seed_all(settings: &mut AllAgentServersSettings, conditions: SeedConditions) -> bool {
     let mut changed = false;
     for (id, entry) in settings.0.iter_mut() {
@@ -274,5 +316,39 @@ mod tests {
         assert!(!env(&entry).contains_key("CLAUDE_CODE_DISABLE_AUTO_MEMORY"));
         assert!(seed("claude-acp", &mut entry, ON));
         assert!(env(&entry).contains_key("CLAUDE_CODE_DISABLE_AUTO_MEMORY"));
+    }
+
+    /// Turning the setting off used to change nothing for an agent already
+    /// installed: its own memory stayed off for good.
+    #[test]
+    fn turning_atlas_only_memory_off_takes_its_defaults_back_out() {
+        let mut claude = AgentServerSettings::registry();
+        seed("claude-acp", &mut claude, ON);
+        assert!(seed("claude-acp", &mut claude, OFF));
+        assert!(!env(&claude).contains_key("CLAUDE_CODE_DISABLE_AUTO_MEMORY"));
+        assert!(
+            env(&claude).contains_key("ANTHROPIC_API_KEY"),
+            "an unconditional default stays"
+        );
+        assert!(!seed("claude-acp", &mut claude, OFF), "once");
+
+        let mut codex = AgentServerSettings::registry();
+        codex
+            .seeding_mut()
+            .0
+            .insert("CODEX_CONFIG".into(), r#"{"model":"x"}"#.into());
+        seed("codex-acp", &mut codex, ON);
+        seed("codex-acp", &mut codex, OFF);
+        let config: serde_json::Value = serde_json::from_str(&env(&codex)["CODEX_CONFIG"]).unwrap();
+        assert_eq!(config, serde_json::json!({ "model": "x" }));
+
+        // A value the user changed since is theirs.
+        let mut own = AgentServerSettings::registry();
+        seed("claude-acp", &mut own, ON);
+        own.seeding_mut()
+            .0
+            .insert("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "0".into());
+        seed("claude-acp", &mut own, OFF);
+        assert_eq!(env(&own)["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "0");
     }
 }

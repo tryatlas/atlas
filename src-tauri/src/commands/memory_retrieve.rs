@@ -5,11 +5,11 @@
 //! record, so every agent that takes the server reaches the long-term index
 //! through one tool (ADR-0010: nothing is pushed per turn any more).
 //!
-//! Retrieval runs through the fused `MemoryEngine` (HNSW + graph) using the
+//! Retrieval runs through the fused `MemoryEngine` (HNSW + BM25) using the
 //! single app-wide MiniLM provider held by [`MemoryRegistry`] — the same
-//! instance the indexer, graph, query and chat share, so the model is never
-//! re-loaded here. **Strictly best-effort**: a missing model, an unbuilt
-//! index, or any error is a silent empty result, and the whole call is
+//! instance the indexer, graph and query share, so the model is never
+//! re-loaded here. Without the model, keywords alone answer. **Best-effort**:
+//! an unbuilt index or any error is an empty result, and the whole call is
 //! time-bounded so it can never stall a tool call.
 
 use std::sync::Arc;
@@ -34,11 +34,11 @@ pub struct RetrievedDoc {
 }
 
 /// Retrieve up to `top_k` index docs relevant to `query`, via the fused
-/// `MemoryEngine`: HNSW (embedding, primary) + graph (down-weighted),
+/// `MemoryEngine`: HNSW (embedding) + BM25 (keywords),
 /// RRF-fused and Jaccard-deduped behind the engine. The memory tool server's
 /// `memory_search` is its consumer, so it improves every agent.
 ///
-/// Empty on any failure (no model, no engine, timeout) — callers treat empty as
+/// Empty on any failure (no engine, timeout) — callers treat empty as
 /// "skip". Time-bounded so it can never stall a tool call.
 pub async fn retrieve(
     app: &AppHandle,
@@ -61,13 +61,9 @@ pub async fn retrieve(
 }
 
 /// Engine-backed retrieval: resolve the project's `MemoryEngine` through the
-/// registry, take the **read lock**, embed+fuse via [`MemoryEngine::retrieve`]
+/// registry, embed+fuse via [`MemoryEngine::retrieve`]
 /// using the registry's **shared** provider, and map `atlas_memory::RetrievedDoc`
 /// onto the local [`RetrievedDoc`].
-#[expect(
-    clippy::await_holding_invalid_type,
-    reason = "retrieve borrows out of the guard; try_read (not read().await) is what keeps this non-blocking"
-)]
 async fn retrieve_engine(
     app: &AppHandle,
     project_path: &str,
@@ -78,30 +74,16 @@ async fn retrieve_engine(
         return Vec::new();
     }
     let registry = app.state::<Arc<MemoryRegistry>>();
-    // Shared on-device provider (loaded once, reused by the indexer). Absent until
-    // the MiniLM model is downloaded → nothing to retrieve, skip silently.
-    let Some(provider) = registry.provider(app).await else {
-        return Vec::new();
-    };
+    // Shared on-device provider (loaded once, reused by the indexer). Absent
+    // until the model is downloaded: the words of the documents still answer.
+    let provider = registry.provider(app).await;
     let Ok(engine) = registry.inner().engine_for_async(project_path).await else {
         return Vec::new();
     };
-    // try_read, never read().await: the indexer holds the WRITE lock for the
-    // whole of a re-embed pass, and a big working-tree churn keeps it busy for
-    // minutes. Queueing a tool call behind indexing turned "agent is thinking"
-    // into a flat 6s stall (the timeout) while the index was warm. Busy index
-    // ⇒ the search answers from the record alone this time.
-    let Ok(guard) = engine.try_read() else {
-        tracing::debug!(
-            target: "atlas::shared_memory",
-            "memory index busy (indexer holds the write lock) — memory_search skips the index"
-        );
-        return Vec::new();
-    };
-    let docs = guard.retrieve(query, top_k, &provider).await;
-    drop(guard);
-
-    docs.into_iter()
+    engine
+        .retrieve(query, top_k, provider.as_deref())
+        .await
+        .into_iter()
         .map(|d| RetrievedDoc {
             id: d.id,
             title: d.title,
@@ -111,20 +93,13 @@ async fn retrieve_engine(
         .collect()
 }
 
-/// How long `memory_forget` will wait for the index write lock before giving
-/// up on evicting the document itself.
-const EVICT_LOCK_TIMEOUT_SECS: u64 = 2;
-
 /// Drop one document from the project's index, now rather than at the next
 /// whole-corpus pass.
 ///
 /// `memory_forget` calls this so that `{"forgotten": true}` is true of the
-/// index as well as the record. Bounded for the same reason retrieval is: the
-/// indexer holds the WRITE lock for an entire re-embed pass, and a tool call
-/// must not queue behind one. A miss is recoverable — `memory_search` drops a
-/// forgotten entry's document at read time, and the next pass removes it for
-/// good — so waiting indefinitely would trade bounded staleness for an
-/// unbounded stall.
+/// index as well as the record. An index pass running meanwhile does not bring
+/// the document back (`CorpusIndex::apply`). A failure asks for a reindex: a
+/// pass that gathers the corpus again no longer finds the entry.
 ///
 /// Returns whether the document was actually removed.
 pub async fn evict_doc(app: &AppHandle, project_path: &str, doc_id: &str) -> bool {
@@ -132,27 +107,62 @@ pub async fn evict_doc(app: &AppHandle, project_path: &str, doc_id: &str) -> boo
     let Ok(engine) = registry.inner().engine_for_async(project_path).await else {
         return false;
     };
-    let Ok(mut guard) =
-        tokio::time::timeout(Duration::from_secs(EVICT_LOCK_TIMEOUT_SECS), engine.write()).await
-    else {
-        tracing::warn!(
-            target: "atlas::shared_memory",
-            doc_id,
-            "memory index busy — asking for a reindex instead of evicting"
-        );
-        // Self-heal: a pass that re-gathers the corpus will not find the
-        // deleted entry and will drop its document, so the window closes
-        // without anyone having to notice the eviction was skipped.
-        registry.enqueue_index(project_path);
-        return false;
-    };
-    match guard.evict(doc_id) {
+    // Another folder of the same repository (a worktree) indexes the same
+    // record: its copy goes too.
+    let mut engines = registry.engines_of_scope(project_path).await;
+    if !engines.iter().any(|e| Arc::ptr_eq(e, &engine)) {
+        engines.push(engine);
+    }
+    let id = doc_id.to_string();
+    let evicted = tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
+        let mut any = false;
+        for engine in engines {
+            any |= engine.evict(&id)?;
+        }
+        Ok(any)
+    })
+    .await
+    .map_err(anyhow::Error::from)
+    .and_then(|r| r);
+    // A forgotten fact no longer counts towards global memory.
+    let _ = registry.enqueue(super::memory_indexer::Job::Compact {
+        cwd: project_path.to_string(),
+    });
+    match evicted {
         Ok(removed) => removed,
         Err(e) => {
             tracing::warn!(target: "atlas::shared_memory", doc_id, "evict failed: {e:#}");
-            drop(guard);
             registry.enqueue_index(project_path);
             false
         }
     }
+}
+
+/// [`evict_doc`] for a record entry whose kind is not known any more.
+pub async fn evict_entry(app: &AppHandle, project_path: &str, id: i64) {
+    for kind in atlas_memory::record::EntryKind::ALL {
+        let doc = super::agent_memory::shared_doc_id(kind.as_str(), id);
+        evict_doc(app, project_path, &doc).await;
+    }
+}
+
+/// Drop every document that came from the record, after it was cleared.
+pub async fn evict_record(app: &AppHandle, project_path: &str) {
+    let registry = app.state::<Arc<MemoryRegistry>>();
+    let engines = registry.engines_of_scope(project_path).await;
+    let evicted = tokio::task::spawn_blocking(move || {
+        engines
+            .iter()
+            .try_for_each(|e| e.evict_prefix("shared:").map(|_| ()))
+    })
+    .await
+    .map_err(anyhow::Error::from)
+    .and_then(|r| r);
+    if let Err(e) = evicted {
+        tracing::warn!(target: "atlas::shared_memory", "cleared memory not evicted: {e:#}");
+        registry.enqueue_index(project_path);
+    }
+    let _ = registry.enqueue(super::memory_indexer::Job::Compact {
+        cwd: project_path.to_string(),
+    });
 }

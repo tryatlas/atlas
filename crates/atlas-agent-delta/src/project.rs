@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use agent_client_protocol::schema::v1 as acp;
+use agent_client_protocol::v1::schema as acp;
 use atlas_acp_thread::{
     AgentThreadEntry, AssistantMessageChunk, ContentBlock, PermissionOptions,
     ToolCall as ThreadToolCall, ToolCallContent, ToolCallStatus as ThreadToolCallStatus,

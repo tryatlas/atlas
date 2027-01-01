@@ -37,6 +37,7 @@ import {
 } from "@/features/editor/lib/dirty-close";
 import type { Project as ProjectWire } from "@/bindings/app-state/Project";
 import type { NullsDropped } from "@/lib/drop-nulls";
+import { track } from "@/features/telemetry/lib/track";
 
 /** The org id used to tag newly-created projects so they belong to
  *  the org the user is currently in. Read lazily to avoid an import-time
@@ -265,6 +266,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
         orgId: org,
       };
       set((s) => ({ projects: [...s.projects, ws] }));
+      track("project_added");
       scheduleAppStateSave();
       await get().actions.switchTo(ws.id);
       return ws.id;
@@ -293,6 +295,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
         orgId: org,
       };
       set((s) => ({ projects: [...s.projects, ws] }));
+      track("project_added");
       scheduleAppStateSave();
       return ws.id;
     },

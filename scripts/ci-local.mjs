@@ -66,17 +66,11 @@
  *     job run on a Mac gets its clippy pass again with `--target` for CI's
  *     Linux triple (CI_EXTRA_CLIPPY_TARGET, read by scripts/ci-crates.mjs). Nothing links, so no Linux linker or sysroot is
  *     needed; the standard library comes from rust-toolchain.toml's `targets`.
- *   - Code that only *runs* correctly on Linux: the engine's sandbox, which
- *     is bubblewrap, landlock and seccomp there and seatbelt on a Mac. The
- *     macOS sandbox lets through what landlock denies, so its tests passed
- *     here and failed in CI. No Mac-side check can stand in for a Linux
- *     kernel. These jobs (`needsLinux`) are the ones the container is for;
- *     the app's Linux compile check is in the same set, because src-tauri's
- *     GTK and WebKit headers exist only in a Linux userland. By default they
- *     run here (the app's Linux check is skipped) and the summary names them,
- *     leaving their Linux behaviour to CI. ATLAS_CI_LINUX=needed sends them
- *     to the container, and only when the plan includes them: a change that
- *     does not reach the engine never starts it.
+ *   - Code that needs a Linux userland to compile at all: src-tauri's GTK and
+ *     WebKit headers exist nowhere else. The app's Linux compile check
+ *     (`needsLinux`) is what the container is for. By default it is skipped
+ *     here and the summary names it, leaving it to CI. ATLAS_CI_LINUX=needed
+ *     sends it to the container, and only when the plan includes it.
  *
  * The container is built from scripts/ci-linux/Dockerfile. Its target dir
  * cannot share the host's, so it lives in a volume with the cargo registry;
@@ -104,16 +98,13 @@
  *   - Inside the container, `sudo apt-get` steps are skipped (the image has
  *     what they install) and `git config --global` runs, since its HOME is a
  *     volume, not yours.
- *   - bubblewrap needs the container's seccomp, AppArmor and /proc masks
- *     relaxed (see sandboxOpts). Without them the engine's sandbox fails as
- *     it would on a runner without bwrap installed.
  *   - One container per job, as CI gives each job its own VM: started when
  *     the job starts, each step run in it with `docker exec`, removed when
  *     the job ends (or the run is interrupted). Steps of one job share its
  *     filesystem, `/tmp` and leftover processes included, exactly as they
  *     share a runner in CI; nothing outside the volumes reaches the next job.
  *   - Two lanes. The jobs left on this machine (the macOS app, and under `needed`
- *     every crate but the sandbox one) run alongside
+ *     every crate) run alongside
  *     the container's, which still run one after another. The two never share
  *     a target dir, so neither waits on the other's cargo lock and nothing is
  *     built twice; they only share cores, and each leaves some idle (linking,
@@ -127,14 +118,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import {
-  REPO_ROOT,
-  changedFiles,
-  dialectPackages,
-  loadWorkspace,
-  plan,
-  readCrateMatrix,
-} from "./ci-affected.mjs";
+import { REPO_ROOT, changedFiles, loadWorkspace, plan, readCrateMatrix } from "./ci-affected.mjs";
 import { hostOs, linuxMode, needsLinux, placement } from "./ci-placement.mjs";
 
 if (typeof Bun === "undefined") {
@@ -153,8 +137,9 @@ function linuxTriple(job) {
 /** A step matching this changes the machine it runs on; see the docblock. */
 const MUTATES_MACHINE = /\bsudo\b|git config --global/;
 
-const ciYmlText = readFileSync(path.join(REPO_ROOT, ".github", "workflows", "ci.yml"), "utf8");
-const ciYml = Bun.YAML.parse(ciYmlText);
+const ciYml = Bun.YAML.parse(
+  readFileSync(path.join(REPO_ROOT, ".github", "workflows", "ci.yml"), "utf8"),
+);
 
 /** `if: matrix.flag`, `if: !matrix.flag`, optionally inside `${{ }}`. */
 function matrixCondition(cond, entry) {
@@ -232,13 +217,11 @@ function plannedNames(argv) {
   const p = plan(changedFiles(base, undefined), {
     workspace: loadWorkspace(),
     crates,
-    dialect: dialectPackages(ciYmlText),
   });
   const names = new Set(["frontend", ...p.crates.map((c) => c.crate)]);
   if (p.app) {
     for (const id of ["app", "app-linux", "app-windows"]) names.add(ciYml.jobs[id].name);
   }
-  if (p.engineDialect) names.add(ciYml.jobs["engine-dialect"].name);
   if (p.e2e) names.add(ciYml.jobs.e2e.name);
   return { names, why: `${p.reason} since ${base.slice(0, 12)}` };
 }
@@ -271,21 +254,6 @@ const DOCKER = process.env.ATLAS_CI_DOCKER || "docker";
 /** Where scripts/ci-linux/Dockerfile installs entrypoint.sh. */
 const ENTRYPOINT = "/usr/local/bin/ci-linux-entrypoint";
 const IMAGE_DIR = path.join(REPO_ROOT, "scripts", "ci-linux");
-
-/**
- * What bubblewrap needs from the container: seccomp off so it can create a
- * user namespace, /proc unmasked so it can mount a fresh one (Podman spells
- * that `unmask=ALL`), and AppArmor off, since Docker's default profile on
- * Ubuntu and Debian hosts denies mount. On OrbStack the first two are each
- * required; with any one missing bwrap fails before running anything.
- */
-function sandboxOpts(podman) {
-  return [
-    "seccomp=unconfined",
-    "apparmor=unconfined",
-    podman ? "unmask=ALL" : "systempaths=unconfined",
-  ].flatMap((o) => ["--security-opt", o]);
-}
 
 function docker(args) {
   return spawnSync(DOCKER, args, { encoding: "utf8" });
@@ -461,7 +429,6 @@ function containerContext(why, hint = "") {
   }
   // `docker info` and `podman info` answer in different shapes.
   const info = probe.info;
-  const podman = Boolean(info.host);
   const arch = /^(aarch64|arm64)$/.test(info.Architecture ?? info.host?.arch) ? "arm64" : "x64";
   const rootless =
     info.host?.security?.rootless === true ||
@@ -506,7 +473,6 @@ function containerContext(why, hint = "") {
     arch,
     image: ensureImage(),
     opts: [
-      ...sandboxOpts(podman),
       ...mounts.flatMap((m) => ["-v", m]),
       "-e",
       `ATLAS_UID=${uid}`,
@@ -637,7 +603,7 @@ async function main(argv) {
     console.log(`ci-local: ${jobs.length} of ${all.length} jobs (${why})`);
   }
   // Fastest feedback first: the frontend takes about a minute, the app longest.
-  const rank = { frontend: 0, e2e: 1, crates: 1, "engine-dialect": 2, "app-linux": 3, app: 4 };
+  const rank = { frontend: 0, e2e: 1, crates: 1, "app-linux": 2, app: 3 };
   jobs.sort((a, b) => (rank[a.id] ?? 1) - (rank[b.id] ?? 1));
 
   // Placement is settled before Docker is asked anything, so a plan with no
@@ -730,7 +696,7 @@ async function main(argv) {
   if (untested.length) {
     console.log(
       `\n  Not run on Linux (Linux mode \`${mode}\`, from ${source}): ${untested.map((j) => j.name).join(", ")}. ` +
-        "Their Linux-only behaviour (the engine's sandbox, the app's GTK build) is untested until CI runs them; " +
+        "Their Linux-only behaviour (the app's GTK build) is untested until CI runs them; " +
         "ATLAS_CI_LINUX=needed or --linux runs them in the container.",
     );
   }

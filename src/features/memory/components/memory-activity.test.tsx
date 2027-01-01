@@ -8,10 +8,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => import("@/test/tauri-core"));
 vi.mock("@tauri-apps/api/event", () => import("@/test/tauri-event"));
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryActivity } from "./memory-activity";
 import { useSharedMemoryStore } from "../stores/shared-memory-store";
+import { agentUseText } from "../lib/shared-memory-format";
+import { tauri } from "@/test/tauri-fake";
 import { useAskAgentStore } from "@/features/ask-agent/stores/ask-agent-store";
 import { useChatStore } from "@/features/chat/stores/chat-store";
 import { useLayoutStore } from "@/features/layout/stores/layout-store";
@@ -55,6 +57,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  tauri.reset();
   useAskAgentStore.setState({ request: null });
 });
 
@@ -76,5 +79,39 @@ describe("Why did you learn this?", () => {
     expect(request?.target).toBe("new");
     const provenance = request?.context[request.context.length - 1];
     expect(provenance?.kind === "quote" && provenance.text).toContain("Session: elsewhere");
+  });
+});
+
+describe("which agents use memory", () => {
+  it("names each agent, one that never looked included", async () => {
+    tauri.handle({
+      memory_agent_use: () => [
+        { agent: "codex-acp", sessions: 3, read: 2, saved: 1 },
+        { agent: "opencode", sessions: 1, read: 0, saved: 0 },
+      ],
+    });
+    render(<MemoryActivity onAsk={() => {}} />);
+    const strip = await screen.findByRole("list", {
+      name: "Agents and memory since Atlas started",
+    });
+    const rows = within(strip).getAllByRole("listitem");
+    expect(rows[0].textContent).toContain("read memory in 2 of 3 sessions, saved 1");
+    expect(rows[1].textContent).toContain("hasn't read memory, saved nothing");
+    expect(tauri.invoke).toHaveBeenCalledWith("memory_agent_use", { projectPath: "/repo" });
+  });
+
+  it("shows nothing before an agent has worked here", async () => {
+    render(<MemoryActivity onAsk={() => {}} />);
+    await waitFor(() =>
+      expect(tauri.invoke).toHaveBeenCalledWith("memory_agent_use", { projectPath: "/repo" }),
+    );
+    expect(screen.queryByRole("list", { name: /Agents and memory/ })).toBeNull();
+  });
+
+  it("says a single or complete reading plainly", () => {
+    const text = (sessions: number, read: number, saved: number) =>
+      agentUseText({ agent: "x", sessions, read, saved });
+    expect(text(1, 1, 0)).toBe("read memory, saved nothing");
+    expect(text(3, 3, 4)).toBe("read memory in all 3 sessions, saved 4");
   });
 });

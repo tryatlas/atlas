@@ -219,7 +219,7 @@ fn compute_policies(
     let mut out: Vec<Policy> = Vec::new();
     for probe in CATALOG {
         let qv = embedder
-            .embed_one(probe.query)
+            .embed_query(probe.query)
             .map_err(|e| format!("embed probe: {e}"))?;
 
         // Rank file-backed docs by the coarse doc-level vector.

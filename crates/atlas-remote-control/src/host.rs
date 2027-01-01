@@ -54,7 +54,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use atlas_agent_wire::SessionDeltaEnvelope;
-use atlas_artifacts::{Keepalive, TokenSource};
+use atlas_artifacts::{Access, Keepalive, TokenSource};
+use atlas_endpoints::{ws_scheme, Endpoints};
 use futures_util::{Sink, SinkExt, StreamExt};
 use serde::Serialize;
 use tokio::sync::{mpsc, watch, Notify};
@@ -195,8 +196,9 @@ pub struct HostConfig {
     pub agent: String,
     pub model: Option<String>,
     pub capabilities: Vec<Capability>,
-    /// `wss://…` (from [`atlas_artifacts::ws_base`] unless a test says otherwise).
-    pub ws_base: String,
+    /// Dial here instead of the ingest service of the token's own server. For
+    /// tests.
+    pub ws_base: Option<String>,
     pub keepalive: Keepalive,
     pub backoff_min: Duration,
     pub backoff_max: Duration,
@@ -215,7 +217,7 @@ impl std::fmt::Debug for HostConfig {
 }
 
 impl HostConfig {
-    /// The defaults for production: the resolved ingest base, the RC
+    /// The defaults for production: the RC
     /// keepalive, a 1 s – 30 s backoff.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -237,7 +239,7 @@ impl HostConfig {
             agent,
             model,
             capabilities,
-            ws_base: atlas_artifacts::ws_base(),
+            ws_base: None,
             keepalive: HOST_KEEPALIVE,
             backoff_min: Duration::from_secs(1),
             backoff_max: Duration::from_secs(30),
@@ -245,8 +247,12 @@ impl HostConfig {
         }
     }
 
-    fn url(&self) -> String {
-        let base = format!("{}/rc/host/ws", self.ws_base.trim_end_matches('/'));
+    fn url(&self, endpoints: &Endpoints) -> String {
+        let base = self
+            .ws_base
+            .clone()
+            .unwrap_or_else(|| ws_scheme(&endpoints.ingest));
+        let base = format!("{}/rc/host/ws", base.trim_end_matches('/'));
         match reqwest::Url::parse(&base) {
             Ok(mut url) => {
                 url.query_pairs_mut().append_pair("room", &self.room_id);
@@ -537,7 +543,7 @@ impl Supervisor {
                 s.state = LinkState::Connecting;
             });
             let exit = match self.mint().await {
-                Some(token) => self.attempt(token).await,
+                Some(access) => self.attempt(access).await,
                 None => Exit::Retry {
                     live: false,
                     error: "could not mint a token".into(),
@@ -603,9 +609,9 @@ impl Supervisor {
         }
     }
 
-    async fn mint(&self) -> Option<String> {
+    async fn mint(&self) -> Option<Access> {
         match self.tokens.mint().await {
-            Ok(token) => Some(token),
+            Ok(access) => Some(access),
             Err(e) => {
                 tracing::debug!(target: "atlas_rc", "mint failed: {e}");
                 None
@@ -631,8 +637,9 @@ impl Supervisor {
     }
 
     /// One connection, from dial to drop.
-    async fn attempt(&mut self, token: String) -> Exit {
-        let request = match atlas_artifacts::ticket_request(self.cfg.url(), &token) {
+    async fn attempt(&mut self, access: Access) -> Exit {
+        let url = self.cfg.url(&access.endpoints);
+        let request = match atlas_artifacts::ticket_request(url, &access.token) {
             Ok(request) => request,
             Err(e) => {
                 return Exit::Ended {
@@ -1346,7 +1353,7 @@ mod tests {
         impl TokenSource for NoCalls {
             fn mint(
                 &self,
-            ) -> Pin<Box<dyn Future<Output = atlas_artifacts::Result<String>> + Send + '_>>
+            ) -> Pin<Box<dyn Future<Output = atlas_artifacts::Result<Access>> + Send + '_>>
             {
                 Box::pin(async { panic!("no socket should be dialed") })
             }
@@ -1450,8 +1457,16 @@ mod tests {
             None,
             vec![],
         );
-        cfg.ws_base = "ws://127.0.0.1:8788/".into();
-        assert_eq!(cfg.url(), "ws://127.0.0.1:8788/rc/host/ws?room=01ROOM");
+        let hosted = Endpoints::at("http://localhost:8000");
+        assert_eq!(
+            cfg.url(&hosted),
+            "ws://localhost:8000/ingest/rc/host/ws?room=01ROOM"
+        );
+        cfg.ws_base = Some("ws://127.0.0.1:8788/".into());
+        assert_eq!(
+            cfg.url(&hosted),
+            "ws://127.0.0.1:8788/rc/host/ws?room=01ROOM"
+        );
         assert!(!format!("{cfg:?}").contains("host_secret: \"x\""));
     }
 

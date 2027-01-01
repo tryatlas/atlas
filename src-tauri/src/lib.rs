@@ -114,6 +114,16 @@ pub fn run() {
         &context.config().identifier,
     ));
 
+    // The window's Wayland app id (and X11 class) is GLib's program name,
+    // which defaults to the name the binary was started by: `tryatlas` from
+    // the launcher, `atl` from a shell. A desktop finds a window's icon by
+    // matching that id to a launcher file, and neither names
+    // `dev.atlas.ide.desktop`, so the window had no icon in docks and
+    // switchers. The identifier is that file's name; a dev build's
+    // (`dev.atlas.ide.dev`) keeps it apart from the installed app.
+    #[cfg(target_os = "linux")]
+    gtk::glib::set_prgname(Some(context.config().identifier.as_str()));
+
     // A "Clear cache" / "Reset Atlas" the previous process scheduled runs here,
     // before logging opens its file and before the WebView opens its store.
     // See `commands::app_data_reset`.
@@ -341,7 +351,7 @@ pub fn run() {
                 std::panic::set_hook(Box::new(move |info| {
                     let location = info
                         .location()
-                        .map(|l| format!("{}:{}", l.file(), l.line()))
+                        .map(|l| telemetry::panic_location(l.file(), l.line()))
                         .unwrap_or_default();
                     let msg = info
                         .payload()
@@ -433,9 +443,7 @@ pub fn run() {
 
                 let core = app.state::<commands::auth::AuthState>().core();
                 app.state::<commands::capture::CaptureState>()
-                    .install_token_provider(Box::new(move || {
-                        tauri::async_runtime::block_on(core.mint_access_token()).ok()
-                    }));
+                    .install_account(Box::new(move || commands::capture::SyncAccount::of(&core)));
             }
 
             app.manage(Arc::new(notifier::Notifier::new(app.handle())));
@@ -455,8 +463,8 @@ pub fn run() {
             // a bounded queue and indexes each open project's corpus into its
             // per-project `atlas_memory::MemoryEngine`, off the chat hot path. The
             // `MemoryRegistry` is the cwd-keyed owner of every engine, shared by
-            // the indexer (write lock) and — later — the retrieve closure (read
-            // lock). Wired here so the queue + registry outlive every window.
+            // the indexer and retrieval. Wired here so the queue + registry
+            // outlive every window.
             let (job_tx, job_rx) = tokio::sync::mpsc::channel::<commands::memory_indexer::Job>(
                 commands::memory_indexer::QUEUE_CAPACITY,
             );
@@ -502,6 +510,9 @@ pub fn run() {
         .manage(CliLaunchState::new(initial_project))
         .manage(commands::memory_sharing::MemorySharingState::new())
         .manage(commands::shared_memory::SharedMemoryStore::new())
+        .manage(std::sync::Arc::new(
+            commands::memory_server::MemoryUse::default(),
+        ))
         // Owns the per-Project session stores and the capture worker
         // thread. Managed before `install_manager` runs its pipeline so a
         // delta arriving early finds it.
@@ -547,10 +558,11 @@ pub fn run() {
             commands::notifier::notifier_remove_group,
             commands::notifier::notifier_icon_lookup,
             commands::notifier::notifier_icon_store,
-            commands::agent_entitlement::native_agent_entitlement,
-            commands::agent_entitlement::native_agent_refresh_models,
             commands::auth::auth_snapshot,
             commands::auth::auth_sign_in,
+            commands::auth::auth_probe_server,
+            commands::auth::auth_accounts,
+            commands::auth::auth_switch_account,
             commands::auth::auth_cancel_sign_in,
             commands::auth::auth_sign_out,
             commands::auth::auth_set_active_org,
@@ -594,7 +606,6 @@ pub fn run() {
             commands::comms::comms_search,
             commands::comms::comms_reconnect,
             commands::comms::comms_disconnect,
-            commands::comms::comms_base_url,
             commands::org_agent::org_agent_status,
             commands::org_agent::org_agent_send,
             commands::org_agent::org_agent_reconnect,
@@ -924,6 +935,8 @@ pub fn run() {
             commands::icon_themes::remove_icon_theme,
             commands::telemetry::telemetry_config,
             commands::telemetry::telemetry_set_org,
+            commands::telemetry::telemetry_org_lifecycle,
+            commands::telemetry::telemetry_track,
             commands::feedback::feedback_submit,
             commands::updater::update_check_now,
             commands::updater::update_apply,
@@ -997,7 +1010,6 @@ pub fn run() {
             commands::agents::agents_set_hold,
             commands::agents::agents_set_mode,
             commands::agents::agents_set_model,
-            commands::agents::agents_set_effort,
             commands::models_pricing::models_pricing_get,
             commands::models_pricing::models_pricing_refresh,
             commands::agents::agents_respond_permission,
@@ -1053,12 +1065,13 @@ pub fn run() {
             commands::memory_sharing::memory_from_external_sessions_get,
             commands::memory_sharing::memory_from_external_sessions_set,
             commands::memory_sharing::memory_summarizer_get,
+            commands::memory_extract::memory_extraction_paused,
+            commands::memory_server::memory_agent_use,
             commands::memory_sharing::memory_summarizer_set,
             commands::shared_memory::memory_get_state,
             commands::shared_memory::memory_query,
             commands::shared_memory::memory_list_events,
             commands::shared_memory::memory_clear_project,
-            commands::shared_memory::memory_append_event,
             commands::shared_memory::memory_list_entries,
             commands::shared_memory::memory_edit_entry,
             commands::shared_memory::memory_forget_entry,

@@ -147,11 +147,6 @@ impl ToolServerHost {
         self.tenants.get().map(Vec::as_slice).unwrap_or_default()
     }
 
-    /// The tenant agents know as `name`.
-    pub fn tenant(&self, name: &str) -> Option<&Tenant> {
-        self.tenants().iter().find(|tenant| tenant.name() == name)
-    }
-
     /// Whether the listener has bound. Before that, or if binding failed,
     /// sessions run without Atlas's tool servers.
     pub fn is_running(&self) -> bool {

@@ -68,9 +68,9 @@ package() {
     ln -sf atl "\${pkgdir}/usr/bin/tryatlas"
     install -Dm644 share/applications/dev.atlas.ide.desktop "\${pkgdir}/usr/share/applications/dev.atlas.ide.desktop"
     for size in 32 64 128 256 512; do
-        if [ -f "share/icons/hicolor/\${size}x\${size}/apps/atlas.png" ]; then
-            install -Dm644 "share/icons/hicolor/\${size}x\${size}/apps/atlas.png" \\
-                "\${pkgdir}/usr/share/icons/hicolor/\${size}x\${size}/apps/atlas.png"
+        if [ -f "share/icons/hicolor/\${size}x\${size}/apps/dev.atlas.ide.png" ]; then
+            install -Dm644 "share/icons/hicolor/\${size}x\${size}/apps/dev.atlas.ide.png" \\
+                "\${pkgdir}/usr/share/icons/hicolor/\${size}x\${size}/apps/dev.atlas.ide.png"
         fi
     done
     install -d "\${pkgdir}/usr/share/licenses/\${pkgname}"

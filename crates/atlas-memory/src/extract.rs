@@ -111,7 +111,7 @@ impl ExtractState {
     }
 
     /// Recompute `tool_calls_since_last` from the turns after the last extraction.
-    fn sync_counts(&mut self, turns: &[TranscriptTurn]) {
+    pub fn sync_counts(&mut self, turns: &[TranscriptTurn]) {
         let start = self.last_extracted_turn_index.min(turns.len());
         self.tool_calls_since_last = turns[start..].iter().map(|t| t.tool_calls).sum();
     }
@@ -212,8 +212,7 @@ fn build_prompt<'a>(turns: impl Iterator<Item = &'a TranscriptTurn>) -> String {
     let mut body = String::new();
     for turn in turns {
         // Redacted before it can leave the machine (decision 2): the record
-        // redacts what it stores, but the prompt goes to the gateway or a
-        // provider first.
+        // redacts what it stores, but the prompt goes to a provider first.
         body.push_str(&format!(
             "[{}] {}\n",
             turn.role,
@@ -301,8 +300,8 @@ mod tests {
         }
     }
 
-    /// Whatever leaves for the model is redacted first: the gateway and BYOK
-    /// providers never see a secret the transcript carried.
+    /// Whatever leaves for the model is redacted first: a
+    /// provider never sees a secret the transcript carried.
     #[tokio::test]
     async fn extraction_prompt_is_redacted_before_it_is_sent() {
         let secret = "sk-proj-AbCdEf0123456789GhIjKlMnOpQrStUv";

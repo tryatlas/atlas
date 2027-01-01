@@ -1,6 +1,6 @@
 //! Shared Cross-Agent Memory — the Tauri face of the record store.
 //!
-//! Every agent on a repository (Claude, Codex, the native agent, …) is a
+//! Every agent on a repository (Claude, Codex, OpenCode, …) is a
 //! separate subprocess with its own context window; shared memory is the
 //! record they all read and write through this backend. The record itself —
 //! events, entries, sessions in one SQLite database per scope — is
@@ -27,7 +27,7 @@
 //! Every method may touch disk. Commands run it on the blocking pool; the
 //! capture path already runs off the delta thread.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -476,6 +476,9 @@ struct Inner {
     clock: Clock,
     /// Told about every write (see [`MemoryChanged`]).
     on_change: Mutex<Option<ChangeListener>>,
+    /// What each session has opened in full, `(scope, session, entry)`, so
+    /// opening a memory twice counts as one use of it.
+    opened: Mutex<HashSet<(PathBuf, String, i64)>>,
 }
 
 /// Cheaply-cloneable handle to shared memory (Arc inside, like
@@ -484,6 +487,9 @@ struct Inner {
 pub struct SharedMemoryStore {
     inner: Arc<Inner>,
 }
+
+/// See [`Inner::opened`].
+const OPENED_MAX: usize = 10_000;
 
 impl Default for SharedMemoryStore {
     fn default() -> Self {
@@ -516,6 +522,7 @@ impl SharedMemoryStore {
                 live: Mutex::new(HashMap::new()),
                 clock,
                 on_change: Mutex::new(None),
+                opened: Mutex::new(HashSet::new()),
             }),
         }
     }
@@ -733,17 +740,7 @@ impl SharedMemoryStore {
         let store = store_for(project_path)?;
         store.clear().map_err(|e| format!("{e:#}"))?;
         rebuild_mirror_if_any(&store);
-        let mut kinds: Vec<&str> = [
-            EntryKind::Plan,
-            EntryKind::Decision,
-            EntryKind::FileChanged,
-            EntryKind::Fact,
-            EntryKind::Failure,
-            EntryKind::Architecture,
-        ]
-        .iter()
-        .map(|k| k.as_str())
-        .collect();
+        let mut kinds: Vec<&str> = EntryKind::ALL.iter().map(|k| k.as_str()).collect();
         kinds.push("session");
         self.announce(&store, &kinds);
         Ok(())
@@ -867,7 +864,7 @@ fn citations_for(
 /// belongs to, or the session the extractor distilled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Writer {
-    /// The durable agent id (`atlas-agent` for the native agent) — the entry's source.
+    /// The durable agent id (`claude-acp`, say) — the entry's source.
     pub agent: String,
     pub session_id: String,
 }
@@ -1074,8 +1071,36 @@ impl SharedMemoryStore {
         Ok(gone)
     }
 
+    /// One entry in full (`memory_get`), stamped as used. The first time a
+    /// session opens a memory it did not write counts as a use of it.
+    pub fn open_entry(
+        &self,
+        project_path: &str,
+        id: i64,
+        session: &str,
+    ) -> Result<Option<Entry>, String> {
+        let store = store_for(project_path)?;
+        let e = |e: anyhow::Error| format!("{e:#}");
+        let entry = store.get(id, (self.inner.clock)()).map_err(e)?;
+        if let Some(entry) = &entry {
+            let mut opened = self.inner.opened.lock();
+            // Only what keeps a use from counting twice; a very long run of
+            // the app may count some again.
+            if opened.len() >= OPENED_MAX {
+                opened.clear();
+            }
+            let first = opened.insert((store.root().to_path_buf(), session.to_string(), id));
+            drop(opened);
+            if first && entry.session_id != session {
+                store.count_use(id).map_err(e)?;
+            }
+        }
+        Ok(entry)
+    }
+
     /// One entry by id (`memory_get`), stamped as used. `Ok(None)` when there
     /// is no such entry.
+    #[cfg(test)]
     pub fn get_entry(&self, project_path: &str, id: i64) -> Result<Option<Entry>, String> {
         let store = store_for(project_path)?;
         store
@@ -1183,16 +1208,16 @@ impl SharedMemoryStore {
             .map_err(e)?;
         let (merges, _) = atlas_memory::consolidate::proposals(&store).map_err(e)?;
         let mut conflicts = Vec::new();
-        for (a, b) in store.links(record::LINK_CONTRADICTS).map_err(e)? {
+        // Every pair that marks a memory as in conflict is listed, a candidate
+        // side included: this is the only place the user can settle it.
+        for (a, b) in store.open_conflicts().map_err(e)? {
             let (Some(a), Some(b)) = (store.peek(a).map_err(e)?, store.peek(b).map_err(e)?) else {
                 continue;
             };
-            if a.state == record::State::Active && b.state == record::State::Active {
-                conflicts.push(ConflictPair {
-                    a: a.into(),
-                    b: b.into(),
-                });
-            }
+            conflicts.push(ConflictPair {
+                a: a.into(),
+                b: b.into(),
+            });
         }
         let mut dreams = Vec::new();
         for (id, op) in store
@@ -1540,37 +1565,13 @@ pub async fn memory_list_events(
 pub async fn memory_clear_project(
     project_path: String,
     store: State<'_, SharedMemoryStore>,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
     let store = store.inner().clone();
-    off_main(move || store.clear(&project_path)).await
-}
-
-/// Manual structured write — used by tests, the UI, and (later) an agent
-/// write-tool. `kind` must be a snake_case [`EventKind`].
-#[tauri::command]
-pub async fn memory_append_event(
-    project_path: String,
-    agent: String,
-    session_id: String,
-    kind: EventKind,
-    key: Option<String>,
-    payload: serde_json::Value,
-    store: State<'_, SharedMemoryStore>,
-) -> Result<u64, String> {
-    let store = store.inner().clone();
-    off_main(move || {
-        store.append_event(
-            &project_path,
-            RawEvent {
-                agent,
-                session_id,
-                kind,
-                key: key.unwrap_or_default(),
-                payload,
-            },
-        )
-    })
-    .await
+    let cwd = project_path.clone();
+    off_main(move || store.clear(&project_path)).await?;
+    super::memory_retrieve::evict_record(&app, &cwd).await;
+    Ok(())
 }
 
 /// Every entry with its provenance and confidence — the Shared tab's
@@ -1602,20 +1603,20 @@ pub async fn memory_edit_entry(
 }
 
 /// Forget one entry and erase its text from every table of the record
-/// ("Erase with history"). `false` when there was nothing to erase. The
-/// retrieval index is nudged so relevant memory stops finding it. Recorded
+/// ("Erase with history"). `false` when there was nothing to erase. Its
+/// document leaves the retrieval index before this returns. Recorded
 /// sessions keep their own copy of the conversation; this does not touch them.
 #[tauri::command]
 pub async fn memory_purge_entry(
     project_path: String,
     id: i64,
     store: State<'_, SharedMemoryStore>,
-    registry: State<'_, Arc<super::memory_indexer::MemoryRegistry>>,
+    app: tauri::AppHandle,
 ) -> Result<bool, String> {
     let store = store.inner().clone();
     let cwd = project_path.clone();
     let erased = off_main(move || store.purge_entry(&project_path, id)).await?;
-    registry.enqueue_index(&cwd);
+    super::memory_retrieve::evict_entry(&app, &cwd, id).await;
     Ok(erased)
 }
 
@@ -1696,19 +1697,19 @@ pub async fn memory_entry_provenance(
     .await
 }
 
-/// Forget (delete) one entry. `false` when it was already gone. The
-/// retrieval index is nudged so relevant memory stops finding it.
+/// Forget (delete) one entry. `false` when it was already gone. Its document
+/// leaves the retrieval index before this returns.
 #[tauri::command]
 pub async fn memory_forget_entry(
     project_path: String,
     id: i64,
     store: State<'_, SharedMemoryStore>,
-    registry: State<'_, Arc<super::memory_indexer::MemoryRegistry>>,
+    app: tauri::AppHandle,
 ) -> Result<bool, String> {
     let store = store.inner().clone();
     let cwd = project_path.clone();
     let gone = off_main(move || store.forget_entry(&project_path, id)).await?;
-    registry.enqueue_index(&cwd);
+    super::memory_retrieve::evict_entry(&app, &cwd, id).await;
     Ok(gone)
 }
 
@@ -1823,7 +1824,8 @@ pub struct ExportPreview {
 fn export_plan(project_path: &str, ids: &[i64]) -> Result<ExportPreview, String> {
     let store = store_for(project_path)?;
     let mut entries = Vec::new();
-    let files = atlas_memory::citation::FileResolver::new(store.root());
+    let files =
+        atlas_memory::citation::FileResolver::with_worktrees(store.root(), store.scope_dirs());
     let mut stale = Vec::new();
     let mut unconfirmed = Vec::new();
     for id in ids {
@@ -1948,9 +1950,13 @@ pub async fn memory_promote(
     project_path: String,
     id: i64,
     store: State<'_, SharedMemoryStore>,
+    registry: State<'_, Arc<super::memory_indexer::MemoryRegistry>>,
 ) -> Result<bool, String> {
     let store = store.inner().clone();
-    off_main(move || store.promote(&project_path, id)).await
+    let cwd = project_path.clone();
+    let changed = off_main(move || store.promote(&project_path, id)).await?;
+    registry.record_changed(&cwd);
+    Ok(changed)
 }
 
 /// Dismiss memories from the Review tab: archived, kept in history.
@@ -1959,9 +1965,13 @@ pub async fn memory_archive(
     project_path: String,
     ids: Vec<i64>,
     store: State<'_, SharedMemoryStore>,
+    registry: State<'_, Arc<super::memory_indexer::MemoryRegistry>>,
 ) -> Result<usize, String> {
     let store = store.inner().clone();
-    off_main(move || store.archive(&project_path, &ids)).await
+    let cwd = project_path.clone();
+    let changed = off_main(move || store.archive(&project_path, &ids)).await?;
+    registry.record_changed(&cwd);
+    Ok(changed)
 }
 
 /// Merge near-duplicates into `keep` from the Review tab.
@@ -1971,9 +1981,13 @@ pub async fn memory_merge(
     keep: i64,
     drop: Vec<i64>,
     store: State<'_, SharedMemoryStore>,
+    registry: State<'_, Arc<super::memory_indexer::MemoryRegistry>>,
 ) -> Result<usize, String> {
     let store = store.inner().clone();
-    off_main(move || store.merge(&project_path, keep, &drop)).await
+    let cwd = project_path.clone();
+    let changed = off_main(move || store.merge(&project_path, keep, &drop)).await?;
+    registry.record_changed(&cwd);
+    Ok(changed)
 }
 
 /// Settle a contradiction from the Review tab: `keep` is `a`, `b` or `both`.
@@ -1984,9 +1998,13 @@ pub async fn memory_resolve_conflict(
     b: i64,
     keep: String,
     store: State<'_, SharedMemoryStore>,
+    registry: State<'_, Arc<super::memory_indexer::MemoryRegistry>>,
 ) -> Result<bool, String> {
     let store = store.inner().clone();
-    off_main(move || store.resolve_conflict(&project_path, a, b, &keep)).await
+    let cwd = project_path.clone();
+    let changed = off_main(move || store.resolve_conflict(&project_path, a, b, &keep)).await?;
+    registry.record_changed(&cwd);
+    Ok(changed)
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
@@ -2433,11 +2451,12 @@ mod tests {
                 vec!["session".to_string()],
                 [
                     "plan",
-                    "decision",
                     "file_changed",
+                    "decision",
                     "fact",
                     "failure",
                     "architecture",
+                    "preference",
                     "session"
                 ]
                 .map(String::from)
@@ -2551,8 +2570,8 @@ mod tests {
             (fact.source.as_str(), fact.agent.as_str(), fact.confidence),
             ("import:claude", "", 0.7)
         );
-        // Newest write first.
-        assert_eq!(entries[0].content, "Mocking the DB hid a migration bug");
+        // Newest write first: the import, though stamped earlier, landed last.
+        assert_eq!(entries[0].content, "Prefers small PRs");
 
         let json = serde_json::to_value(&failure).unwrap();
         for field in [
@@ -2894,6 +2913,71 @@ mod tests {
             record::State::Archived
         );
         assert!(store.links(record::LINK_CONTRADICTS).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    /// The briefing ranks by use, and nothing ever counted one: in a record
+    /// of 506 memories every count was zero.
+    #[test]
+    fn opening_a_memory_counts_as_one_use_per_session_and_not_its_writers() {
+        let p = temp_project("uses");
+        let memory = SharedMemoryStore::default();
+        let w = Writer {
+            agent: "codex".into(),
+            session_id: "writer".into(),
+        };
+        let id = memory
+            .remember(&p, &w, EntryKind::Fact, "CI runs on arm64", "", None, &[])
+            .unwrap()
+            .entry
+            .id;
+        for session in ["writer", "a", "a", "b"] {
+            assert!(memory.open_entry(&p, id, session).unwrap().is_some());
+        }
+        let store = store_for(&p).unwrap();
+        assert_eq!(store.peek(id).unwrap().unwrap().uses, 2);
+        assert!(memory.open_entry(&p, id + 99, "a").unwrap().is_none());
+        assert!(
+            store.check().unwrap().is_empty(),
+            "a count is not a revision"
+        );
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    /// A conflict with an unconfirmed memory was marked on both and listed
+    /// nowhere; one whose other side was dismissed stayed marked for good.
+    #[test]
+    fn a_conflict_is_listed_while_both_sides_stand_and_gone_when_one_does_not() {
+        let p = temp_project("one-sided");
+        let memory = SharedMemoryStore::default();
+        let w = Writer {
+            agent: "codex".into(),
+            session_id: "s1".into(),
+        };
+        let write = |content: &str| {
+            memory
+                .remember(&p, &w, EntryKind::Decision, content, "", None, &[])
+                .unwrap()
+                .entry
+                .id
+        };
+        let (tabs, spaces) = (write("Indent with tabs"), write("Use two spaces for YAML"));
+        let store = store_for(&p).unwrap();
+        store
+            .link(tabs, spaces, record::LINK_CONTRADICTS, 1, "atlas")
+            .unwrap();
+        memory
+            .feedback(&p, spaces, record::Verdict::Stale, "", &w)
+            .unwrap();
+        assert_eq!(
+            store.peek(spaces).unwrap().unwrap().state,
+            record::State::Candidate
+        );
+        assert_eq!(memory.review(&p).unwrap().conflicts.len(), 1);
+
+        memory.archive(&p, &[spaces]).unwrap();
+        assert!(memory.review(&p).unwrap().conflicts.is_empty());
+        assert!(store.open_conflicts().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&p);
     }
 }

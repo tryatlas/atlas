@@ -182,9 +182,9 @@ impl Opened {
 /// The ids `on_session_ended` was told, in order.
 type EndedIds = Arc<std::sync::Mutex<Vec<String>>>;
 
-/// The native agent's script before a test adds what it advertises.
+/// The agent's script before a test adds what it advertises.
 fn script() -> FakeConnectionBuilder {
-    agent_script(ATLAS_AGENT_ID, SESSION)
+    agent_script(STAND_IN_ID, SESSION)
 }
 
 fn observed_host(
@@ -200,7 +200,7 @@ fn observed_host(
     let watchdog = Watchdog::arm();
     let deltas = Arc::new(Deltas::default());
     let fake = script.handle();
-    let (host, dir) = super::super::test_support::fresh_host_with_native_and_sink(
+    let (host, dir) = super::super::test_support::fresh_host_with_agent_and_sink(
         ScriptedServer::new(fake.clone()),
         deltas.clone(),
     );
@@ -217,12 +217,7 @@ async fn open_with(hold_turns: bool) -> Opened {
 }
 
 async fn open_with_close_capability(hold_turns: bool, supports_close: bool) -> Opened {
-    let mut script =
-        script()
-            .supports_load()
-            .model_catalogue(Arc::new(ScriptedCatalogue::answering(
-                atlas_acp_thread::ModelCatalogueOutcome::ReconnectRequired,
-            )));
+    let mut script = script().supports_load();
     if supports_close {
         script = script.supports_close();
     }
@@ -230,12 +225,12 @@ async fn open_with_close_capability(hold_turns: bool, supports_close: bool) -> O
         script = script.hold_prompts();
     }
     let (host, dir, deltas, ended, watchdog, fake) = observed_host(script);
-    let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
+    let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
     tokio::task::yield_now().await;
     let connection = Arc::downgrade(
         &host
             .manager()
-            .connected(&Agent::Native)
+            .connected(&stand_in())
             .expect("the agent is connected"),
     );
     let init = host
@@ -293,7 +288,7 @@ async fn closing_without_an_advertised_rpc_releases_the_local_session() {
     assert_eq!(s.residue(), Residue::default());
     assert_eq!(s.ended(), [SESSION]);
     assert!(s.closes().is_empty());
-    assert!(s.host.manager().connected(&Agent::Native).is_some());
+    assert!(s.host.manager().connected(&stand_in()).is_some());
     s.done();
 }
 
@@ -312,7 +307,7 @@ async fn closing_a_session_ends_it_whole_and_once() {
     );
     assert!(s.deltas.disconnects().is_empty());
     assert!(
-        s.host.manager().connected(&Agent::Native).is_some(),
+        s.host.manager().connected(&stand_in()).is_some(),
         "the last session going leaves the connection up"
     );
 
@@ -396,7 +391,7 @@ async fn closing_during_a_running_turn_ends_it_and_the_late_turn_brings_nothing_
         .submit(&s.key, Prompt::text("go"), Origin::Local, SubmitPolicy::Now)
         .expect("send");
     until("the turn never started", || {
-        s.host.agent_turn_running(ATLAS_AGENT_ID)
+        s.host.agent_turn_running(STAND_IN_ID)
     })
     .await;
     assert!(s.residue().turn_control);
@@ -445,7 +440,7 @@ async fn killing_an_agent_ends_its_sessions() {
     for by_plugin in [false, true] {
         let s = open().await;
         if by_plugin {
-            s.host.kill_plugin(ATLAS_AGENT_ID).expect("kill");
+            s.host.kill_plugin(STAND_IN_ID).expect("kill");
         } else {
             s.host.kill(s.agent_id).expect("kill");
         }
@@ -463,9 +458,9 @@ async fn killing_an_agent_ends_its_sessions() {
         // left unaware said "Working" forever, its next send failing with
         // "unknown session id" (audit #74).
         assert_eq!(s.deltas.disconnects(), [KILLED_NOTICE]);
-        assert!(s.host.manager().connected(&Agent::Native).is_none());
+        assert!(s.host.manager().connected(&stand_in()).is_none());
 
-        s.host.kill_plugin(ATLAS_AGENT_ID).expect("again");
+        s.host.kill_plugin(STAND_IN_ID).expect("again");
         assert_eq!(s.ended(), [SESSION]);
         assert_eq!(
             s.deltas.disconnects(),
@@ -488,16 +483,16 @@ async fn a_late_second_stop_leaves_the_agent_that_replaced_the_first_alone() {
     s.host
         .kill_session_agent(s.agent_id, SESSION)
         .expect("first kill");
-    assert!(s.host.manager().connected(&Agent::Native).is_none());
+    assert!(s.host.manager().connected(&stand_in()).is_none());
 
-    s.host.spawn(ATLAS_AGENT_ID).await.expect("respawn");
-    assert!(s.host.manager().connected(&Agent::Native).is_some());
+    s.host.spawn(STAND_IN_ID).await.expect("respawn");
+    assert!(s.host.manager().connected(&stand_in()).is_some());
 
     s.host
         .kill_session_agent(s.agent_id, SESSION)
         .expect("late kill");
     assert!(
-        s.host.manager().connected(&Agent::Native).is_some(),
+        s.host.manager().connected(&stand_in()).is_some(),
         "the session it named is gone: the new process is someone else's"
     );
     s.done();
@@ -515,16 +510,13 @@ async fn an_update_waits_for_chats_an_agent_could_not_reopen() {
             script()
         };
         let (host, dir, _deltas, _ended, _watchdog, _fake) = observed_host(script);
-        let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
-        assert!(
-            !host.restart_would_lose_chats(ATLAS_AGENT_ID),
-            "no chat yet"
-        );
+        let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
+        assert!(!host.restart_would_lose_chats(STAND_IN_ID), "no chat yet");
         host.new_session(agent_id, dir.clone(), Vec::new())
             .await
             .expect("a session opens");
         assert_eq!(
-            host.restart_would_lose_chats(ATLAS_AGENT_ID),
+            host.restart_would_lose_chats(STAND_IN_ID),
             !can_reload,
             "can_reload={can_reload}"
         );
@@ -537,7 +529,7 @@ async fn an_update_restart_tells_the_chats_and_releases_the_process() {
     let s = open().await;
 
     s.host
-        .restart_for_update(ATLAS_AGENT_ID, "2.0.0")
+        .restart_for_update(STAND_IN_ID, "2.0.0")
         .expect("restart");
 
     assert_eq!(s.residue(), KEPT_FOR_THE_REBIND);
@@ -555,7 +547,7 @@ async fn an_update_restart_tells_the_chats_and_releases_the_process() {
 async fn turning_an_agent_off_tells_the_chats_and_releases_the_process() {
     let s = open().await;
 
-    s.host.turn_off(ATLAS_AGENT_ID).expect("off");
+    s.host.turn_off(STAND_IN_ID).expect("off");
 
     assert_eq!(s.residue(), KEPT_FOR_THE_REBIND);
     assert!(!s.connection_pinned());
@@ -569,9 +561,9 @@ async fn turning_an_agent_off_tells_the_chats_and_releases_the_process() {
 async fn an_agent_process_exit_tells_the_chats_and_forgets_the_sessions() {
     let s = open().await;
     // What the manager has done by the time it announces the exit.
-    s.host.manager().drop_connection(&Agent::Native);
+    s.host.manager().drop_connection(&stand_in());
 
-    s.host.agent_exited(&Agent::Native);
+    s.host.agent_exited(&stand_in());
 
     assert_eq!(s.residue(), KEPT_FOR_THE_REBIND);
     assert!(!s.connection_pinned());
@@ -582,52 +574,8 @@ async fn an_agent_process_exit_tells_the_chats_and_forgets_the_sessions() {
         ["the agent stopped; the next message reconnects"]
     );
 
-    s.host.agent_exited(&Agent::Native);
+    s.host.agent_exited(&stand_in());
     assert_eq!(s.ended(), [SESSION], "a second exit announces nothing");
-    s.done();
-}
-
-#[tokio::test]
-async fn signing_out_ends_the_native_sessions() {
-    let s = open().await;
-
-    s.host.drop_native_connection();
-
-    assert_eq!(
-        s.residue(),
-        KEPT_FOR_THE_REBIND,
-        "the projection goes too: it holds the thread, and the thread the connection"
-    );
-    assert!(!s.connection_pinned(), "nothing keeps the old process");
-    assert_eq!(s.ended(), [SESSION]);
-    assert!(s.closes().is_empty());
-    assert!(s.deltas.disconnects().is_empty());
-    s.done();
-}
-
-#[tokio::test]
-async fn a_model_list_that_needs_a_reconnect_tells_the_chats_and_ends_the_sessions() {
-    let s = open().await;
-
-    let refreshed = s
-        .host
-        .refresh_models(ATLAS_AGENT_ID)
-        .await
-        .expect("refresh");
-    assert!(refreshed.reconnected);
-
-    assert_eq!(
-        s.residue(),
-        KEPT_FOR_THE_REBIND,
-        "the projection goes too: it holds the thread, and the thread the connection"
-    );
-    assert!(!s.connection_pinned(), "nothing keeps the old process");
-    assert_eq!(s.ended(), [SESSION]);
-    assert!(s.closes().is_empty());
-    assert_eq!(
-        s.deltas.disconnects(),
-        ["the model list changed; restart to continue"]
-    );
     s.done();
 }
 
@@ -656,9 +604,9 @@ async fn a_parked_queue_outlives_the_agents_process_and_the_rebind_picks_it_up()
     s.host
         .enqueue(&s.key, Prompt::text("later"), Origin::Local)
         .expect("parked");
-    s.host.manager().drop_connection(&Agent::Native);
+    s.host.manager().drop_connection(&stand_in());
 
-    s.host.agent_exited(&Agent::Native);
+    s.host.agent_exited(&stand_in());
     assert_eq!(
         s.residue(),
         Residue {
@@ -670,12 +618,7 @@ async fn a_parked_queue_outlives_the_agents_process_and_the_rebind_picks_it_up()
     );
 
     // The tab's next send respawns the agent and reloads the session.
-    let agent_id = s
-        .host
-        .spawn(ATLAS_AGENT_ID)
-        .await
-        .expect("respawn")
-        .agent_id;
+    let agent_id = s.host.spawn(STAND_IN_ID).await.expect("respawn").agent_id;
     s.host
         .load_session(agent_id, SESSION.into(), s.dir.clone())
         .await
@@ -741,9 +684,9 @@ async fn a_remote_control_seat_outlives_the_agents_process() {
     };
     s.host
         .set_remote_driver(SESSION, "owner", Some(ada.clone()));
-    s.host.manager().drop_connection(&Agent::Native);
+    s.host.manager().drop_connection(&stand_in());
 
-    s.host.agent_exited(&Agent::Native);
+    s.host.agent_exited(&stand_in());
 
     // The room is still open and the tab rebinds under the same id: the
     // driver is still the driver.
@@ -761,7 +704,7 @@ async fn a_remote_control_seat_outlives_the_agents_process() {
 #[tokio::test]
 async fn an_agent_killed_while_a_session_is_opening_on_it() {
     let (host, dir, _deltas, ended, _watchdog, fake) = observed_host(script().hold_opens());
-    let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
+    let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
     let opening = tokio::spawn({
         let (host, dir) = (host.clone(), dir.clone());
         async move { host.new_session(agent_id, dir, Vec::new()).await }
@@ -785,7 +728,7 @@ async fn an_agent_killed_while_a_session_is_opening_on_it() {
 async fn a_session_closed_while_it_is_loading_does_not_come_back() {
     let (host, dir, _deltas, ended, _watchdog, fake) =
         observed_host(script().hold_opens().supports_load().supports_close());
-    let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
+    let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
     let loading = tokio::spawn({
         let (host, dir) = (host.clone(), dir.clone());
         async move { host.load_session(agent_id, SESSION.into(), dir).await }
@@ -841,7 +784,7 @@ async fn a_late_refused_load_leaves_a_newer_bind_of_the_same_session_alone() {
             .supports_close()
             .on_load(move |thread| seen.lock().unwrap().push(Arc::downgrade(thread))),
     );
-    let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
+    let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
     let load = || {
         tokio::spawn({
             let (host, dir) = (host.clone(), dir.clone());
@@ -936,7 +879,7 @@ async fn a_late_refused_load_leaves_a_newer_bind_of_the_same_session_alone() {
 #[tokio::test]
 async fn a_bind_refused_after_a_kill_leaves_no_history_row() {
     let (host, dir, _deltas, ended, _watchdog, fake) = observed_host(script().hold_opens());
-    let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
+    let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
     let opening = tokio::spawn({
         let (host, dir) = (host.clone(), dir.clone());
         async move { host.new_session(agent_id, dir, Vec::new()).await }
@@ -971,7 +914,7 @@ async fn a_bind_refused_after_a_kill_keeps_the_row_that_was_there_before() {
     let (host, dir, _deltas, _ended, _watchdog, fake) =
         observed_host(script().hold_opens().supports_load());
     let acp_id = acp::SessionId::new(SESSION);
-    let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
+    let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
     // A session nobody has sent to yet: a draft row, reached through its
     // binding alone. Its agent is killed, which keeps both for the rebind.
     let opening = tokio::spawn({
@@ -988,7 +931,7 @@ async fn a_bind_refused_after_a_kill_keeps_the_row_that_was_there_before() {
         .expect("the kill keeps the row for the rebind");
 
     // The rebind is in flight when the agent is killed again.
-    let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("respawn").agent_id;
+    let agent_id = host.spawn(STAND_IN_ID).await.expect("respawn").agent_id;
     let loading = tokio::spawn({
         let (host, dir) = (host.clone(), dir.clone());
         async move { host.load_session(agent_id, SESSION.into(), dir).await }
@@ -1024,7 +967,7 @@ async fn open_running() -> Opened {
         .submit(&s.key, Prompt::text("go"), Origin::Local, SubmitPolicy::Now)
         .expect("send");
     until("the turn never reached the agent", || {
-        s.fake.prompts_started() == 1 && s.host.agent_turn_running(ATLAS_AGENT_ID)
+        s.fake.prompts_started() == 1 && s.host.agent_turn_running(STAND_IN_ID)
     })
     .await;
     s
@@ -1079,7 +1022,7 @@ async fn the_last_hold_going_after_the_tab_cancels_the_running_turn() {
 #[tokio::test]
 async fn turning_an_agent_off_cancels_its_running_turns() {
     let s = open_running().await;
-    s.host.kill_plugin(ATLAS_AGENT_ID).expect("kill");
+    s.host.kill_plugin(STAND_IN_ID).expect("kill");
     assert!(
         cancel_at(&s).is_some(),
         "the turn kept running headless: {:?}",

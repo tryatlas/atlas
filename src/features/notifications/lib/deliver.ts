@@ -56,6 +56,7 @@ import { registerNotificationAction, runNotificationAction } from "./notificatio
 import type { SystemNotificationAction } from "./notifier-api";
 import { answerPermissionFromBanner } from "./permission-actions";
 import { openSessionTarget } from "./open-session-target";
+import { track } from "@/features/telemetry/lib/track";
 
 const announced = new Set<string>();
 const ANNOUNCED_CAP = 500;
@@ -63,6 +64,7 @@ const ANNOUNCED_CAP = 500;
 /** Bring a notification's target into view, across projects. Resolves once
  *  the jump settles; never rejects. */
 export async function openNotificationTarget(t: NotificationTarget): Promise<void> {
+  track("notification_opened", { target: t.type });
   try {
     await jumpTo(t);
   } catch (err) {

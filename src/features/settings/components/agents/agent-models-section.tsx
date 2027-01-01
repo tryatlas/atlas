@@ -63,7 +63,6 @@ export function AgentModelsSection({ item }: { item: AgentItem }) {
     [item.agentType],
   );
   if (!catalog || item.state === "detected") return null;
-  const native = item.state === "native";
 
   const hidden = new Set(catalog.hiddenModels);
   const isFavorite = (id: string) => favorites.has(favoriteKey(item.agentType, id));
@@ -120,7 +119,6 @@ export function AgentModelsSection({ item }: { item: AgentItem }) {
       modelOrder: catalog.modelOrder.filter((m) => m !== id),
     });
 
-  const canAdd = !native;
   const placeholder = profileFor(item.id)?.customModelPlaceholder ?? "model-id";
   const groupLabel = (label: string, first: boolean) => (
     <div className={cn("px-2 pb-1.5 text-2xs text-muted-foreground", first ? "pt-1" : "pt-5")}>
@@ -133,9 +131,8 @@ export function AgentModelsSection({ item }: { item: AgentItem }) {
       <SettingsGroup>
         <div className="flex flex-col px-4 py-3">
           <p className="mb-3 text-xs text-muted-foreground">
-            {native
-              ? "Stars, order and what's hidden shape the composer's model picker."
-              : "Stars, order and what's hidden shape the composer's model picker. A custom model is sent to the agent as is; it decides whether to accept it."}
+            Stars, order and what&apos;s hidden shape the composer&apos;s model picker. A custom
+            model is sent to the agent as is; it decides whether to accept it.
           </p>
           <div className="flex flex-wrap items-center justify-between gap-2">
             {display.length > FILTER_THRESHOLD && (
@@ -170,7 +167,7 @@ export function AgentModelsSection({ item }: { item: AgentItem }) {
                 {hiddenCount > 0 ? ` · ${hiddenCount} hidden` : ""}
               </span>
             </div>
-            {canAdd && !adding && (
+            {!adding && (
               <Button size="xs" variant="ghost" className="ml-auto" onClick={() => setAdding(true)}>
                 <Icon icon={Plus} size="xs" />
                 Add custom model

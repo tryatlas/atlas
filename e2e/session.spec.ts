@@ -1,10 +1,8 @@
 // Sessions: reopening one from the sidebar, reading what it says, and writing
 // to the agent.
 //
-// Northwind, not the default scenario: its org has an AI grant, so the Atlas
-// Agent's composer is live, and its history rows reopen with their recorded
-// transcripts (the default scenario's local-only org locks that composer by
-// design, and its rows resume without history).
+// Northwind, not the default scenario: its history rows reopen with their
+// recorded transcripts (the default scenario's resume without history).
 
 import { composer, expect, openScenario, sidebar, test } from "./fixtures";
 
@@ -85,7 +83,21 @@ test("a seeded scenario opens on its conversation and raises its scripted prompt
       .getByRole("paragraph")
       .filter({ hasText: /^Add a disabled state to the Button component/ }),
   ).toBeVisible();
-  await expect(page.getByTestId("permission-card")).toBeVisible({ timeout: 30_000 });
+  const card = page.getByTestId("permission-card");
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  // The command in the second option must not spill over the one-time approval.
+  const always = card.getByRole("button", { name: /don't ask again for commands/ });
+  expect(await always.evaluate((button) => button.scrollHeight - button.clientHeight)).toBe(0);
+  const once = card.getByRole("button", { name: "1 Yes ↵", exact: true });
+  // Let the composer collapse on blur before Playwright aims at the button's center.
+  await once.focus();
+  await once.click();
+  const decision = await page.evaluate(
+    () =>
+      window.__atlasMock?.calls().find((call) => call.cmd === "agents_respond_permission")?.args
+        ?.decision,
+  );
+  expect(decision).toMatchObject({ option_id: "allow_once" });
 });
 
 test("a new chat starts no agent session until the user writes", async ({ page }) => {
@@ -109,4 +121,39 @@ test("a new chat starts no agent session until the user writes", async ({ page }
 
   await page.keyboard.type("h");
   await expect.poll(started).toBe(1);
+});
+
+test("a fresh install suggests agents, and installing one starts the chat on it", async ({
+  page,
+}) => {
+  await openScenario(page, "no-agents");
+
+  await expect(page.getByRole("heading", { name: "Add an agent to start" })).toBeVisible();
+  const suggested = page.getByRole("list", { name: "Suggested agents" });
+  await suggested.getByRole("button", { name: "Install Claude Code" }).click();
+
+  // The chat is on the new agent: the ordinary empty state, a live composer.
+  await expect(page.getByRole("heading", { name: "What are we building?" })).toBeVisible();
+  await composer(page).click();
+  await page.keyboard.type("Hello");
+  await expect(page.getByRole("button", { name: "Send message" })).toBeEnabled();
+});
+
+test("the plan review's bypass choice holds both of its lines", async ({ page }) => {
+  await openScenario(page, "chat-tools");
+  // The scenario's own prompt first: the plan review queues behind it.
+  const card = page.getByTestId("permission-card");
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  const once = card.getByRole("button", { name: "1 Yes ↵", exact: true });
+  await once.focus();
+  await once.click();
+  await page.evaluate(() => void window.__atlasMock?.actions.requestPermissionPlan());
+
+  const bypass = page
+    .getByTestId("plan-review")
+    .getByRole("button", { name: /Yes, and bypass permissions/ });
+  await expect(bypass).toBeVisible();
+  // Its label is two lines by design, in a button whose size fixes a height:
+  // the second line must be inside it, not over whatever follows.
+  expect(await bypass.evaluate((button) => button.scrollHeight - button.clientHeight)).toBe(0);
 });

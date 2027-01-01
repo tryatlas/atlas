@@ -50,6 +50,7 @@ import {
 import { OrgAgentLoops } from "./org-agent-loops";
 import { OrgAgentThread } from "./org-agent-thread";
 import { GradualBlur, Segmented } from "@tryatlas/design";
+import { webOrigin } from "@/features/auth/lib/server-features";
 
 /** The page's views, switched from the history's header. */
 const VIEWS = [
@@ -219,10 +220,9 @@ export function OrgAgentPanel() {
               label="Copy link"
               onClick={() => {
                 // The same conversation on the web: only its owner can open it.
-                void copyText(
-                  `https://app.tryatlas.cc/agent?ask=${encodeURIComponent(selected)}`,
-                ).then((ok) =>
-                  ok ? toast.success("Link copied") : toast.error("Could not copy the link"),
+                void copyText(`${webOrigin()}/agent?ask=${encodeURIComponent(selected)}`).then(
+                  (ok) =>
+                    ok ? toast.success("Link copied") : toast.error("Could not copy the link"),
                 );
               }}
             />

@@ -1711,6 +1711,55 @@ impl Store {
         Ok(moved)
     }
 
+    /// Point this Project at a Project on a server: the one way to bind.
+    ///
+    /// `server` is the address of the server, `None` for Atlas Cloud. Answers
+    /// how many rows were queued.
+    ///
+    /// The record of the server ([`crate::server`]) is written first, and the
+    /// binding with its rows in one transaction after it. A crash between the
+    /// two leaves them disagreeing, and nothing is sent until the Project is
+    /// bound again.
+    ///
+    /// A destination that is not where the rows last went has none of them, so
+    /// everything goes back to `pending` ([`Store::switch_cloud_project`]) —
+    /// also when the Project was kept on this machine in between.
+    pub fn bind_to_server(
+        &self,
+        workspace_id: &str,
+        server: Option<&str>,
+        org_id: &str,
+        slug: &str,
+        remote_workspace_id: &str,
+    ) -> Result<i64> {
+        self.require_writer()?;
+        let binding = self.binding()?;
+        let target = crate::server::ProjectServer {
+            url: server.map(str::to_string),
+            workspace_id: remote_workspace_id.to_string(),
+        };
+        let previous = crate::server::previous(&self.root, binding.as_ref());
+        // The binding is asked too: after a crash between the two writes the
+        // record already names the new destination and the rows do not.
+        let bound_elsewhere = binding
+            .as_ref()
+            .and_then(|b| b.remote_workspace_id.as_deref())
+            .is_some_and(|id| id != remote_workspace_id);
+        let moved_server = previous.as_ref().is_some_and(|p| p.url != target.url);
+        let moved = bound_elsewhere || previous.is_some_and(|p| p != target);
+
+        crate::server::record(&self.root, &target)?;
+        if !moved {
+            return self.promote_to_cloud(workspace_id, org_id, slug, Some(remote_workspace_id));
+        }
+        // Sharing for the first time, or with other people, needs the import
+        // approved again; moving between Projects on one server does not.
+        if moved_server || !crate::server::is_shared(binding.as_ref()) {
+            self.set_import_approved(false)?;
+        }
+        self.switch_cloud_project(workspace_id, org_id, slug, remote_workspace_id)
+    }
+
     /// Was promotion interrupted? A Cloud Project should have no `local` rows;
     /// any that exist were stranded by a crash between registration and the row
     /// flip on an older build, and flipping them is always correct.

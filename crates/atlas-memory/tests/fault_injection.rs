@@ -109,10 +109,81 @@ fn a_damaged_file_restores_the_snapshot_and_keeps_the_evidence() {
         .any(|e| e.file_name().to_string_lossy().contains(".corrupt-")));
 }
 
+/// A lock, a full disk or a missing permission is not damage: the file is left
+/// where it is and nothing older takes its place.
+#[test]
+fn a_database_that_cannot_be_opened_right_now_is_not_replaced() {
+    let r = root("busy");
+    {
+        let store = RecordStore::open(&r).unwrap();
+        fact(&store, "Snapshotted", 1);
+        store.snapshot_if_due(1).unwrap();
+        fact(&store, "Written after the snapshot", 2);
+    }
+    let holder = raw(&r);
+    holder
+        .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; DELETE FROM feedback;")
+        .unwrap();
+    assert!(RecordStore::open(&r).is_err());
+    assert!(!std::fs::read_dir(memory_dir(&r))
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|e| e.file_name().to_string_lossy().contains(".corrupt-")));
+    drop(holder);
+
+    let store = RecordStore::open(&r).unwrap();
+    let facts = store.list(EntryKind::Fact, 5, Origin::Any).unwrap();
+    assert_eq!(facts.len(), 2, "nothing written since was lost");
+    assert!(RecordStore::restored_marker(&r).is_none());
+}
+
+/// "Clear" and "Erase with history" leave no other copy of the text.
+#[test]
+fn erasing_takes_the_snapshot_and_quarantined_databases_with_it() {
+    let copies = |r: &std::path::Path| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(memory_dir(r))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains("snapshot") || n.contains(".corrupt-"))
+            .collect();
+        names.sort();
+        names
+    };
+    for clear in [true, false] {
+        let r = root(if clear { "clear" } else { "purge" });
+        let store = RecordStore::open(&r).unwrap();
+        let id = fact(&store, "the token is QUOKKA-9042", 1);
+        store.snapshot_if_due(1).unwrap();
+        std::fs::write(
+            memory_dir(&r).join(format!("{DB_FILE}.corrupt-7")),
+            "QUOKKA-9042",
+        )
+        .unwrap();
+        assert_eq!(copies(&r).len(), 2);
+        if clear {
+            store.clear().unwrap();
+        } else {
+            store.forget(id, 2, "").unwrap();
+            assert!(store.purge(id).unwrap());
+        }
+        assert_eq!(copies(&r), Vec::<String>::new());
+        drop(store);
+        for file in std::fs::read_dir(memory_dir(&r)).unwrap().flatten() {
+            let bytes = std::fs::read(file.path()).unwrap();
+            assert!(
+                !bytes.windows(11).any(|w| w == b"QUOKKA-9042"),
+                "{} still holds the text",
+                file.path().display()
+            );
+        }
+    }
+}
+
 #[test]
 fn a_torn_corpus_vector_file_heals_without_a_model() {
     let r = root("corpus");
-    let mut engine = atlas_memory::MemoryEngine::open(r.clone());
+    let engine = atlas_memory::MemoryEngine::open(r.clone());
     let v = |i: usize| {
         let mut x = vec![0f32; atlas_memory::DIM];
         x[i] = 1.0;

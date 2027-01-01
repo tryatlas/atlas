@@ -1,16 +1,9 @@
-import { useState } from "react";
 import { Download, Loader2 } from "lucide-react";
-import { toast } from "sonner";
 
 import { cn } from "@/lib/utils";
 import { AgentMonogram, ExternalAgentMark } from "@tryatlas/design";
-import { withDeadline } from "../lib/with-deadline";
-import { acpRegistry } from "@/features/agents/lib/agent-registry-api";
-import { hydrateAgentRegistry } from "@/features/agents/stores/agent-registry-store";
-import {
-  agentTypeForRegistryId,
-  useFeaturedAgentOffers,
-} from "@/features/agents/lib/featured-agents";
+import { useFeaturedAgentOffers } from "@/features/agents/lib/featured-agents";
+import { useInstallAgent } from "../hooks/use-install-agent";
 
 /**
  * The "you could also have these" half of the composer's agent picker: a short,
@@ -20,10 +13,7 @@ import {
  * Renders NOTHING once the user has them all — the divider goes with it, so a
  * fully-stocked picker is exactly the list of agents you can switch to.
  *
- * Installing writes the same installed-map entry the Marketplace writes (there
- * is no second install path); the binary, if any, is fetched by the first
- * connect. So "installed" here means "switchable now", which is why switching
- * to it immediately afterwards is safe.
+ * The install itself is `useInstallAgent`.
  */
 export function FeaturedAgentOffers({
   onInstalled,
@@ -32,31 +22,12 @@ export function FeaturedAgentOffers({
   onInstalled: (agentType: string) => void;
 }) {
   const offers = useFeaturedAgentOffers();
-  // Component-local is enough: the composer's group panel stays MOUNTED while
-  // closed (height 0), so closing the panel mid-install does not lose the row's
-  // spinner the way unmounting would.
-  const [installing, setInstalling] = useState<string | null>(null);
+  // The install's state is component-local: the composer's group panel stays
+  // MOUNTED while closed (height 0), so closing the panel mid-install does not
+  // lose the row's spinner the way unmounting would.
+  const { installing, install } = useInstallAgent(onInstalled);
 
   if (offers.length === 0) return null;
-
-  const install = async (id: string, label: string) => {
-    if (installing) return;
-    setInstalling(id);
-    try {
-      // A settings write plus at most one registry refresh (30 s in Rust):
-      // the row must not spin forever with every other row disabled.
-      await withDeadline(acpRegistry.install(id), 60_000, `Installing ${label} has not finished`);
-      // The catalog is what knows the installed agent's display alias, so the
-      // agentType can only be resolved after this lands.
-      await hydrateAgentRegistry();
-      toast.success(`${label} installed`);
-      onInstalled(agentTypeForRegistryId(id));
-    } catch (e) {
-      toast.error(`Couldn't install ${label}: ${String(e)}`);
-    } finally {
-      setInstalling(null);
-    }
-  };
 
   return (
     <>

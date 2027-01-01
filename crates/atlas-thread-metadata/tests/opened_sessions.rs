@@ -7,7 +7,7 @@
 //! session it does not know. Known only in memory, such a session came back
 //! as an untitled "New session" row on the next launch.
 
-use agent_client_protocol::schema::v1 as acp;
+use agent_client_protocol::v1::schema as acp;
 use atlas_thread_metadata::{LiveThreadUpdate, ThreadId, ThreadMetadataStore, WorktreePaths};
 
 /// What the recorder writes for a session's row: a draft while nothing has

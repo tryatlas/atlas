@@ -114,14 +114,14 @@ export const rel = (path: string): string | null =>
 export const AGENT_LABEL: Record<AgentKey, string> = {
   "claude-code": "Claude Code",
   codex: "Codex",
-  "atlas-agent": "Atlas Agent",
+  opencode: "OpenCode",
 };
 
 /** The capture `source` each agent records under — drives the row's glyph. */
 export const AGENT_SOURCE: Record<AgentKey, string> = {
   "claude-code": "acp",
   codex: "acp",
-  "atlas-agent": "atlas-agent",
+  opencode: "opencode",
 };
 
 // ── Time ──────────────────────────────────────────────────────────────────

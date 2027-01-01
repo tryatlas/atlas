@@ -26,17 +26,19 @@ mod briefing;
 #[cfg(test)]
 mod tests;
 mod tools;
+mod usage;
 
 // The module's surface. The app builds `MemoryTools` from the source types
 // and registers `tenant` on the tool server host; the rest is reached by the
 // tests.
 #[allow(unused_imports)]
-pub use briefing::{SessionClocks, SessionReads};
+pub use briefing::SessionClocks;
 #[allow(unused_imports)]
 pub use tools::{
-    tenant, Bootstrap, BootstrapSource, CitationCheck, IndexDoc, IndexEvict, IndexSearch,
-    MemoryTools, INSTRUCTIONS,
+    tenant, Bootstrap, BootstrapSource, IndexDoc, IndexEvict, IndexSearch, MemoryTools,
+    INSTRUCTIONS,
 };
+pub use usage::*;
 
 /// Where the service is mounted on the tool-server listener.
 pub const MCP_PATH: &str = "/mcp";
@@ -65,9 +67,6 @@ pub struct Sources {
     /// resolved to its title and commits. The default reads the launch
     /// directory and the repository's worktrees.
     pub capture: crate::commands::memory_capture::CaptureReader,
-    /// Checks a memory's code citations (M3). Without it the cited files are
-    /// read directly, with no symbol lookup for moved code.
-    pub check: Option<CitationCheck>,
 }
 
 /// The memory tenant over an empty record with no sources, for the tests of

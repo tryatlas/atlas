@@ -263,18 +263,6 @@ function ConfigFileRow({
 
 export function RuntimeSection({ item }: { item: AgentItem }) {
   const catalog = item.catalog;
-  if (item.state === "native") {
-    return (
-      <SettingsSection title="Runtime">
-        <SettingsGroup>
-          <SettingsRow
-            title="Runs inside Atlas"
-            description="In-process, so there is nothing to install, update or remove. It updates with Atlas."
-          />
-        </SettingsGroup>
-      </SettingsSection>
-    );
-  }
   const launch = catalog?.launch;
   if (!catalog || !launch || item.state !== "installed") {
     const path = catalog?.resolvedPath;

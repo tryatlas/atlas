@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 import { copyText } from "@/lib/clipboard";
 import type { ChatCall } from "../types";
+import { webOrigin } from "@/features/auth/lib/server-features";
 
 /**
  * Join URLs are built CLIENT-side — the server returns no URL, only ids and
@@ -9,17 +10,16 @@ import type { ChatCall } from "../types";
  * open `/j/{slug}` (unauthenticated knock page). A guest link exists only
  * when the call was started `public`; there is no way to add one later.
  */
-const WEB_ORIGIN = "https://app.tryatlas.cc";
 
 export function memberCallUrl(orgId: string, callId: string): string {
-  return `${WEB_ORIGIN}/call/${encodeURIComponent(callId)}?org=${encodeURIComponent(orgId)}`;
+  return `${webOrigin()}/call/${encodeURIComponent(callId)}?org=${encodeURIComponent(orgId)}`;
 }
 
 export function guestCallUrl(joinSlug: string): string {
   // Encoded even though the server mints 32-hex slugs: an unencoded value
   // here would let a misbehaving server craft an arbitrary same-origin
   // path+query and have us copy it as a trusted-looking share link.
-  return `${WEB_ORIGIN}/j/${encodeURIComponent(joinSlug)}`;
+  return `${webOrigin()}/j/${encodeURIComponent(joinSlug)}`;
 }
 
 /** The link worth sharing: the guest door when one exists, else the member

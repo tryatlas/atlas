@@ -46,7 +46,7 @@ export function AgentsPage() {
   return (
     <SettingsPage
       title="Agents"
-      description="Atlas Agent, and the ACP agents you add from the registry or already have on your PATH."
+      description="The agents you add from the registry or already have on your PATH."
       scopeable
       wide
     >
@@ -165,8 +165,7 @@ function AgentListRow({
   const status = agentStatus(item, installs.installing(item.id));
   const enabled = item.catalog?.enabled ?? true;
   const label = item.catalog?.displayName ?? item.name;
-  // Only an agent the user installed can be turned off: the native one is
-  // always there, and a detection isn't on yet to turn off.
+  // A detection isn't on yet to turn off.
   const switchable = item.state === "installed" && item.catalog !== undefined;
   return (
     <div

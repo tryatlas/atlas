@@ -1,6 +1,6 @@
 # ADR-0004: The ported engine is driven in-process at the app-server layer
 
-**Status:** Accepted (2026-08-28). The names here predate ADR-0011 (`atlas_engine_app_server_client`, `EngineHome`).
+**Status:** Superseded by ADR-0032 (the native agent is removed). Was: Accepted (2026-08-28). The names here predate ADR-0011 (`atlas_engine_app_server_client`, `EngineHome`).
 
 ## Context
 

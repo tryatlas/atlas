@@ -17,7 +17,7 @@ export type PermissionAnswer = Parameters<typeof agents.respondPermission>[3];
 /** Resolves once the request is popped; `onSent` runs after a successful send
  *  (before the pop), `onError` after a failed one. Never rejects. */
 export async function respondAndPopPermission(
-  request: Pick<PendingPermission, "agentId" | "acpSessionId" | "requestId">,
+  request: PendingPermission,
   decision: PermissionAnswer,
   hooks: { onSent?: () => void; onError?: (error: unknown) => void } = {},
 ): Promise<void> {

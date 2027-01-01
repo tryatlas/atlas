@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use agent_client_protocol::schema::v1 as acp;
+use agent_client_protocol::v1::schema as acp;
 use atlas_acp_thread::{event_channel, AcpThread, AgentId};
 use atlas_agent_servers::*;
 
@@ -40,6 +40,8 @@ fn registered(registry: &SessionRegistry, id: &str) -> Arc<Mutex<AcpThread>> {
             session_modes: None,
             modes_from_config: None,
             config_options: None,
+            host_tools: Default::default(),
+            first_note: None,
             ref_count: 1,
         },
     );

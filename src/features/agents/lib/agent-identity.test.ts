@@ -106,11 +106,11 @@ describe("resolveAgentMeta", () => {
     expect(resolveAgentMeta("some-agent_acp", EMPTY_AGENT_REGISTRY).label).toBe("Some Agent Acp");
   });
 
-  it("resolves a missing id to the native agent", () => {
+  it("names no agent for a missing id", () => {
     for (const id of [null, undefined, ""]) {
       const m = resolveAgentMeta(id, EMPTY_AGENT_REGISTRY);
-      expect(m.agentType).toBe("atlas-agent");
-      expect(m.label).toBe("Atlas Agent");
+      expect(m.agentType).toBe("none");
+      expect(m.label).toBe("No agent");
     }
   });
 

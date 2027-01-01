@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use agent_client_protocol::schema::v1 as acp;
+use agent_client_protocol::v1::schema as acp;
 use anyhow::Result;
 use atlas_acp_thread::AgentId;
 use atlas_agent_manager::AgentManager;
@@ -253,13 +253,9 @@ fn spawning_manager_inner(
         go_file: park.then(|| go_file.clone()),
         agent_capabilities,
     });
-    // The native server is never used here; every path goes through the
-    // installed agent.
-    let native: Arc<dyn atlas_agent_servers::AgentServer> = super::TestServer::new("unused");
     Some((
         AgentManager::new(
             catalog,
-            native,
             ConnectOptions {
                 session_mcp,
                 ..connect_options()

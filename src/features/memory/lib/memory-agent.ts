@@ -23,6 +23,7 @@
 // rather than inside `agentMeta`, so the registry resolver stays opaque.
 
 import { agentMeta, type AgentMeta } from "@/features/agents/lib/agent-meta";
+import { NO_AGENT_ID } from "@/types/agent";
 
 /** Corpus/capture spelling → canonical ACP registry id. */
 const SOURCE_TO_PLUGIN_ID: Record<string, string> = {
@@ -35,9 +36,10 @@ const SOURCE_TO_PLUGIN_ID: Record<string, string> = {
 
 /** Canonical registry id for a memory-corpus source. Unknown sources pass
  *  through untouched — a registry-installed agent already tags its capture rows
- *  with its own plugin id, which is exactly what `agentMeta` wants. */
+ *  with its own plugin id, which is exactly what `agentMeta` wants. A memory
+ *  that names no source is nobody's: crediting an agent would be a guess. */
 export function pluginIdForSource(source: string | null | undefined): string {
-  if (typeof source !== "string" || source.length === 0) return "atlas-agent";
+  if (typeof source !== "string" || source.length === 0) return NO_AGENT_ID;
   return SOURCE_TO_PLUGIN_ID[source] ?? source;
 }
 

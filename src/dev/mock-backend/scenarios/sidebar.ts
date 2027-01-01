@@ -35,7 +35,7 @@ const PROJECTS: Project[] = PROJECT_NAMES.map((name, i) =>
     : { id: `ws-side-${i}`, name, path: `/Users/dev/${name}`, orgId: MOCK_ORG_ID },
 );
 
-const AGENTS = ["atlas-agent", "claude-acp", "codex-acp", "opencode", "cursor"];
+const AGENTS = ["claude-acp", "codex-acp", "opencode", "cursor"];
 const BRANCHES = [
   "main",
   "feat/discount-codes",
@@ -239,7 +239,7 @@ export const sidebar: Scenario = {
       if (!thread) throw new Error(`no such thread: ${String(threadId)}`);
       const key = { agent_id: thread.agentId, session_id: thread.sessionId ?? thread.threadId };
       adoptSession(key, thread.agentId, thread.folderPaths[0] ?? "");
-      return { key, resumedWithoutHistory: thread.agentId !== "atlas-agent" };
+      return { key, resumedWithoutHistory: thread.agentId !== "claude-acp" };
     },
     threads_delete: ({ threadId }): null => {
       threads = threads.filter((thread) => thread.threadId !== String(threadId));

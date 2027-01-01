@@ -389,13 +389,13 @@ mod tests {
         write_patch(
             dir.path(),
             &AppSettings::default(),
-            &patch(&[("agentOrgAccess", Value::Bool(false))]),
+            &patch(&[("agentCodeTools", Value::Bool(false))]),
         )
         .unwrap();
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("# mine\nmemoryDreams = true"));
         assert!(text.contains("enterToSend = false"));
-        assert!(text.contains("agentOrgAccess = false"));
+        assert!(text.contains("agentCodeTools = false"));
     }
 
     #[test]
@@ -430,16 +430,16 @@ mod tests {
     fn a_project_file_can_tighten_a_permission_but_never_loosen_it() {
         let global = AppSettings {
             agent_code_tools: false,
-            agent_org_access: true,
+            git_auto_fetch: true,
             ..AppSettings::default()
         };
         let raw =
-            "[settings]\nagentCodeTools = true\nagentOrgAccess = false\ngitBlameInline = false\n";
+            "[settings]\nagentCodeTools = true\ngitAutoFetch = false\ngitBlameInline = false\n";
         let overrides = parse_overrides(raw, &global);
         assert_eq!(overrides.refused_keys, vec!["agentCodeTools"]);
         let (effective, sources) = resolve(&global, &overrides);
         assert!(!effective.agent_code_tools, "stays off");
-        assert!(!effective.agent_org_access, "tightened");
+        assert!(!effective.git_auto_fetch, "tightened");
         assert!(!effective.git_blame_inline);
         assert_eq!(sources.len(), 2);
 

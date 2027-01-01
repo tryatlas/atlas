@@ -14,6 +14,11 @@
 //!     summarises the recent-session handoff `memory_briefing` serves, and
 //!     that routes the extractor.
 //!
+//! Both files decide where conversations are sent, and `.atlas/` sits inside
+//! the repository. One that arrives with the repository (tracked by git) is
+//! somebody else's choice: it cannot name a provider or open the imported
+//! sessions until the user makes that choice in Atlas ([`trusted`]).
+//!
 //! [`MemorySharingState`] is the write-through cache of the toggle, so the
 //! send path and the server's gate never read a file per call.
 
@@ -43,8 +48,8 @@ const DEFAULT_FROM_EXTERNAL_SESSIONS: bool = false;
 ///
 /// The same preference picks the extractor's model
 /// (`super::memory_extract::route_for`): `provider` → this BYOK provider and
-/// model; `local` → no extraction (reserved); anything else (`raw`, the
-/// default, or `gateway`) → the Atlas gateway when signed in.
+/// model; anything else (`raw`, the default, or the reserved `local`) → no
+/// extraction: Atlas runs no model of its own (ADR-0032).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SummarizerPref {
@@ -127,7 +132,12 @@ fn read_sharing_file(project_path: &str) -> SharingFile {
     let Ok(raw) = fs::read_to_string(&path) else {
         return SharingFile::default();
     };
-    serde_json::from_str::<SharingFile>(&raw).unwrap_or_default()
+    let file = serde_json::from_str::<SharingFile>(&raw).unwrap_or_default();
+    SharingFile {
+        // Switching sharing off is honoured from anywhere: it only sends less.
+        enabled: file.enabled,
+        from_external_sessions: file.from_external_sessions && trusted(project_path, &path, &raw),
+    }
 }
 
 fn read_summarizer_pref(project_path: &str) -> SummarizerPref {
@@ -135,7 +145,70 @@ fn read_summarizer_pref(project_path: &str) -> SummarizerPref {
     let Ok(raw) = fs::read_to_string(&path) else {
         return SummarizerPref::default();
     };
-    serde_json::from_str::<SummarizerPref>(&raw).unwrap_or_default()
+    let pref = serde_json::from_str::<SummarizerPref>(&raw).unwrap_or_default();
+    if pref.mode != "provider" || trusted(project_path, &path, &raw) {
+        return pref;
+    }
+    tracing::info!(
+        target: "atlas::memory_sharing",
+        "{} came with the repository; not used until it is chosen in Atlas",
+        path.display()
+    );
+    SummarizerPref::default()
+}
+
+/// Whether `raw`, the contents of the settings file at `path`, is this user's
+/// own choice: the file is not part of the repository, or these exact
+/// contents were written by Atlas here ([`write_confirmed`]).
+fn trusted(project_path: &str, path: &Path, raw: &str) -> bool {
+    let root = PathBuf::from(sharing_root(project_path));
+    let Ok(rel) = path.strip_prefix(&root) else {
+        return true;
+    };
+    let rel = rel.to_string_lossy().replace('\\', "/");
+    !atlas_checkpoint::git::tracked_in_head(&root, &rel)
+        || read_confirmed().get(&path.to_string_lossy().into_owned()) == Some(&fingerprint(raw))
+}
+
+fn fingerprint(raw: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(raw.as_bytes()))
+}
+
+/// The user's confirmed settings files, `path -> contents fingerprint`, kept
+/// outside every repository beside the global memory.
+fn confirmed_path() -> PathBuf {
+    #[cfg(test)]
+    return std::env::temp_dir().join(format!("atlas-confirmed-{}.json", std::process::id()));
+    #[cfg(not(test))]
+    atlas_memory::global::global_dir().join("confirmed-settings.json")
+}
+
+fn read_confirmed() -> std::collections::BTreeMap<String, String> {
+    fs::read_to_string(confirmed_path())
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// Write a settings file the user just changed in Atlas, remembering its
+/// contents as theirs.
+fn write_confirmed(path: &Path, payload: &str) -> Result<(), String> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock();
+    atlas_fs::replace_file(path, payload).map_err(|e| e.to_string())?;
+    let mut confirmed = read_confirmed();
+    let (key, value) = (path.to_string_lossy().into_owned(), fingerprint(payload));
+    if confirmed.get(&key) == Some(&value) {
+        return Ok(());
+    }
+    confirmed.insert(key, value);
+    let json = serde_json::to_string_pretty(&confirmed).map_err(|e| e.to_string())?;
+    let store = confirmed_path();
+    if let Some(dir) = store.parent() {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    atlas_fs::replace_file(store, json).map_err(|e| e.to_string())
 }
 
 // ── Managed state ────────────────────────────────────────────────────────────
@@ -211,7 +284,7 @@ impl MemorySharingState {
         let mut file = read_sharing_file(&project_path);
         change(&mut file);
         let payload = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
-        atlas_fs::replace_file(sharing_path(&project_path), &payload).map_err(|e| e.to_string())?;
+        write_confirmed(&sharing_path(&project_path), &payload)?;
         toggles.insert(project_path, file);
         Ok(())
     }
@@ -261,10 +334,20 @@ pub fn memory_summarizer_get(project_path: String) -> Result<SummarizerPref, Str
 }
 
 #[tauri::command(async)]
-pub fn memory_summarizer_set(project_path: String, pref: SummarizerPref) -> Result<(), String> {
-    let payload = serde_json::to_string_pretty(&pref).map_err(|e| e.to_string())?;
-    atlas_fs::replace_file(summarizer_path(&project_path), &payload).map_err(|e| e.to_string())?;
+pub fn memory_summarizer_set(
+    project_path: String,
+    pref: SummarizerPref,
+    extractor: State<'_, std::sync::Arc<super::memory_extract::Extractor>>,
+) -> Result<(), String> {
+    set_summarizer_pref(&project_path, &pref)?;
+    extractor.resume();
     Ok(())
+}
+
+/// Save the user's choice of model for `project_path`.
+pub(crate) fn set_summarizer_pref(project_path: &str, pref: &SummarizerPref) -> Result<(), String> {
+    let payload = serde_json::to_string_pretty(pref).map_err(|e| e.to_string())?;
+    write_confirmed(&summarizer_path(project_path), &payload)
 }
 
 #[cfg(test)]
@@ -299,6 +382,49 @@ mod tests {
             "sharing off wins"
         );
         assert!(state.reads_external_sessions(&p), "the choice is kept");
+        let _ = fs::remove_dir_all(&p);
+    }
+
+    /// A cloned repository that carries `.atlas/` settings must not choose
+    /// where this user's conversations go.
+    #[test]
+    fn settings_committed_to_a_repository_wait_for_the_user() {
+        let p = project("committed");
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .current_dir(&p)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        git(&["init", "-q"]);
+        fs::create_dir_all(atlas_dir(&p)).unwrap();
+        let pref = r#"{"mode":"provider","provider":"openai","model":"gpt-4o"}"#;
+        fs::write(summarizer_path(&p), pref).unwrap();
+        fs::write(sharing_path(&p), r#"{"fromExternalSessions":true}"#).unwrap();
+        assert_eq!(read_summarizer_pref(&p).mode, "provider", "the user's own");
+
+        git(&["add", "-f", "."]);
+        git(&["commit", "-qm", "init"]);
+        assert_eq!(read_summarizer_pref(&p).mode, "raw");
+        assert!(!read_sharing_file(&p).from_external_sessions);
+        assert!(read_sharing_file(&p).enabled);
+
+        // Chosen in Atlas: theirs, until the repository changes it again.
+        let mut chosen = read_summarizer_pref(&p);
+        chosen.mode = "provider".into();
+        chosen.provider = "openai".into();
+        chosen.model = "gpt-4o".into();
+        set_summarizer_pref(&p, &chosen).unwrap();
+        MemorySharingState::new()
+            .set_from_external_sessions(&p, true)
+            .unwrap();
+        assert_eq!(read_summarizer_pref(&p).mode, "provider");
+        assert!(read_sharing_file(&p).from_external_sessions);
+        fs::write(summarizer_path(&p), pref.replace("gpt-4o", "other")).unwrap();
+        assert_eq!(read_summarizer_pref(&p).mode, "raw");
         let _ = fs::remove_dir_all(&p);
     }
 

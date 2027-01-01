@@ -9,7 +9,7 @@ name = "atlas_agent_wire"
 
 [dependencies]
 # NOTE: no protocol crate, deliberately. Both ACP stacks must be able to produce
-# these types, and `agent-client-protocol` 1.3 and 2.0 can never share a Cargo
+# these types, and `agent-client-protocol` 1.3 and 5.9 can never share a Cargo
 # graph (each pins its schema crate exactly). See src/types.rs.
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }

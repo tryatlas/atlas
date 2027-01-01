@@ -191,7 +191,7 @@ export function UpdatesPage() {
   );
 
   return (
-    <SettingsPage title="Updates" description="Atlas releases and Atlas Agent's plugin catalog.">
+    <SettingsPage title="Updates" description="Atlas releases.">
       <SettingsSection title="Atlas">
         <SettingsGroup>
           <SettingsRow
@@ -216,15 +216,6 @@ export function UpdatesPage() {
                   : "Check now, whatever the automatic setting. You're asked to restart once it's ready."
             }
             control={control}
-          />
-        </SettingsGroup>
-      </SettingsSection>
-      <SettingsSection title="Atlas Agent">
-        <SettingsGroup>
-          <SettingsRow
-            setting="curatedPluginSync"
-            status="Applies the next time Atlas Agent starts."
-            control={<SettingSwitch setting="curatedPluginSync" />}
           />
         </SettingsGroup>
       </SettingsSection>

@@ -34,7 +34,7 @@ import { NORTHWIND_FILES } from "../fixtures/northwind-repo";
 import type { AgentKey, Beat, ScriptedRun, Step, ToolStep } from "./northwind-content-types";
 import { CONTENT } from "./northwind-content";
 import { matchRun } from "./northwind-match";
-import { NORTHWIND_NATIVE_MODELS } from "./northwind-models";
+import { NORTHWIND_OPENCODE_MODELS } from "./northwind-models";
 import {
   abs,
   AGENT_LABEL,
@@ -59,7 +59,7 @@ export function agentKeyOf(pluginId: string): AgentKey | null {
   const REGISTRY: Record<string, AgentKey> = { "codex-acp": "codex", "claude-acp": "claude-code" };
   if (REGISTRY[pluginId]) return REGISTRY[pluginId];
   const type: string = agentTypeFromPluginId(pluginId);
-  return type === "claude-code" || type === "codex" || type === "atlas-agent" ? type : null;
+  return type === "claude-code" || type === "codex" || type === "opencode" ? type : null;
 }
 
 const MODELS: Record<AgentKey, AgentModels> = {
@@ -79,10 +79,10 @@ const MODELS: Record<AgentKey, AgentModels> = {
       { id: "o3", name: "o3" },
     ],
   },
-  "atlas-agent": {
+  opencode: {
     current: "claude-sonnet-5-5",
     // The gateway's list — the same one the picker's Refresh returns.
-    available: NORTHWIND_NATIVE_MODELS,
+    available: NORTHWIND_OPENCODE_MODELS,
   },
 };
 
@@ -116,7 +116,7 @@ const COMMANDS: Record<AgentKey, unknown[]> = {
     { name: "review", description: "Review the working tree", input: null },
     { name: "status", description: "Show the model, approvals and token use", input: null },
   ],
-  "atlas-agent": [
+  opencode: [
     ...SKILL_COMMANDS,
     { name: "plan", description: "Plan before changing anything", input: { hint: "task" } },
   ],
@@ -129,16 +129,16 @@ export const chatIdOf = (sessionId: string, stepId: string): string => `nw:${ses
 
 /** What each agent calls its tools, so a row reads the way that agent's would. */
 function toolNameOf(agent: AgentKey, tool: ToolStep["tool"], command?: string): string {
-  // Organisation tools are served by the `atlas_org` MCP server; Atlas Agent
+  // Organisation tools are served by the `atlas_org` MCP server; OpenCode
   // names them `atlas_org.<tool>`, an ACP agent `mcp__atlas_org__<tool>`.
   if (tool === "org") {
     const name = command ?? "org";
-    return agent === "atlas-agent" ? `atlas_org.${name}` : `mcp__atlas_org__${name}`;
+    return agent === "opencode" ? `atlas_org.${name}` : `mcp__atlas_org__${name}`;
   }
   // Atlas memory is the `atlas_memory` MCP server, named the same two ways.
   if (tool === "memory") {
     const name = command ?? "memory_search";
-    return agent === "atlas-agent" ? `atlas_memory.${name}` : `mcp__atlas_memory__${name}`;
+    return agent === "opencode" ? `atlas_memory.${name}` : `mcp__atlas_memory__${name}`;
   }
   const names: Record<AgentKey, Record<string, string>> = {
     "claude-code": { read: "Read", edit: "Edit", write: "Write", bash: "Bash", grep: "Grep" },
@@ -149,7 +149,7 @@ function toolNameOf(agent: AgentKey, tool: ToolStep["tool"], command?: string): 
       bash: "shell",
       grep: "shell",
     },
-    "atlas-agent": {
+    opencode: {
       read: "read_file",
       edit: "apply_patch",
       write: "apply_patch",
@@ -202,7 +202,7 @@ export function toolArgsOf(t: ToolLike): Record<string, unknown> {
   }
 }
 
-/** "live now" / "today" / "yesterday" / "3 days ago", as Atlas Agent words it. */
+/** "live now" / "today" / "yesterday" / "3 days ago", as OpenCode words it. */
 function agoOf(ms: number): string {
   const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const days = Math.round((day(new Date()) - day(new Date(ms))) / 86_400_000);
@@ -385,7 +385,7 @@ let hooks: RunHooks | null = null;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const now = () => new Date().toISOString();
 
-/** Approval options as Atlas Agent's org tools offer them. */
+/** Approval options as OpenCode's org tools offer them. */
 function approvalOptions(chatMessage: boolean): PermissionOptionRef[] {
   return chatMessage
     ? [
@@ -699,7 +699,7 @@ export function installNorthwindAgent(runHooks: RunHooks): void {
   });
 
   setPromptHandler(({ sessionId, pluginId, text }) => {
-    const agent = agentKeyOf(pluginId) ?? "atlas-agent";
+    const agent = agentKeyOf(pluginId) ?? "opencode";
     const run = findRun(text, agent);
     void (run ? play(run, sessionId, agent) : playFallback(sessionId, agent, text));
     return true;

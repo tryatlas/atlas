@@ -85,7 +85,7 @@ pub fn render_mirror(store: &RecordStore) -> Result<Vec<(&'static str, String)>,
     // Memories in an open contradiction stay out until the user settles it,
     // as stale ones do: the mirror holds what is believed true.
     let in_conflict: std::collections::BTreeSet<i64> = store
-        .links(atlas_memory::record::LINK_CONTRADICTS)
+        .open_conflicts()
         .map_err(e)?
         .into_iter()
         .flat_map(|(a, b)| [a, b])

@@ -30,7 +30,7 @@
  * and replaced by the delta (or turned local if the add failed).
  *
  * The window's send gates — a resume still loading, a mode it could not
- * restore, a session live in another process, no AI grant, an agent switch
+ * restore, a session live in another process, an agent switch
  * waiting on `/remember` — pause the Rust queue rather than holding items
  * back here (`setHold`), so the drain decision stays in one place.
  *
@@ -49,7 +49,6 @@ import {
   type PendingSend,
 } from "@/types/agent";
 import type { ImageAttachment, SessionKey } from "@/types/agents";
-import { grantLocksComposer, hasNoAiGrant } from "../stores/ai-grant-store";
 import { queueItemsOf, useChatStore, type QueueItem } from "../stores/chat-store";
 import { useRcStore } from "../stores/rc-store";
 import {
@@ -87,9 +86,9 @@ export interface SessionSendDeps {
   agents: AgentsPort;
   /** The chat store, read at an action boundary. */
   chat: () => Pick<ChatState, "sessions" | "queues" | "queueIds" | "queueContent" | "actions">;
-  /** What other stores know about a session: live elsewhere, the grant hold,
+  /** What other stores know about a session: live elsewhere,
    *  a remote driver. */
-  ambient: (session: ChatSession | undefined) => Pick<SendState, "grantHold" | "remoteDriving">;
+  ambient: (session: ChatSession | undefined) => Pick<SendState, "remoteDriving">;
   /** Restart a session whose agent process died, and say why if it could not. */
   rebind: (tabId: string) => Promise<RebindOutcome>;
   /** Forget the cached agent of a plugin whose connection was just killed. */
@@ -123,7 +122,6 @@ export interface SendOptions {
  *  render subscribed to. */
 export interface DrainView {
   session: SendSession | undefined;
-  grantHold: boolean;
 }
 
 export interface SessionSend {
@@ -885,7 +883,7 @@ export function createSessionSend(deps: SessionSendDeps): SessionSend {
 
         // The window's send gates hold the session's queue in Rust: a resume
         // still loading, a mode it could not restore, a session another
-        // process is writing, the no-AI-grant lock. Re-told on every rebind:
+        // process is writing. Re-told on every rebind:
         // a new session starts unpaused.
         setHold(tabId, "gate", sendGate(cur).holdsQueue);
       },
@@ -925,7 +923,6 @@ export const sessionSend = createSessionSend({
   agents,
   chat: () => useChatStore.getState(),
   ambient: (session) => ({
-    grantHold: grantLocksComposer(hasNoAiGrant(), session?.agentType ?? "", false),
     remoteDriving:
       drivenElsewhere(useRcStore.getState().bySession[session?.acpSessionId ?? ""]) !== null,
   }),

@@ -29,7 +29,12 @@ import { useSessionSidePanel, useSessionSidePanelStore } from "../stores/session
 import { driverLabel } from "../lib/rc-api";
 import { useRcRemoteDriver } from "../stores/rc-store";
 import type { ImageAttachment } from "@/types/agents";
-import { hasInFlightToolCalls, isBusyAgentStatus, pluginIdForAgent } from "@/types/agent";
+import {
+  hasInFlightToolCalls,
+  hasNoAgent,
+  isBusyAgentStatus,
+  pluginIdForAgent,
+} from "@/types/agent";
 import { agentMeta } from "@/features/agents/lib/agent-meta";
 import type { MentionData } from "../lib/mentions";
 import { usePaneFind } from "../lib/use-pane-find";
@@ -41,7 +46,6 @@ import { MemoryUpdatedCard } from "@/features/memory/components/memory-updated-c
 import { showTurnDiff } from "../lib/show-turn-diff";
 import { PermissionModal } from "./permission-modal";
 import { ChatCommentsController } from "./chat-comments-controller";
-import { grantLocksComposer, useNoAiGrant } from "../stores/ai-grant-store";
 import { SessionElicitation } from "./session-elicitation";
 import { ChatComposer } from "./chat-composer";
 import { WelcomeGlow } from "./welcome-glow";
@@ -62,6 +66,7 @@ import { useChatPanelEvents, useQueueDrain } from "../hooks/use-queue-drain";
 import { ChatPanelLayout } from "./views/chat-panel-layout";
 import { ChatPanelSkeleton } from "./views/transcript-loading";
 import { JumpToBottomPill, LoadingTranscriptState } from "@tryatlas/design/session";
+import { NoAgentState } from "./no-agent-state";
 import { WelcomeStateView } from "./views/welcome-state-view";
 
 /** When this app run first saw each bound session (ms). The "Memory updated"
@@ -266,7 +271,7 @@ const ChatPanelContent = memo(function ChatPanelContent({ tabId }: ChatPanelProp
     if (messages?.length) pins.reconcile(pinScopeKey, messages);
   }, [tabId, pinScopeKey, tabScopeKey, messageCount]);
 
-  // A fresh chat starts on the native agent and starts immediately: the
+  // A fresh chat's agent is known at once (`agentForNewSession`): the
   // default needs no probe, so there is no window in which the tab has to sit
   // session-less waiting to find out which agent it is.
   //
@@ -289,10 +294,6 @@ const ChatPanelContent = memo(function ChatPanelContent({ tabId }: ChatPanelProp
   useChatPanelHotkeys(tabId, rootRef);
   useAcpPrewarm();
 
-  // The no-AI-grant hold on the queue (`send-gate.ts`): what the composer
-  // lock would be with no turn running.
-  const noAiGrant = useNoAiGrant();
-  const grantHold = grantLocksComposer(noAiGrant, session?.agentType ?? "", false);
   const handleSendRef = useRef<ChatSendHandler | null>(null);
   const handleStopRef = useRef<(() => void) | null>(null);
   // STABLE wrappers passed to the memoized <ChatComposer> so it doesn't
@@ -348,7 +349,7 @@ const ChatPanelContent = memo(function ChatPanelContent({ tabId }: ChatPanelProp
   );
   // The drain (`session-send.ts` decides what goes and what Rust's queue
   // holds), then the window events that send or stop from outside the composer.
-  useQueueDrain({ tabId, session, grantHold, bindControlRef });
+  useQueueDrain({ tabId, session, bindControlRef });
   useChatPanelEvents(tabId, handleSendRef, handleStopRef);
 
   // No session yet. Normally a single frame (the effect above creates it on
@@ -402,6 +403,8 @@ const ChatPanelContent = memo(function ChatPanelContent({ tabId }: ChatPanelProp
         // offering a new chat.
         session.transcriptLoading || session.pendingRestore ? (
           <LoadingTranscriptState />
+        ) : hasNoAgent(session.agentType) ? (
+          <NoAgentState tabId={tabId} />
         ) : (
           <WelcomeState />
         )

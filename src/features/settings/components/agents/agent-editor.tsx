@@ -22,7 +22,6 @@ import {
   useInstalls,
   type AgentItem,
 } from "./agent-install";
-import { AtlasAgentPermissions } from "./agent-settings-sections";
 import {
   EnvironmentSection,
   IdentityRow,
@@ -53,8 +52,6 @@ export function AgentEditor({ item }: { item: AgentItem }) {
   const removable = item.state === "installed";
   // An agent's own settings are the same in every project, so in a project
   // scope they are shown but can't be changed, as a global-only row would be.
-  // Atlas Agent's permissions are ordinary settings a project may tighten, and
-  // stay live; their rows lock what a project can't override.
   const projectScope = usePageScope() !== null;
   const lock = (children: ReactNode) =>
     projectScope ? (
@@ -104,7 +101,6 @@ export function AgentEditor({ item }: { item: AgentItem }) {
           <SetupSection item={item} />
         </>,
       )}
-      {item.state === "native" && <AtlasAgentPermissions />}
       {lock(
         <>
           <AgentDefaultsSection key={item.id} item={item} />
@@ -261,21 +257,19 @@ function AboutSection({ item }: { item: AgentItem }) {
     <SettingsSection title="About">
       <SettingsGroup>
         {description && <SettingsRow title="Description" description={description} />}
-        {item.state !== "native" && (
-          <SettingsRow
-            title="Distribution"
-            description={distributionText(kind, item)}
-            control={
-              item.entry?.unverified && kind === "binary" ? (
-                <Hint label="This agent's binary download publishes no checksum.">
-                  <Badge variant="warning" tabIndex={0}>
-                    Unverified
-                  </Badge>
-                </Hint>
-              ) : undefined
-            }
-          />
-        )}
+        <SettingsRow
+          title="Distribution"
+          description={distributionText(kind, item)}
+          control={
+            item.entry?.unverified && kind === "binary" ? (
+              <Hint label="This agent's binary download publishes no checksum.">
+                <Badge variant="warning" tabIndex={0}>
+                  Unverified
+                </Badge>
+              </Hint>
+            ) : undefined
+          }
+        />
         <SettingsRow
           title="Capabilities"
           description={

@@ -28,10 +28,14 @@ import { useAppStore } from "@/features/app/stores/app-store";
 import { logEvent } from "@/features/log/lib/log";
 import { notifyAgentSignInRequired } from "@/features/notifications/lib/agent-notifier";
 import type { AgentInfo } from "@/types/acp";
-import { agentTypeFromPluginId, isClaudePermissionMode, pluginIdForAgent } from "@/types/agent";
+import {
+  agentTypeFromPluginId,
+  hasNoAgent,
+  isClaudePermissionMode,
+  pluginIdForAgent,
+} from "@/types/agent";
 import { sessionConfiguration, useChatStore } from "../stores/chat-store";
 import { bindFailureAction, errInfo, promptSignIn } from "./agent-signin";
-import { promptAtlasSignIn } from "./atlas-sign-in-prompt";
 import { agents, ensureAgent, resetAgent } from "./agents-api";
 import { KNOBS, onClaudeModeList, type SessionConfiguration } from "./session-configuration";
 import { projectPathForTab } from "./tab-project";
@@ -91,8 +95,6 @@ export interface SessionBindDeps {
     signIn: typeof promptSignIn;
     /** The same offer as a banner, for a user who is looking elsewhere. */
     signInBanner: (tabId: string, agentType: string) => void;
-    /** Offer Atlas's own sign-in (`promptAtlasSignIn`). */
-    atlasSignIn: () => void;
   };
 }
 
@@ -153,11 +155,9 @@ export function createSessionBind(deps: SessionBindDeps): SessionBind {
   /** Tab+agent keys whose automatic bind has already been retried once after a
    *  failure. The mount-time bind is not something the user did, and its first
    *  failure at boot has a known transient cause: every mounted chat panel
-   *  binds at once, and the native engine's in-process start is not reentrant —
-   *  a second concurrent start on the same engine home failed with "starting
-   *  the in-process app-server runtime", which then surfaced as an error toast
-   *  on a launch that was otherwise fine (the manager's connect dedupe, ATL-226,
-   *  closes the race itself; this is the belt to that brace). One silent retry
+   *  binds at once, and an agent whose start is not reentrant can fail the
+   *  second one (the manager's connect dedupe, ATL-226, closes the race itself;
+   *  this is the belt to that brace). One silent retry
    *  absorbs a transient; a failure that repeats is reported as before. */
   const retriedBinds = new Set<string>();
   /** Tab+agent pairs we have ALREADY walked through sign-in once.
@@ -212,6 +212,9 @@ export function createSessionBind(deps: SessionBindDeps): SessionBind {
     const ensureBound = async () => {
       if (tab.holders === 0) return;
       wanted.add(tabId);
+      // Nothing to connect. The ask is kept: installing an agent switches the
+      // tab to it, and the panel's next attach carries the start on.
+      if (hasNoAgent(deps.chat().sessions[tabId]?.agentType)) return;
       if (tab.pending) return;
       tab.pending = true;
       const myEpoch = ++tab.epoch;
@@ -352,16 +355,9 @@ export function createSessionBind(deps: SessionBindDeps): SessionBind {
         // What the user remembers for this agent goes in before the binding
         // too, and for the same reason as the mode and the model: a first
         // prompt held for the bind is released by it, and ran on the agent's
-        // defaults while the pills showed the remembered values. The native
-        // agent's reasoning effort is on the tab already (its pill seeds it
-        // from the saved one); the option picks (#33) are in the prefs.
+        // defaults while the pills showed the remembered values. The
+        // option picks (#33) are in the prefs.
         const remembered = (async () => {
-          const starting = deps.chat().sessions[tabId];
-          const effort = starting?.nativeEffort;
-          if (starting && effort && KNOBS.effort.offers(starting, effort)) {
-            await deps.configuration.apply(key, KNOBS.effort, effort);
-            if (letGo()) return;
-          }
           if (!nowAt) return;
           await deps.configuration.reapplyRememberedOptions(
             nowAt,
@@ -568,16 +564,6 @@ export function createSessionBind(deps: SessionBindDeps): SessionBind {
               });
               // The dialog is up; if the user is away it is also a banner.
               deps.report.signInBanner(tabId, at);
-            } else if (action === "atlas-sign-in") {
-              // Signed out of Atlas: the native agent cannot fetch its model
-              // list without an Atlas token. Not an error — an automatic bind
-              // (opening a tab, focus) says nothing; a send that is now stuck
-              // in the queue gets the one thing that unblocks it.
-              if (waiting) deps.report.atlasSignIn();
-            } else if (action === "silent") {
-              // The composer is already showing why (`AiGrantBar`, and "No
-              // models" in the picker). A toast would be a third copy of a
-              // setup problem, re-raised on every rebind.
             } else if (action === "signed-in-but-refused" && at) {
               // Signed in already and STILL refused. Say so, and surface the
               // agent's own words — it is the only thing that can explain what
@@ -614,6 +600,7 @@ export function createSessionBind(deps: SessionBindDeps): SessionBind {
       const session = deps.chat().sessions[tabId];
       if (!session || session.acpSessionId) return;
       deps.chat().actions.setAcpModesPending(tabId, false);
+      if (hasNoAgent(session.agentType)) return;
       void deps.connect(pluginIdForAgent(session.agentType)).catch(() => {});
     };
 
@@ -691,6 +678,5 @@ export const sessionBind = createSessionBind({
     error: (message) => void toast.error(message),
     signIn: (agentType, opts) => promptSignIn(agentType, opts),
     signInBanner: (tabId, agentType) => notifyAgentSignInRequired(tabId, agentType),
-    atlasSignIn: () => promptAtlasSignIn(),
   },
 });

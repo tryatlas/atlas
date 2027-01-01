@@ -3,7 +3,7 @@
 //! The record is keyed by agent session ids and outlives a reopen; it may be
 //! written before the child has a row of its own.
 
-use agent_client_protocol::schema::v1 as acp;
+use agent_client_protocol::v1::schema as acp;
 use atlas_thread_metadata::ThreadMetadataStore;
 
 #[test]

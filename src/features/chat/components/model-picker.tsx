@@ -196,8 +196,6 @@ export function ModelPicker({
   currentAgent,
   currentModel,
   onPick,
-  toolbar,
-  emptyState,
   addView,
 }: {
   /** Every agent the tab can switch to, in rail order. */
@@ -207,12 +205,6 @@ export function ModelPicker({
   currentModel: string | undefined;
   /** A model of `agentType`, or `null` for "switch to it on its default". */
   onPick: (agentType: string, modelId: string | null) => void;
-  /** Trailing controls in the search row for the shown agent (the native
-   *  agent's Refresh). */
-  toolbar?: (agentType: string) => ReactNode;
-  /** What to say when the shown agent advertised no models; `undefined`
-   *  falls back to the default. */
-  emptyState?: (agentType: string) => ReactNode;
   /** The rail's trailing "+" view: agents that could be added. */
   addView?: ReactNode;
 }) {
@@ -503,8 +495,6 @@ export function ModelPicker({
     if (view === FAVORITES)
       return <Empty hint="Pin a model to keep it here.">Nothing pinned yet</Empty>;
     if (!shownAgent) return null;
-    const custom = emptyState?.(shownAgent.agentType);
-    if (custom !== undefined) return custom;
     if (view === currentAgent) return <Empty>No models</Empty>;
     return (
       <div className="flex flex-col items-start gap-2 px-2 py-2">
@@ -571,7 +561,6 @@ export function ModelPicker({
             aria-activedescendant={active}
             className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
           />
-          {!searching && shownAgent && toolbar?.(shownAgent.agentType)}
         </div>
 
         {view === ADD && !searching ? (

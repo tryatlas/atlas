@@ -195,18 +195,20 @@ ln -sf atlas "${STAGE_DIR}/bin/tryatlas"
 cp "src-tauri/resources/dev.atlas.ide.desktop" "${STAGE_DIR}/share/applications/"
 chmod 644 "${STAGE_DIR}/share/applications/dev.atlas.ide.desktop"
 
-# 3. Copy icons into hicolor theme hierarchy
+# 3. Copy icons into hicolor theme hierarchy. Named for the app's identifier,
+# not `atlas`: an icon theme's own `atlas` (Koi links it to QMapShack's map)
+# is found before hicolor's, and the launcher showed that one.
 mkdir -p "${STAGE_DIR}/share/icons/hicolor/32x32/apps"
 mkdir -p "${STAGE_DIR}/share/icons/hicolor/64x64/apps"
 mkdir -p "${STAGE_DIR}/share/icons/hicolor/128x128/apps"
 mkdir -p "${STAGE_DIR}/share/icons/hicolor/256x256/apps"
 mkdir -p "${STAGE_DIR}/share/icons/hicolor/512x512/apps"
 
-[ -f "src-tauri/icons/32x32.png" ] && cp "src-tauri/icons/32x32.png" "${STAGE_DIR}/share/icons/hicolor/32x32/apps/atlas.png"
-[ -f "src-tauri/icons/64x64.png" ] && cp "src-tauri/icons/64x64.png" "${STAGE_DIR}/share/icons/hicolor/64x64/apps/atlas.png"
-[ -f "src-tauri/icons/128x128.png" ] && cp "src-tauri/icons/128x128.png" "${STAGE_DIR}/share/icons/hicolor/128x128/apps/atlas.png"
-[ -f "src-tauri/icons/128x128@2x.png" ] && cp "src-tauri/icons/128x128@2x.png" "${STAGE_DIR}/share/icons/hicolor/256x256/apps/atlas.png"
-[ -f "src-tauri/icons/icon.png" ] && cp "src-tauri/icons/icon.png" "${STAGE_DIR}/share/icons/hicolor/512x512/apps/atlas.png"
+[ -f "src-tauri/icons/32x32.png" ] && cp "src-tauri/icons/32x32.png" "${STAGE_DIR}/share/icons/hicolor/32x32/apps/dev.atlas.ide.png"
+[ -f "src-tauri/icons/64x64.png" ] && cp "src-tauri/icons/64x64.png" "${STAGE_DIR}/share/icons/hicolor/64x64/apps/dev.atlas.ide.png"
+[ -f "src-tauri/icons/128x128.png" ] && cp "src-tauri/icons/128x128.png" "${STAGE_DIR}/share/icons/hicolor/128x128/apps/dev.atlas.ide.png"
+[ -f "src-tauri/icons/128x128@2x.png" ] && cp "src-tauri/icons/128x128@2x.png" "${STAGE_DIR}/share/icons/hicolor/256x256/apps/dev.atlas.ide.png"
+[ -f "src-tauri/icons/icon.png" ] && cp "src-tauri/icons/icon.png" "${STAGE_DIR}/share/icons/hicolor/512x512/apps/dev.atlas.ide.png"
 
 # 4. Copy licenses
 [ -f "LICENSE" ] && cp "LICENSE" "${STAGE_DIR}/share/licenses/atlas/LICENSE"
@@ -234,6 +236,10 @@ fi
 rm -f "${PREFIX}/share/applications/atlas.desktop" "${PREFIX}/share/applications/atl.desktop" "${PREFIX}/share/applications/tryatlas.desktop"
 install -m 644 share/applications/dev.atlas.ide.desktop "${PREFIX}/share/applications/dev.atlas.ide.desktop"
 cp -r share/icons "${PREFIX}/share/"
+# The icon earlier versions installed, under a name icon themes also use.
+for size in 32 64 128 256 512; do
+  rm -f "${PREFIX}/share/icons/hicolor/${size}x${size}/apps/atlas.png"
+done
 cp -r share/licenses/atlas/* "${PREFIX}/share/licenses/atlas/"
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "${PREFIX}/share/applications" 2>/dev/null || true
@@ -242,11 +248,6 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -q -t "${PREFIX}/share/icons/hicolor" 2>/dev/null || true
 fi
 echo "Atlas installed successfully to ${PREFIX}! (run 'atl' or 'tryatlas')"
-# The deb, rpm and Arch package pull bubblewrap in; a tarball cannot.
-if ! command -v bwrap >/dev/null 2>&1; then
-  echo "Note: bubblewrap (bwrap) is not installed. Atlas's agent needs it to run"
-  echo "commands. Install your distribution's 'bubblewrap' package."
-fi
 EOF
 chmod 755 "${STAGE_DIR}/install.sh"
 
@@ -268,6 +269,7 @@ rm -f "${PREFIX}/share/applications/atlas.desktop"
 rm -f "${PREFIX}/share/applications/atl.desktop"
 rm -f "${PREFIX}/share/applications/tryatlas.desktop"
 for size in 32 64 128 256 512; do
+  rm -f "${PREFIX}/share/icons/hicolor/${size}x${size}/apps/dev.atlas.ide.png"
   rm -f "${PREFIX}/share/icons/hicolor/${size}x${size}/apps/atlas.png"
 done
 rm -rf "${PREFIX}/share/licenses/atlas"
@@ -428,9 +430,7 @@ Provides:       tryatlas = %{version}-%{release}
 Provides:       atl = %{version}-%{release}
 # The shared-library requirements are read from the ELF by rpm itself, so
 # they cannot drift from what the binary links. Provides stay off: the
-# package provides commands, not the sonames inside it. bubblewrap is
-# exec'd rather than linked, so it is named explicitly with the rest of
-# runtime-deps.sh.
+# package provides commands, not the sonames inside it.
 AutoReq:        yes
 AutoProv:       no
 Requires:       $(join_by ", " "${RPM_REQUIRES[@]}")
@@ -481,7 +481,7 @@ fi
 /usr/bin/atl
 /usr/bin/tryatlas
 /usr/share/applications/dev.atlas.ide.desktop
-/usr/share/icons/hicolor/*/apps/atlas.png
+/usr/share/icons/hicolor/*/apps/dev.atlas.ide.png
 /usr/share/licenses/tryatlas/*
 EOF
 

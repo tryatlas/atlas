@@ -1,6 +1,6 @@
 # ADR-0002: No default ACP agents — the Marketplace is the only way one exists
 
-**Status:** Accepted (2026-08-23). Amended 2026-08-25: the agent switcher offers a short fixed list of registry agents as one-click installs (`src/features/agents/lib/featured-agents.ts`). That relaxes "suggested" and "no first-run grid of featured agents" below and nothing else: no agent is pre-seeded, pre-warmed or spawned, none is special-cased in the agent stack, and installing one writes the same installed-map entry the Marketplace writes. Narrowed for settings only by ADR-0023.
+**Status:** Accepted (2026-08-23). Amended 2026-08-25: the agent switcher offers a short fixed list of registry agents as one-click installs (`src/features/agents/lib/featured-agents.ts`). That relaxes "suggested" and "no first-run grid of featured agents" below and nothing else: no agent is pre-seeded, pre-warmed or spawned, none is special-cased in the agent stack, and installing one writes the same installed-map entry the Marketplace writes. Narrowed for settings only by ADR-0023. Amended by ADR-0032: the native agent is removed.
 
 Cited in code as **§D12-3** (its decision number in the original research). Prefer citing this ADR.
 

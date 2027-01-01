@@ -1,6 +1,5 @@
 //! `MiniLmProvider` — bridges Atlas's on-device MiniLM embedder ([`atlas_embed::Embedder`])
-//! into the old SDK's [`EmbeddingProvider`] trait, so the same HNSW pipeline can later
-//! accept a BYOK remote provider behind the same interface.
+//! to [`EmbeddingProvider`], tagged with the model and how it is driven.
 //!
 //! Embeddings stay **on-device** (no network). The blocking candle forward pass
 //! runs inside [`tokio::task::spawn_blocking`] so it never stalls the async
@@ -12,10 +11,8 @@ use crate::embedding::{EmbeddingError, EmbeddingProvider};
 use async_trait::async_trait;
 use atlas_embed::Embedder;
 
-/// Default provider identifier recorded in a *fresh* manifest before the first
-/// index pass reconciles it to the actually-selected model. A mismatch between
-/// the manifest's `provider_name` and the loaded provider's [`name`](EmbeddingProvider::name)
-/// forces a full re-embed (see `MemoryEngine::index_params_match`).
+/// What a fresh index is tagged with until its first pass names the model it
+/// ran (`MemoryEngine::index_params_match`).
 pub const PROVIDER_NAME: &str = "atlas-minilm-384";
 /// Default embedding dimensionality (`all-MiniLM-L6-v2`). The live provider
 /// reports the loaded model's actual dim via [`dimensions`](EmbeddingProvider::dimensions),
@@ -28,8 +25,9 @@ pub const DIM: usize = 384;
 /// index can detect a model switch and rebuild.
 pub struct MiniLmProvider {
     embedder: Arc<Embedder>,
-    /// Stable manifest tag: `<model_id>-<dim>`. Switching models (or a dim change)
-    /// changes this, which triggers a full re-embed of the project index.
+    /// Stable tag: `<model_id>-<dim>`, and for a model with a spec of its own
+    /// that spec's fingerprint: vectors pooled or prefixed another way are
+    /// another space. A change re-embeds the project index.
     name: String,
     /// The loaded model's output dimensionality (read from the embedder).
     dim: usize,
@@ -37,12 +35,18 @@ pub struct MiniLmProvider {
 
 impl MiniLmProvider {
     /// Wrap an already-loaded embedder, tagged with the selected `model_id`.
-    /// The dimensionality is read from the embedder; the manifest tag embeds both
-    /// the model id and dim so a switch is always detected. Loading the model from
+    /// The dimensionality is read from the embedder; the tag names both, so a
+    /// switch is always detected. Loading the model from
     /// disk is the caller's responsibility ([`Embedder::load`]).
     pub fn new(embedder: Arc<Embedder>, model_id: impl Into<String>) -> Self {
         let dim = embedder.dim();
-        let name = format!("{}-{dim}", model_id.into());
+        let mut name = format!("{}-{dim}", model_id.into());
+        if embedder.spec() != &atlas_embed::ModelSpec::default() {
+            let spec = serde_json::to_vec(embedder.spec()).unwrap_or_default();
+            let mark = blake3::hash(&spec).to_hex();
+            name.push('-');
+            name.push_str(&mark[..8]);
+        }
         Self {
             embedder,
             name,
@@ -52,17 +56,27 @@ impl MiniLmProvider {
 
     /// The wrapped on-device embedder, for callers that need synchronous
     /// `embed_one` / `embed` inside their own `spawn_blocking` (memory graph,
-    /// index query, policy distillation, memory-chat). A cheap `Arc` clone — the
+    /// index query, policy distillation). A cheap `Arc` clone — the
     /// underlying MiniLM model is loaded once (via [`MemoryRegistry::provider`])
     /// and shared everywhere, so no call site ever re-loads it from disk.
     pub fn embedder(&self) -> Arc<Embedder> {
         self.embedder.clone()
     }
 
-    /// The manifest tag for the loaded model (`<model_id>-<dim>`). Inherent accessor
+    /// The loaded model's tag. Inherent accessor
     /// so callers don't need the `EmbeddingProvider` trait in scope.
     pub fn provider_name(&self) -> &str {
         &self.name
+    }
+
+    /// One search query's vector (the model's query prompt applied), off the
+    /// async runtime.
+    pub async fn embed_query(&self, text: &str) -> Result<Vec<f32>, EmbeddingError> {
+        let (embedder, text) = (self.embedder.clone(), text.to_string());
+        tokio::task::spawn_blocking(move || embedder.embed_query(&text))
+            .await
+            .map_err(|e| EmbeddingError::Api(format!("embed join error: {e}")))?
+            .map_err(|e| EmbeddingError::Api(format!("on-device embed failed: {e}")))
     }
 
     /// The loaded model's output dimensionality (inherent accessor).
@@ -120,7 +134,7 @@ mod tests {
 
     #[test]
     fn name_and_dimensions_are_stable() {
-        // Defaults are unchanged (fresh-manifest tag + MiniLM dim).
+        // Defaults are unchanged (fresh-index tag + MiniLM dim).
         assert_eq!(PROVIDER_NAME, "atlas-minilm-384");
         assert_eq!(DIM, 384);
 

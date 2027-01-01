@@ -1,6 +1,5 @@
-// The settings on the Agents page that are registry keys: Atlas Agent's
-// permissions in its editor, and the ones that apply to every agent under
-// the card.
+// The settings on the Agents page that are registry keys: the ones that apply
+// to every agent, under the card.
 
 import { useEffect } from "react";
 import { toast } from "sonner";
@@ -9,29 +8,6 @@ import { useModelPricingStore } from "../../stores/model-pricing-store";
 import { SettingSwitch } from "../layout/setting-controls";
 import { SettingsGroup, SettingsRow, SettingsSection } from "../layout/settings-layout";
 import { Button } from "@tryatlas/design";
-
-/** In Atlas Agent's editor: what it may do beyond chatting. */
-export function AtlasAgentPermissions() {
-  return (
-    <SettingsSection
-      title="Permissions"
-      description="Every action shows in the chat and in the Logs panel."
-    >
-      <SettingsGroup>
-        <SettingsRow
-          setting="agentUiNavigation"
-          description="Open files at a line, switch tabs and panels, fill in a message or a command for you. It never switches projects, sends for you, or presses Enter."
-          control={<SettingSwitch setting="agentUiNavigation" />}
-        />
-        <SettingsRow
-          setting="agentOrgAccess"
-          description="In a cloud-bound project, read your organization's sessions, comments and conversations, and act there as you. Anything that reaches another person asks first."
-          control={<SettingSwitch setting="agentOrgAccess" />}
-        />
-      </SettingsGroup>
-    </SettingsSection>
-  );
-}
 
 /** Under the card: what applies to every agent. */
 export function AllAgentsSection() {

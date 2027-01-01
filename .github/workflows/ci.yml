@@ -61,10 +61,7 @@ env:
   # sccache, for the Rust jobs (each sets `RUSTC_WRAPPER: sccache` itself and
   # installs it with mozilla-actions/sccache-action). It exists for the
   # workspace MEMBERS, which Swatinem/rust-cache deliberately prunes from the
-  # target dir it saves. 110 of the root workspace's members are the ported
-  # Atlas Agent engine, so without this every job that reaches the engine recompiles
-  # it from source: 20m49s of the atlas-native-agent job's ~26 minutes, which
-  # made that job the length of the whole run. rust-cache stays, for the
+  # target dir it saves. rust-cache stays, for the
   # registry, git deps and the non-member part of target/ — sccache cannot
   # cache anything that invokes the linker (bin, proc-macro, build scripts),
   # nor `cargo clippy`/`check` (metadata-only output), so it complements
@@ -78,9 +75,8 @@ env:
   # `save-if` follow it). A manual run on any other branch reads but writes
   # nothing: its entries would be scoped to that branch, which no pull request
   # can restore from. A pull request reads its base branch's entries and writes
-  # none: a PR that edits the engine recompiles what it touched on each push,
-  # which is the price of not letting every open PR park its own copy of the
-  # engine in the budget. Keys are content hashes of each rustc invocation, so
+  # none: a PR recompiles what it touched on each push, which is the price of
+  # not letting every open PR park its own copy in the budget. Keys are content hashes of each rustc invocation, so
   # jobs on the same OS that compile a crate identically share one entry
   # rather than storing it per job. To purge everything sccache wrote, change
   # SCCACHE_GHA_VERSION.
@@ -142,7 +138,6 @@ jobs:
       tested: ${{ steps.tested.outputs.tested }}
       tree: ${{ steps.tested.outputs.tree }}
       app: ${{ steps.plan.outputs.app }}
-      engine-dialect: ${{ steps.plan.outputs.engine-dialect }}
       # Never empty: an unplanned run must still give the crates matrix an
       # empty list, not a blank `fromJSON` input.
       crate-groups: ${{ steps.plan.outputs.crate-groups || '[]' }}
@@ -236,12 +231,6 @@ jobs:
       RUSTUP_TOOLCHAIN: stable
     steps:
       - uses: actions/checkout@v5
-        with:
-          # Full history, not the depth-1 default: vendor-licensing.test.ts
-          # derives its fork point as the oldest commit touching the path the engine was first imported under,
-          # and on a shallow clone that resolves to HEAD — the modification
-          # set comes back empty and the suite fails (#58).
-          fetch-depth: 0
       # Bun and Node at the versions mise.toml pins. Both used to float (setup-bun
       # took the latest Bun, and Node was whatever the image shipped), and
       # Vitest runs under Node: its version decides whether `navigator`
@@ -404,96 +393,6 @@ jobs:
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets
 
-  engine-dialect:
-    # The Atlas-authored gateway dialect (~2,700 lines under
-    # vendor/atlas-engine/atlas-engine-api/src/atlas_chat/) is first-party code that happens
-    # to live in vendor/ — its request/SSE fixture suites are the primary
-    # evidence for the dialect's correctness, and until #64 they ran in no CI
-    # job at all.
-    #
-    # Run edited support-crate suites, core/app-server units, and the
-    # integration paths exercised by Atlas. The complete upstream integration
-    # targets also assume the removed analytics uploader, opt-in AWS support
-    # and separate CLI helpers Atlas does not ship. The native-agent job
-    # separately drives the embedded engine through Atlas's real connection.
-    # Keep scripts/test-rust.sh's package list in sync; ci-coverage tests it.
-    # Add another package here whenever Atlas edits its implementation.
-    name: engine dialect (atlas-engine-api)
-    needs: changes
-    if: needs.changes.outputs.engine-dialect == 'true'
-    runs-on: ubuntu-24.04-arm
-    env:
-      RUSTC_WRAPPER: sccache # see the app job
-      SCCACHE_GHA_RW_MODE: ${{ needs.changes.outputs.cache-write == 'true' && 'READ_WRITE' || 'READ_ONLY' }}
-    steps:
-      - uses: actions/checkout@v5
-      - name: Install the pinned Rust toolchain # see the app job
-        run: rustup toolchain install
-      - uses: mozilla-actions/sccache-action@v0.0.11
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: .
-          save-if: ${{ needs.changes.outputs.cache-write == 'true' }}
-      # Some of the engine suites build scratch git repositories; same reason
-      # as in `crates`.
-      - name: Configure git identity for test repos
-        run: |
-          git config --global user.name "CI"
-          git config --global user.email "ci@example.invalid"
-      - name: Install bubblewrap (engine regression suites exercise the Linux sandbox)
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends bubblewrap
-          bwrap --version
-          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
-          bwrap --unshare-all --ro-bind / / true
-      - name: Test
-        run: >-
-          cargo test --locked
-          -p atlas-engine-analytics
-          -p atlas-engine-api
-          -p atlas-engine-app-server-protocol
-          -p atlas-engine-apply-patch
-          -p atlas-engine-backend-client
-          -p atlas-engine-config
-          -p atlas-engine-core-plugins
-          -p atlas-engine-exec-server
-          -p atlas-engine-external-agent-migration
-          -p atlas-engine-feedback
-          -p atlas-engine-file-watcher
-          -p atlas-engine-git-utils
-          -p atlas-engine-hooks
-          -p atlas-engine-linux-sandbox
-          -p atlas-engine-login
-          -p atlas-engine-mcp
-          -p atlas-engine-model-provider
-          -p atlas-engine-models-manager
-          -p atlas-engine-network-proxy
-          -p atlas-engine-otel
-          -p atlas-engine-protocol
-          -p atlas-engine-rmcp-client
-          -p atlas-engine-rollout
-          -p atlas-engine-rollout-trace
-          -p atlas-engine-sandboxing
-          -p atlas-engine-shell-command
-          -p atlas-engine-shell-escalation
-          -p atlas-engine-skills
-          -p atlas-engine-skills-extension
-          -p atlas-engine-utils-cargo-bin
-          -p atlas-engine-utils-pty
-          -p atlas-engine-windows-sandbox
-      - name: Test engine core units
-        run: cargo test --locked -p atlas-engine-core --lib
-      - name: Test app-server units
-        run: cargo test --locked -p atlas-engine-app-server --lib
-      - name: Test compaction integration
-        run: "cargo test --locked -p atlas-engine-core --test all -- suite::compact::"
-      - name: Test interruption and MCP integration
-        run: >-
-          cargo test --locked -p atlas-engine-app-server --test all --
-          suite::v2::turn_interrupt:: suite::v2::mcp_server_status::
   crates:
     # Every crate in `.github/ci-crates.json` that the change affects, tested
     # and linted by scripts/ci-crates.mjs, one crate at a time from its own
@@ -506,7 +405,7 @@ jobs:
     # minute and its job's setup (checkout, toolchain, two cache restores)
     # took longer, 32 times over, while 32 jobs also overran the 20 a run may
     # have going at once. `crateGroups` in scripts/ci-affected.mjs makes the
-    # groups: the sandbox crate and atlas-kb-server alone, the rest in groups
+    # groups: atlas-kb-server alone, the rest in groups
     # of up to ten. A failure names its crate in the step's log and summary.
     #
     # Entry flags (in .github/ci-crates.json):
@@ -517,11 +416,6 @@ jobs:
     #
     # `release-build: true` additionally builds the crate with its release
     # profile.
-    #
-    # `sandbox: true` gives the crate its own job, which installs bubblewrap
-    # (see the step). `ci:local` runs these crates in its Linux container when
-    # asked (ATLAS_CI_LINUX=needed, or --linux), since only a Linux kernel can
-    # exercise the sandbox.
     #
     # `cross: true` marks the crates whose dependency tree builds no C, so
     # they can be clippy'd for another OS from any machine. `ci:local` on a Mac
@@ -558,43 +452,6 @@ jobs:
         run: |
           git config --global user.name "CI"
           git config --global user.email "ci@example.invalid"
-      # `engine_turn.rs` runs real commands through the ported engine's
-      # sandbox. macOS sandboxes with `/usr/bin/sandbox-exec`, already on disk,
-      # which is why these tests only ever failed here. Linux has no such
-      # binary: the engine re-execs a helper under the arg0
-      # `atlas-engine-linux-sandbox`, and that helper delegates the filesystem view to
-      # bubblewrap — which the runner image does not ship.
-      #
-      # Its absence is invisible by construction. The helper panics at
-      # `linux-sandbox/src/launcher.rs` from inside the `#[ctor]` that performs
-      # the arg0 dispatch; a ctor cannot unwind, so the panic aborts and its
-      # message dies with the process. The engine sees only `Sandbox(Signal(6))`
-      # and the suite reports that an approved command never ran — three
-      # translations away from "bwrap is not installed".
-      #
-      # Flagged rather than installed for every group because
-      # `tests/engine-quarantine.test.ts` keeps `atlas-native-agent` the only
-      # manifest allowed to name a `atlas-engine-*` crate, so no other crate can reach
-      # this sandbox. Flip the flag on any crate that later can.
-      #
-      # Installed is not enough on Ubuntu 24.04: AppArmor's
-      # `restrict_unprivileged_userns` hands an unconfined process's new user
-      # namespace no capabilities, so bwrap's `--unshare-net` cannot bring up
-      # loopback and dies with "loopback: Failed RTM_NEWADDR: Operation not
-      # permitted" before the command runs. A trusted command (no approval,
-      # so sandboxed with networking off) then reports bwrap's error as its
-      # output, which is what `a_commands_output_reaches_its_tool_call` caught.
-      # Desktop installs ship an AppArmor profile for bwrap; the runner does not.
-      - name: Install bubblewrap (the engine's Linux sandbox needs it)
-        if: matrix.sandbox
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends bubblewrap
-          bwrap --version
-          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
-          bwrap --unshare-all --ro-bind / / true
       # The crates go in through the environment, so the `run` line has no
       # `${{ }}` in it and stays runnable as-is by tools that replay these
       # steps outside Actions (`ci:local` passes one crate at a time).
@@ -606,8 +463,7 @@ jobs:
   app-windows:
     # The app compiled for Windows, which neither the macOS `app` job nor
     # `app-linux` can see: the `cfg(windows)` arms (the updater, the
-    # PowerShell terminal default, console-window suppression, the native
-    # agent's Windows sandbox key) were compiled by no job at all. Windows is
+    # PowerShell terminal default, console-window suppression) were compiled by no job at all. Windows is
     # not yet a supported platform, but parity is the goal, and a break here
     # otherwise surfaces on a contributor's machine.
     #
@@ -642,7 +498,7 @@ jobs:
     # every PR that does not touch them. This job always runs and fails if
     # anything it waits on failed or was cancelled.
     name: CI passed
-    needs: [changes, frontend, e2e, app, app-linux, app-windows, engine-dialect, crates]
+    needs: [changes, frontend, e2e, app, app-linux, app-windows, crates]
     if: always()
     runs-on: ubuntu-24.04-arm
     steps:

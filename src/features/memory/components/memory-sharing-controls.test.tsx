@@ -12,10 +12,12 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { MemorySharingControls } from "./memory-sharing-controls";
 import { useMemorySharingStore } from "../stores/memory-sharing-store";
+import { useSettingsNav } from "@/features/settings/stores/settings-nav-store";
 import { useByokStore } from "@/features/settings/stores/byok-store";
 import {
   EXTERNAL_SESSIONS_LABEL,
   EXTERNAL_SESSIONS_NEEDS_SHARING,
+  NEEDS_PROVIDER_KEY,
 } from "../lib/memory-sharing-copy";
 
 const PROJECT = "/work/acme";
@@ -50,6 +52,7 @@ beforeEach(() => {
     projectPath: null,
     enabled: true,
     fromExternalSessions: false,
+    paused: null,
     loaded: false,
   });
   useByokStore.setState({ loaded: false, keys: {} });
@@ -67,18 +70,44 @@ describe("the handoff mode row", () => {
     const group = screen.getByRole("radiogroup", { name: "Handoff summarizer" });
     const raw = within(group).getByRole("radio", { name: /Raw/ });
     const provider = within(group).getByRole("radio", { name: /Provider/ });
-    const local = within(group).getByRole("radio", { name: /Local/ });
     expect(raw.getAttribute("aria-checked")).toBe("true");
-    expect([raw.tabIndex, provider.tabIndex, local.tabIndex]).toEqual([0, -1, -1]);
+    expect([raw.tabIndex, provider.tabIndex]).toEqual([0, -1]);
 
     raw.focus();
     await userEvent.keyboard("{ArrowRight}");
     expect(useMemorySharingStore.getState().pref.mode).toBe("provider");
     expect(document.activeElement).toBe(provider);
-    // Local is never chosen: the arrows wrap past it.
     await userEvent.keyboard("{ArrowRight}");
     expect(useMemorySharingStore.getState().pref.mode).toBe("raw");
     expect(document.activeElement).toBe(raw);
+  });
+});
+
+describe("choosing a provider", () => {
+  it("says a key is missing and where to add one, not that it is coming soon", async () => {
+    backend({ sharing: true, external: false });
+    await openPopover();
+    expect(await screen.findByText(NEEDS_PROVIDER_KEY)).toBeTruthy();
+    const provider = screen.getByRole("radio", { name: /Provider/ });
+    expect(provider.getAttribute("title")).not.toMatch(/coming soon/);
+
+    await userEvent.click(screen.getByRole("button", { name: "Add a provider key" }));
+    expect(useSettingsNav.getState().open).toBe(true);
+    expect(useSettingsNav.getState().section).toBe("agents");
+  });
+
+  it("says why nothing is learned while the provider refuses", async () => {
+    backend({ sharing: true, external: false });
+    const answer = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (cmd: string) =>
+      cmd === "memory_extraction_paused"
+        ? { provider: "openai", model: "gpt-4o", error: "401 invalid key", retryInSecs: 100 }
+        : answer(cmd),
+    );
+    await openPopover();
+    const note = await screen.findByText(/Extraction is on hold/);
+    expect(note.textContent).toMatch(/401 invalid key/);
+    expect(note.textContent).toMatch(/in 2 min/);
   });
 });
 

@@ -173,6 +173,46 @@ pub fn builtin_catalog() -> Vec<ModelEntry> {
     ]
 }
 
+/// How catalog model `id` is driven, from its own published configuration
+/// (`1_Pooling/config.json` and the prompts its card asks for). Run any other
+/// way a model still answers, with worse vectors and no error.
+pub fn embed_spec(id: &str) -> atlas_embed::ModelSpec {
+    use atlas_embed::{ModelSpec, Pooling};
+    const SEARCH: &str = "Represent this sentence for searching relevant passages: ";
+    match id {
+        "bge-small-en-v1.5" | "bge-base-en-v1.5" => ModelSpec {
+            pooling: Pooling::Cls,
+            query_prefix: SEARCH.into(),
+            ..ModelSpec::default()
+        },
+        "mdbr-leaf-ir" => ModelSpec {
+            query_prefix: SEARCH.into(),
+            ..ModelSpec::default()
+        },
+        "e5-small-v2" => ModelSpec {
+            query_prefix: "query: ".into(),
+            document_prefix: "passage: ".into(),
+            ..ModelSpec::default()
+        },
+        _ => ModelSpec::default(),
+    }
+}
+
+/// Put catalog model `id`'s spec beside its weights in `dir`, where the
+/// embedder reads it. A spec already there stands (the user's own).
+pub fn ensure_spec(dir: &Path, id: &str) {
+    if find_entry(id).is_none() || dir.join(atlas_embed::SPEC_FILE).exists() {
+        return;
+    }
+    let spec = embed_spec(id);
+    if spec == atlas_embed::ModelSpec::default() {
+        return;
+    }
+    if let Err(e) = spec.write(dir) {
+        tracing::warn!(target: "atlas::models", "model spec for {id} not written: {e}");
+    }
+}
+
 pub fn find_entry(id: &str) -> Option<ModelEntry> {
     builtin_catalog().into_iter().find(|e| e.id == id)
 }
@@ -385,6 +425,10 @@ pub async fn model_download(app: AppHandle, id: String) -> Result<(), String> {
             "atlas:model-download:progress",
         )
         .await;
+        if result.is_ok() && id == selected_embedding_id(&app) {
+            app.state::<std::sync::Arc<MemoryRegistry>>()
+                .model_changed();
+        }
         let _ = app.emit(
             "atlas:model-download:done",
             DownloadDone {
@@ -468,11 +512,7 @@ pub async fn model_select(
 
     // Drop the cached model so the next call loads the newly selected one.
     registry.invalidate_provider().await;
-    // A health pass per open project backfills the new model's vectors for
-    // every memory (VectorsMissing → sync_vectors).
-    for cwd in registry.open_cwds() {
-        let _ = registry.enqueue(crate::commands::memory_indexer::Job::Health { cwd });
-    }
+    registry.model_changed();
 
     let _ = app.emit("atlas:models-changed", ());
     Ok(SelectResult { needs_reindex })
@@ -481,6 +521,27 @@ pub async fn model_select(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_catalog_model_is_driven_as_its_card_says() {
+        use atlas_embed::{ModelSpec, Pooling};
+        let dir = tempfile::tempdir().unwrap();
+        ensure_spec(dir.path(), "bge-small-en-v1.5");
+        let bge = ModelSpec::load(dir.path());
+        assert_eq!(bge.pooling, Pooling::Cls);
+        assert!(bge.query_prefix.starts_with("Represent this sentence"));
+        assert_eq!(bge.document_prefix, "");
+
+        // A spec that is there already is the user's.
+        ensure_spec(dir.path(), "e5-small-v2");
+        assert_eq!(ModelSpec::load(dir.path()), bge);
+
+        // The default needs no file, and a manual model is left alone.
+        let other = tempfile::tempdir().unwrap();
+        ensure_spec(other.path(), "all-MiniLM-L6-v2");
+        ensure_spec(other.path(), "someone-elses-model");
+        assert!(!other.path().join(atlas_embed::SPEC_FILE).exists());
+    }
 
     #[test]
     fn the_catalog_is_memory_embedding_models_only() {

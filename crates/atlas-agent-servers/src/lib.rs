@@ -62,7 +62,7 @@ mod windows_job;
 pub use connection::{
     client_capabilities_for_agent, map_acp_error, AcpConnection, AcpConnectionDefaults,
     AgentServerCommand, ConnectionDeadlines, RequestElicitationSink, ThreadEventSink,
-    INITIALIZE_TIMEOUT, REQUEST_TIMEOUT,
+    ENV_VAR_AUTH_META, INITIALIZE_TIMEOUT, REQUEST_TIMEOUT,
 };
 pub use debug_log::{
     AcpDebugLog, AcpDebugMessage, AcpDebugMessageContent, AcpDebugMessageDirection,
@@ -79,7 +79,4 @@ pub use session::{
     SessionRegistry,
 };
 pub use session_list::AcpSessionList;
-pub use session_mcp::{
-    AskFirst, CallDescription, CallToApprove, OutwardConsent, SessionMcpOffer, SessionMcpRequest,
-    SessionMcpServers,
-};
+pub use session_mcp::{AdvertisedTools, SessionMcpOffer, SessionMcpRequest, SessionMcpServers};

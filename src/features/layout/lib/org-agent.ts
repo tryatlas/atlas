@@ -1,6 +1,7 @@
 import { AGENT_PANEL_TAB, useLayoutStore } from "../stores/layout-store";
 import { destinationShown, openDestination } from "./destinations";
 import { revealSingleton, singletonShown } from "./singleton-surface";
+import { hasServerFeature } from "@/features/auth/lib/server-features";
 
 /**
  * Where the Organisation agent shows, in the layout.
@@ -38,6 +39,7 @@ export function agentPageShown(s: LayoutSnapshot): boolean {
 
 /** Bring the side panel on screen (leaving the full page if it is up). */
 export function revealAgentPanel(): void {
+  if (!hasServerFeature("agent")) return;
   const s = useLayoutStore.getState();
   if (s.destinationShown) s.actions.hideDestination();
   revealSingleton(AGENT_PANEL_TAB);
@@ -45,6 +47,7 @@ export function revealAgentPanel(): void {
 
 /** The full page. */
 export function revealAgentPage(): void {
+  if (!hasServerFeature("agent")) return;
   openDestination("agent");
 }
 

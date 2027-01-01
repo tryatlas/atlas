@@ -3,8 +3,8 @@ import { logEvent } from "@/features/log/lib/log";
 import { flushAppStateSave, scheduleAppStateSave } from "@/features/app/stores/app-store";
 import { useProjectStore } from "@/features/projects/stores/project-store";
 import type { Organisation } from "../types";
-import { isSyncedOrg, slugify } from "../types";
-import { syncOrgTelemetry } from "../lib/org-telemetry";
+import { isSyncedOrg, serverUrlOf, slugify } from "../types";
+import { noteOrgLifecycle, syncOrgTelemetry } from "../lib/org-telemetry";
 import { auth, type AccountOrg } from "@/features/auth/lib/auth-api";
 import { useAuthStore } from "@/features/auth/stores/auth-store";
 import { toast } from "sonner";
@@ -42,9 +42,11 @@ function collapseDuplicateRemotes(
   const byRemote = new Map<string, Organisation[]>();
   for (const org of organisations) {
     if (!org.remoteId) continue;
-    const group = byRemote.get(org.remoteId);
+    // An id is one server's: another may use the same one for its own.
+    const key = `${org.server ?? ""} ${org.remoteId}`;
+    const group = byRemote.get(key);
     if (group) group.push(org);
-    else byRemote.set(org.remoteId, [org]);
+    else byRemote.set(key, [org]);
   }
 
   /** droppedLocalId → survivingLocalId */
@@ -86,6 +88,19 @@ function collapseDuplicateRemotes(
         : s.activeOrganisationId,
   }));
   scheduleAppStateSave();
+}
+
+/** Point analytics at an organisation, or at none for one on somebody's own
+ *  server: that is not Atlas's to know about. */
+function attributeTo(id: string | null): void {
+  const org = useOrgStore.getState().organisations.find((o) => o.id === id);
+  syncOrgTelemetry(org?.server ? null : id);
+}
+
+/** The address of the server signed in to; `null` for Atlas Cloud. */
+function signedInServer(): string | null {
+  const { snapshot } = useAuthStore.getState();
+  return snapshot.status === "signed-in" ? (snapshot.server?.url ?? null) : null;
 }
 
 /** Make `slug` unique within the current local org set (append -2, -3, …).
@@ -151,11 +166,11 @@ interface OrgState {
     setActiveOrganisation: (id: string) => void;
 
     // --- Server sync (ATL-36) ---------------------------------------------
-    /** Merge the server's org list into the local one: link/add every server
+    /** Merge the org list of `server` (`null`: Atlas Cloud) into the local one: link/add every server
      *  org not already linked locally, take the server's *name* onto rows that
      *  are, and keep local-only orgs. Never removes anything.
      *  Fired on every signed-in snapshot whose `orgs` is known (not `null`). */
-    mergeServerOrgs: (serverOrgs: AccountOrg[]) => void;
+    mergeServerOrgs: (serverOrgs: AccountOrg[], server: string | null) => void;
     /** Opt into cloud sync for an org ("Turn on sync"): create it server-side
      *  and write the returned id onto the local org as `remoteId`. Signed out,
      *  it starts sign-in instead. */
@@ -180,7 +195,7 @@ export const useOrgStore = create<OrgState>()((set, get) => ({
       // is decided during hydrate (a v2 migration, a repaired pointer) would
       // otherwise report events against the pre-migration org for the rest of
       // the session.
-      syncOrgTelemetry(payload.activeOrganisationId ?? null);
+      attributeTo(payload.activeOrganisationId ?? null);
     },
 
     createOrg: (name, slug) => {
@@ -206,6 +221,7 @@ export const useOrgStore = create<OrgState>()((set, get) => ({
         summary: org.name,
         payload: { orgId: org.id, slug: org.slug },
       });
+      noteOrgLifecycle("created_local");
       return org.id;
     },
 
@@ -229,6 +245,7 @@ export const useOrgStore = create<OrgState>()((set, get) => ({
       // A local org never calls out at all — that is the point of it — so its
       // handle is only checked against the other local orgs above.
       let remoteId: string | null = null;
+      const server = signedInServer();
       if (cloud && useAuthStore.getState().snapshot.status === "signed-in") {
         const created = await auth.createOrg(trimmed, handle);
         remoteId = created.id;
@@ -239,7 +256,9 @@ export const useOrgStore = create<OrgState>()((set, get) => ({
       // awaiting — nothing local carried its `remoteId` yet, and the
       // adopt-by-name path needs an existing unlinked org, which there wasn't.
       // Appending blindly is what produced two identical rows. Adopt instead.
-      const raced = remoteId ? get().organisations.find((o) => o.remoteId === remoteId) : undefined;
+      const raced = remoteId
+        ? get().organisations.find((o) => o.remoteId === remoteId && serverUrlOf(o) === server)
+        : undefined;
       if (raced) {
         set((s) => ({
           organisations: s.organisations.map((o) =>
@@ -256,7 +275,7 @@ export const useOrgStore = create<OrgState>()((set, get) => ({
         slug: handle,
         createdAt: new Date().toISOString(),
         syncEnabled: !!remoteId,
-        ...(remoteId ? { remoteId } : {}),
+        ...(remoteId ? { remoteId, ...(server ? { server } : {}) } : {}),
       };
       set((s) => ({ organisations: [...s.organisations, org] }));
       scheduleAppStateSave();
@@ -266,6 +285,7 @@ export const useOrgStore = create<OrgState>()((set, get) => ({
         summary: org.name,
         payload: { orgId: org.id, slug: org.slug, remoteId },
       });
+      if (!remoteId) noteOrgLifecycle("created_local");
       return org.id;
     },
 
@@ -311,7 +331,7 @@ export const useOrgStore = create<OrgState>()((set, get) => ({
       set((s) => ({
         organisations: s.organisations.map((o) => {
           if (o.id !== id) return o;
-          const { remoteId: _remoteId, ...rest } = o;
+          const { remoteId: _remoteId, server: _server, ...rest } = o;
           return { ...rest, syncEnabled: false };
         }),
       }));
@@ -333,10 +353,10 @@ export const useOrgStore = create<OrgState>()((set, get) => ({
     // attribution has to follow it.
     setActiveOrganisation: (id) => {
       set({ activeOrganisationId: id });
-      syncOrgTelemetry(id);
+      attributeTo(id);
     },
 
-    mergeServerOrgs: (serverOrgs) => {
+    mergeServerOrgs: (serverOrgs, server) => {
       // Repair first: earlier builds could append a local org for a server id
       // that a racing merge had already added, leaving two identical rows in
       // the switcher. Collapsing here (rather than only preventing new ones)
@@ -345,7 +365,8 @@ export const useOrgStore = create<OrgState>()((set, get) => ({
 
       const linked = new Set(
         get()
-          .organisations.map((o) => o.remoteId)
+          .organisations.filter((o) => serverUrlOf(o) === server)
+          .map((o) => o.remoteId)
           .filter((x): x is string => !!x),
       );
       // Build the next list immutably; `next` grows as we go so slug/name
@@ -365,7 +386,7 @@ export const useOrgStore = create<OrgState>()((set, get) => ({
           // server's name is applied even if it collides with a local-only
           // org's (`nameTaken` is a rule for local edits, not for the truth).
           // At most one row matches: `collapseDuplicateRemotes` ran above.
-          const idx = next.findIndex((o) => o.remoteId === s.id);
+          const idx = next.findIndex((o) => o.remoteId === s.id && serverUrlOf(o) === server);
           if (idx !== -1 && next[idx].name !== s.name) {
             next = next.map((o, i) => (i === idx ? { ...o, name: s.name } : o));
             changed = true;
@@ -378,8 +399,12 @@ export const useOrgStore = create<OrgState>()((set, get) => ({
         // Only genuinely local rows qualify (`!remoteId && !syncEnabled`);
         // logged because adoption changes which server org owns the local
         // org's projects, and a wrong name-match must be traceable.
+        //
+        // Atlas Cloud only. A name is no proof of anything on a server someone
+        // else runs, and adopting would hand it this org's projects.
         const adoptIdx = next.findIndex(
           (o) =>
+            server === null &&
             !o.remoteId &&
             !o.syncEnabled &&
             o.name.trim().toLowerCase() === s.name.trim().toLowerCase(),
@@ -409,6 +434,7 @@ export const useOrgStore = create<OrgState>()((set, get) => ({
             createdAt: new Date().toISOString(),
             syncEnabled: true,
             remoteId: s.id,
+            ...(server ? { server } : {}),
           },
         ];
         linked.add(s.id);
@@ -433,13 +459,14 @@ export const useOrgStore = create<OrgState>()((set, get) => ({
       }
 
       try {
+        const server = signedInServer();
         const { id: remoteId } = await auth.createOrg(org.name, org.slug);
         // Set `remoteId` from the command's own result, before the follow-up
         // `atlas:auth-changed` broadcast lands — that is what stops
         // `mergeServerOrgs` from re-adding this org (it matches on remoteId).
         set((s) => ({
           organisations: s.organisations.map((o) =>
-            o.id === id ? { ...o, remoteId, syncEnabled: true } : o,
+            o.id === id ? { ...o, remoteId, syncEnabled: true, ...(server ? { server } : {}) } : o,
           ),
         }));
         scheduleAppStateSave();
@@ -447,13 +474,14 @@ export const useOrgStore = create<OrgState>()((set, get) => ({
         // with it what telemetry may say about it (a synced org has a
         // server-side name worth defining on the group). Re-resolve.
         await flushAppStateSave();
-        if (get().activeOrganisationId === id) syncOrgTelemetry(id);
+        if (get().activeOrganisationId === id) attributeTo(id);
         logEvent({
           source: "project",
           kind: "org-enable-sync",
           summary: org.name,
           payload: { orgId: id, remoteId },
         });
+        noteOrgLifecycle("sync_enabled");
       } catch (e) {
         toast.error(typeof e === "string" ? e : "Couldn't sync organization.");
       }

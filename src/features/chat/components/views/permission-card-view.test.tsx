@@ -24,16 +24,13 @@ function renderCard(
   const onDraftChange = vi.fn();
   render(
     <PermissionCardView
-      heading={{
-        kind: "tool",
-        summary: {
-          tool: "run",
-          action: "Run a command",
-          description: null,
-          source: null,
-          command: "rm -rf dist",
-          fields: [],
-        },
+      summary={{
+        tool: "run",
+        action: "Run a command",
+        description: null,
+        source: null,
+        command: "rm -rf dist",
+        fields: [],
       }}
       options={OPTIONS}
       queueNote={null}
@@ -57,16 +54,9 @@ describe("PermissionCardView", () => {
     expect(rows.map((b) => b.textContent)).toEqual(["1Yes↵", "2Yes, always", "3No"]);
   });
 
-  it("draws no ↵ when nothing is primary (an outward card)", () => {
-    renderCard({
-      heading: {
-        kind: "outward",
-        approval: { title: "Send a message", recipient: "#general", body: "hi" },
-      },
-      options: OPTIONS.map((o) => ({ ...o, isPrimary: false })),
-    });
+  it("draws no ↵ when nothing is primary", () => {
+    renderCard({ options: OPTIONS.map((o) => ({ ...o, isPrimary: false })) });
     expect(screen.queryByText("↵")).toBeNull();
-    expect(screen.getByTestId("outward-body").textContent).toBe("hi");
   });
 
   it("answers an option by click", () => {

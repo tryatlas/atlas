@@ -38,8 +38,6 @@
 //! to it is a site too: `CACHE_WRITERS` lists each file that calls it, how
 //! many times, and why its content can be had again. A call in a file that is
 //! not listed, or one more call in a file that is, fails the test.
-//!
-//! Out of scope: `vendor/atlas-engine`, which keeps its own writers.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -129,11 +127,6 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "crates/atlas-agent-store/src/archive.rs",
         2,
         "moves an extracted archive directory, or a downloaded binary, into its install path",
-    ),
-    (
-        "crates/atlas-native-agent/src/linux_sandbox.rs",
-        1,
-        "renames a staged symlink into place: the alias for the sandbox helper, not file contents",
     ),
     (
         "crates/atlas-icon-theme/src/lib.rs",

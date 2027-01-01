@@ -20,14 +20,12 @@ import {
   TooltipTrigger,
   type CanvasLinkStatus,
 } from "@tryatlas/design";
+import { webOrigin } from "@/features/auth/lib/server-features";
 
 // The floating chrome over the realtime canvas — the local canvas's design:
 // top-left page pill (pages toggle · page dropdown · zoom · fit), top-right a single
 // pill carrying presence, the web link and export, divided rather than
 // scattered. Both render INSIDE the ReactFlowProvider (fit + export need rf).
-
-/** Where a Space lives in the web app: `/space/{conv}?org={org}`. */
-const WEB_ORIGIN = "https://app.tryatlas.cc";
 
 /**
  * What the sync dot says, on hover. The dot replaces a banner across the top
@@ -169,7 +167,8 @@ export function SpaceActionPill({
       toast("Not connected to an organization yet.");
       return;
     }
-    const url = `${WEB_ORIGIN}/space/${encodeURIComponent(convId)}?org=${encodeURIComponent(orgId)}`;
+    // A Space's page in the web app: `/space/{conv}?org={org}`.
+    const url = `${webOrigin()}/space/${encodeURIComponent(convId)}?org=${encodeURIComponent(orgId)}`;
     void openUrl(url).catch(() => toast.error("Could not open your browser."));
   };
 

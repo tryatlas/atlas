@@ -34,7 +34,7 @@ rusqlite = { version = "0.39", features = ["bundled"] }
 # For `AgentId`, `acp::SessionId` and `AgentSessionInfo` — the row is presented
 # to the import/resume paths in exactly those types.
 atlas-acp-thread = { path = "../atlas-acp-thread" }
-agent-client-protocol = { version = "=2.0.0", features = ["unstable"] }
+agent-client-protocol = { version = "=5.9.0", features = ["unstable"] }
 # `serde` for the attached projects' `attached_at`, stored as JSON.
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }

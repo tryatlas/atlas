@@ -103,7 +103,7 @@ pub struct CaptureHealth {
 /// liveness must be checked against actual watcher state**, never inferred from
 /// "no events lately", because a quiet repository and a dead watcher are
 /// indistinguishable from the event stream.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct HostSignals {
     /// Whether a git watcher is currently attached for this Project, as
     /// reported by the watcher registry itself.
@@ -128,6 +128,10 @@ pub struct HostSignals {
     /// Whether the capture worker thread is alive. A dead worker is total
     /// silent capture loss — every job path funnels through it.
     pub worker_alive: bool,
+    /// Why nothing is being sent for this Project with the account that is
+    /// signed in ([`crate::server::may_send`]), already in words. `None` when
+    /// it may be, or when nobody is signed in.
+    pub parked: Option<String>,
 }
 
 impl Default for HostSignals {
@@ -140,6 +144,7 @@ impl Default for HostSignals {
             // that never wired the signal; absence of evidence is not a dead
             // worker.
             worker_alive: true,
+            parked: None,
         }
     }
 }
@@ -223,7 +228,19 @@ pub fn evaluate(store: &Store, workspace_id: &str, host: HostSignals) -> Result<
     // recording locally and nothing is lost — only the drain is gated, so
     // "capture stopped" would be a lie that teaches users to ignore the red
     // state. The reason still says plainly that nothing is reaching the team.
-    if binding.mode == ProjectMode::Cloud && binding.drain_state == DrainGate::NotAuthorized {
+    //
+    // Parked comes first: a refusal by one account says nothing while another
+    // server's is signed in.
+    if let (ProjectMode::Cloud, Some(reason)) = (binding.mode, host.parked) {
+        issues.push(HealthIssue {
+            state: HealthState::Degraded,
+            reason,
+            next_step: "Switch to that account to go on syncing. Capture itself continues, and \
+                        nothing is lost."
+                .into(),
+        });
+    } else if binding.mode == ProjectMode::Cloud && binding.drain_state == DrainGate::NotAuthorized
+    {
         issues.push(HealthIssue {
             state: HealthState::Degraded,
             reason: "No longer authorized to sync with your Organization — new work stays on \

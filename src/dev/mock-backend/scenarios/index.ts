@@ -64,6 +64,7 @@ import {
   memoryPopulated,
   memorySetup,
 } from "./memory-setup";
+import { noAgents } from "./no-agents";
 import { northwind } from "./northwind";
 import {
   commsConnecting,
@@ -74,6 +75,7 @@ import {
 import { paletteActions } from "./palette-actions";
 import { pullRequestScenarios } from "./pull-request";
 import { sourceControlScenarios } from "./source-control";
+import { selfHosted } from "./self-hosted";
 import { sessionContext } from "./session-context";
 import { sessionProjects } from "./session-projects";
 import { sidebar } from "./sidebar";
@@ -81,7 +83,7 @@ import { timelineEmpty } from "./timeline-empty";
 import { timelineLong } from "./timeline-long";
 import { canvas } from "./canvas";
 // Every blocking prompt a session raises (permission cards, plan review,
-// elicitations, the AI grant strip) lives in `permission-actions.ts`, shared
+// elicitations) lives in `permission-actions.ts`, shared
 // with `chat-tools`.
 import { permissionActions } from "./permission-actions";
 import { timelineTrace } from "./timeline-trace";
@@ -121,6 +123,7 @@ const all: Scenario[] = [
   chatSidePanels,
   chatSlashCommands,
   agentSignin,
+  noAgents,
   chatComments,
   chatCommentsSelection,
   chatCommentsOrphan,
@@ -170,6 +173,7 @@ const all: Scenario[] = [
   canvas,
   inboxLong,
   freshInstall,
+  selfHosted,
   commsNotConnected,
   commsConnecting,
   commsUnavailable,

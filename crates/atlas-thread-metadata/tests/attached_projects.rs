@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use agent_client_protocol::schema::v1 as acp;
+use agent_client_protocol::v1::schema as acp;
 use atlas_thread_metadata::{
     AttachSource, AttachedProject, LiveThreadUpdate, PathList, ProjectAccess, ThreadId,
     ThreadMetadata, ThreadMetadataStore, WorktreePaths,

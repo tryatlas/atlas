@@ -51,7 +51,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 
-use agent_client_protocol::schema::v1 as acp;
+use agent_client_protocol::v1::schema as acp;
 use atlas_thread_metadata::{
     visible_pull_requests, PullRequestLink, PullRequestLinkSource, PullRequestSnapshot, ThreadId,
     ThreadMetadata, ThreadMetadataStore,

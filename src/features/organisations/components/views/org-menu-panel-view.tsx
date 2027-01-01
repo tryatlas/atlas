@@ -28,11 +28,14 @@ import {
 import { isSyncedOrg, type Organisation } from "../../types";
 import type { OrgAccess } from "../../lib/org-switcher-model";
 import { OrgMark } from "./org-mark";
+import { serverName } from "@/features/auth/lib/server-name";
 
 export interface OrgRow {
   org: Organisation;
   isActive: boolean;
   access: OrgAccess;
+  /** The server it is on, when the list spans more than one. */
+  server?: string | null;
 }
 
 /** An action that may be unavailable, with why. */
@@ -75,6 +78,7 @@ export function OrgMenuPanelView({
   copyId,
   onCopyId,
   sync,
+  syncServer = null,
   onEnableSync,
 }: {
   active: Organisation;
@@ -103,8 +107,12 @@ export function OrgMenuPanelView({
   copyId: { enabled: true; id: string } | { enabled: false; reason: string };
   onCopyId: () => void;
   sync: OrgSyncState;
+  /** The self-hosted server the active org is synced with, or would be;
+   *  `null` for Atlas Cloud. */
+  syncServer?: string | null;
   onEnableSync: () => void;
 }) {
+  const account = syncServer ? `your account on ${serverName(syncServer)}` : "your Atlas account";
   return (
     <>
       {/* A filter field with the refresh beside it. */}
@@ -153,7 +161,7 @@ export function OrgMenuPanelView({
             No organizations match.
           </div>
         )}
-        {rows.map(({ org, isActive, access }) =>
+        {rows.map(({ org, isActive, access, server }) =>
           editingId === org.id ? (
             // Inline-rename row: a plain input (NOT a menu item) so typing
             // doesn't trigger the menu's typeahead / select / close.
@@ -187,6 +195,9 @@ export function OrgMenuPanelView({
               >
                 <OrgMark org={org} />
                 <span className="flex-1 truncate text-left">{org.name}</span>
+                {server && (
+                  <span className="max-w-24 truncate text-xs text-muted-foreground">{server}</span>
+                )}
                 {/* A locked org offers no row actions — you can't manage an
                     org this account has no access to. */}
                 {/* Rename — local-only orgs only: a synced org's name is owned
@@ -275,7 +286,7 @@ export function OrgMenuPanelView({
           <span className="flex-1 truncate">Syncing {active.name}…</span>
         </SyncStatus>
       ) : sync === "synced" ? (
-        <SyncStatus title="This organization is synced with your Atlas account">
+        <SyncStatus title={`This organization is synced with ${account}`}>
           <Icon icon={Cloud} size="sm" className="text-muted-foreground" />
           <span className="flex-1 truncate">{active.name} is synced</span>
           <Icon icon={Check} size="sm" />
@@ -286,7 +297,7 @@ export function OrgMenuPanelView({
           onClick={onEnableSync}
           title={
             sync.signedIn
-              ? "Create this organization in your Atlas account"
+              ? `Create this organization in ${account}`
               : "Sign in to sync this organization"
           }
         >

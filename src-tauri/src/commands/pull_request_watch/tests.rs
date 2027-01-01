@@ -603,7 +603,7 @@ fn session(interacted: &str) -> ThreadMetadata {
         "some-agent".into(),
         PathList::new(&[PathBuf::from("/work/app")]),
     );
-    thread.session_id = Some(agent_client_protocol::schema::v1::SessionId::new("s1"));
+    thread.session_id = Some(agent_client_protocol::v1::schema::SessionId::new("s1"));
     thread.created_at = Some(at("2026-10-01T00:00:00Z"));
     thread.interacted_at = Some(at(interacted));
     thread

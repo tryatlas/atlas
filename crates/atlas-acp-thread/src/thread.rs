@@ -21,8 +21,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use agent_client_protocol::schema::v1 as acp;
 use agent_client_protocol::schema::MaybeUndefined;
+use agent_client_protocol::v1::schema as acp;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;

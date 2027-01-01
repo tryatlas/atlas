@@ -14,8 +14,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agent_client_protocol::schema::v1 as acp;
-use agent_client_protocol::{Agent, ConnectionTo};
+use agent_client_protocol::v1::schema as acp;
+use agent_client_protocol::{v1::ConnectionTo, Agent};
 use anyhow::Result;
 use atlas_acp_thread::{
     AgentId, AgentSessionInfo, AgentSessionList, AgentSessionListRequest, AgentSessionListResponse,

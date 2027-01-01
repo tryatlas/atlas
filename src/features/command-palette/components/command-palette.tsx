@@ -113,6 +113,7 @@ import {
 } from "./command-palette-content";
 import { FileSearch as FileSearchView } from "./file-search";
 import { Icon, CommandDialog, CommandDialogPopup } from "@tryatlas/design";
+import { useServerFeature } from "@/features/auth/lib/server-features";
 
 /** The overlay, mounted once at the app root. */
 export function CommandPalette() {
@@ -208,6 +209,8 @@ function OpenCommandPalette(props: {
   onClose: () => void;
 }) {
   const { onClose } = props;
+  const hasChat = useServerFeature("chat");
+  const hasAgent = useServerFeature("agent");
   const { dispatch } = useCommandPaletteStore((s) => s.actions);
   const [search, dispatchSearch] = useReducer(
     reduceCommandPaletteSearchState,
@@ -489,16 +492,24 @@ function OpenCommandPalette(props: {
         action("layout:source-control", "Toggle source control", GitBranch, toggleSourceControl, {
           shortcutAction: "panels.right",
         }),
-        action("layout:team-chat", "Toggle team chat", MessageSquare, toggleTeamChat, {
-          shortcutAction: "panels.teamChat",
-        }),
-        action("layout:agent", "Toggle Ask Atlas", AgentIcon, toggleAgentPanel, {
-          shortcutAction: "panels.agent",
-        }),
-        action("layout:agent-new", "New chat with Atlas", AgentIcon, () => {
-          useOrgAgentStore.getState().actions.newChat();
-          revealAgentPanel();
-        }),
+        ...(hasChat
+          ? [
+              action("layout:team-chat", "Toggle team chat", MessageSquare, toggleTeamChat, {
+                shortcutAction: "panels.teamChat",
+              }),
+            ]
+          : []),
+        ...(hasAgent
+          ? [
+              action("layout:agent", "Toggle Ask Atlas", AgentIcon, toggleAgentPanel, {
+                shortcutAction: "panels.agent",
+              }),
+              action("layout:agent-new", "New chat with Atlas", AgentIcon, () => {
+                useOrgAgentStore.getState().actions.newChat();
+                revealAgentPanel();
+              }),
+            ]
+          : []),
         action(
           "layout:sidebar",
           "Toggle sidebar",

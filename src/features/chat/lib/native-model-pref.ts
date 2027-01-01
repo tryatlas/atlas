@@ -1,10 +1,5 @@
-// Persisted provider+model preference for the native Atlas agent.
-//
-// The ACP agents (Claude Code / Codex) carry their model server-side, but the
-// in-process native agent picks a BYOK provider+model in the composer. New chats
-// start fresh, so without this the picker would reset to the first configured
-// provider every time. We remember the last full selection (globally, not per
-// project — it's a user preference) and seed new sessions from it.
+// Persisted provider+model preference for chats on the user's own provider keys
+// (`provider-model-pills.tsx`): remembered globally, and seeds the next one.
 
 export interface NativeModelPref {
   provider: string;
@@ -42,25 +37,5 @@ export function saveNativeModelPref(pref: NativeModelPref): void {
     }
   } catch {
     // storage full / unavailable — best-effort
-  }
-}
-
-const EFFORT_KEY = "atlas:agent-effort-pref";
-
-/** Last reasoning-effort level the user picked ("" = model default), or "". */
-export function loadNativeEffort(): string {
-  try {
-    return localStorage.getItem(EFFORT_KEY) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-/** Persist the reasoning-effort preference (best-effort). */
-export function saveNativeEffort(effort: string): void {
-  try {
-    localStorage.setItem(EFFORT_KEY, effort);
-  } catch {
-    // best-effort
   }
 }

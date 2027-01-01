@@ -44,7 +44,7 @@ use std::path::Path;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use agent_client_protocol::schema::v1 as acp;
+use agent_client_protocol::v1::schema as acp;
 use atlas_agent_transcript::discovery::{claude_sessions_dir, scan_sessions};
 use chrono::{DateTime, Utc};
 use notify::RecursiveMode;

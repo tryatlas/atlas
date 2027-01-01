@@ -30,11 +30,6 @@ import { PlanReviewView } from "./views/plan-review-view";
 import { ComposerDrawer } from "./composer-drawer";
 import { agentMeta } from "@/features/agents/lib/agent-meta";
 import { isRecordingShortcut } from "@/features/keybindings/lib/recording";
-import {
-  keyMayPick,
-  outwardApprovalOf,
-  outwardPreparingOf,
-} from "@/features/org-actions/lib/outward-approval";
 
 function isAllow(kind: string) {
   return kind === "allow_once" || kind === "allow_always";
@@ -144,11 +139,8 @@ function PermissionModalImpl({ tabId, onSendMessage }: PermissionModalProps) {
   // The option Enter picks, and the one drawn as primary: an `allow_once`,
   // never an `allow_always` — an agent may list "Always allow" first, and one
   // Enter would then approve every later call of its kind. None on a card
-  // without one, and none on an outward action's card: its Allow is a click
-  // (`keyMayPick`).
-  const primaryId = current?.options.find(
-    (o) => o.kind === "allow_once" && keyMayPick(current.toolCall, o.kind),
-  )?.optionId;
+  // without one.
+  const primaryId = current?.options.find((o) => o.kind === "allow_once")?.optionId;
 
   // Keyboard: digits 1–9 select, Enter = primary, Esc = cancel — except while
   // the free-text field is focused (there Enter submits text, Esc still cancels).
@@ -211,8 +203,8 @@ function PermissionModalImpl({ tabId, onSendMessage }: PermissionModalProps) {
           focused.closest('[role="dialog"], [role="alertdialog"]')
         )
           return;
-        // Taken even with nothing to pick — an outward action's card, or one
-        // that offers no `allow_once`: it neither approves nor reaches the
+        // Taken even with nothing to pick, on a card that offers no
+        // `allow_once`: it neither approves nor reaches the
         // composer under the card, where Enter on an empty field is Stop.
         consume();
         if (primaryId) send({ kind: "selected", option_id: primaryId });
@@ -222,7 +214,6 @@ function PermissionModalImpl({ tabId, onSendMessage }: PermissionModalProps) {
       if (!Number.isNaN(n) && n >= 1 && n <= current.options.length) {
         const picked = current.options[n - 1];
         consume();
-        if (!keyMayPick(current.toolCall, picked.kind)) return;
         send({ kind: "selected", option_id: picked.optionId });
       }
     };
@@ -295,8 +286,6 @@ function PermissionModalImpl({ tabId, onSendMessage }: PermissionModalProps) {
   const summary = permissionSummaryOf(current.toolCall);
   const planMarkdown = extractPlanMarkdown(current.toolCall);
   const questions = extractQuestions(current.toolCall);
-  const outward = outwardApprovalOf(current.toolCall);
-  const preparing = outward ? null : outwardPreparingOf(current.toolCall, current.options);
   const queueNote = queueLength > 1 ? `${queueLength - 1} more pending after this` : null;
   // What the request changes and where, beside its input: an edit sent as a
   // diff block alone has nothing in `rawInput` to show.
@@ -373,13 +362,7 @@ function PermissionModalImpl({ tabId, onSendMessage }: PermissionModalProps) {
       ) : (
         // Standard case — inline card above the composer.
         <PermissionCardView
-          heading={
-            preparing
-              ? { kind: "preparing", preparing }
-              : outward
-                ? { kind: "outward", approval: outward }
-                : { kind: "tool", summary }
-          }
+          summary={summary}
           diffs={diffs}
           locations={locations}
           options={optionItems}

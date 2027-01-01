@@ -6,7 +6,7 @@ edition = "2021"
 [dependencies]
 atlas-process = { path = "../atlas-process" }
 # Same exact pin as `atlas-acp-thread`.
-agent-client-protocol = { version = "=2.0.0", features = ["unstable"] }
+agent-client-protocol = { version = "=5.9.0", features = ["unstable"] }
 atlas-acp-thread = { path = "../atlas-acp-thread" }
 atlas-terminal = { path = "../atlas-terminal" }
 anyhow = "1"

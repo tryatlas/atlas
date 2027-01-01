@@ -143,7 +143,7 @@ pub enum Submitted {
 pub struct PromptSent<'a> {
     pub session_id: &'a str,
     pub cwd: &'a str,
-    /// The durable plugin id (`atlas-agent` for the native agent) — what
+    /// The durable plugin id (`claude-acp`, say) — what
     /// capture and transcripts label a session with, never the per-process
     /// `AgentId`.
     pub plugin_id: &'a str,
@@ -1537,7 +1537,7 @@ impl AgentHost {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{fresh_host_with_native_and_sink, ScriptedServer};
+    use super::super::test_support::{fresh_host_with_agent_and_sink, ScriptedServer, STAND_IN_ID};
     use super::*;
     use atlas_acp_thread::test_support::{FakeConnection, FakeHandle};
     use atlas_agent_wire::{SessionDelta, SessionDeltaEnvelope};
@@ -1622,14 +1622,14 @@ mod tests {
 
     async fn fixture(session_id: &'static str) -> Fixture {
         let native = FakeConnection::builder()
-            .agent(ATLAS_AGENT_ID)
+            .agent(STAND_IN_ID)
             .session_id(session_id)
             .hold_prompts()
             .handle();
         let recorder = Arc::new(Recorder::default());
         let (host, dir) =
-            fresh_host_with_native_and_sink(ScriptedServer::new(native.clone()), recorder.clone());
-        let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
+            fresh_host_with_agent_and_sink(ScriptedServer::new(native.clone()), recorder.clone());
+        let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
         let init = host
             .new_session(agent_id, dir.clone(), Vec::new())
             .await
@@ -1987,7 +1987,7 @@ mod tests {
             .insert(
                 request_id,
                 (
-                    ThreadAgentId::new(ATLAS_AGENT_ID),
+                    ThreadAgentId::new(STAND_IN_ID),
                     ElicitationEntryId("e-1".into()),
                 ),
             );
@@ -2134,7 +2134,7 @@ mod tests {
         assert_eq!(
             seen.0.lock().unwrap().clone(),
             [(
-                ATLAS_AGENT_ID.to_string(),
+                STAND_IN_ID.to_string(),
                 "fix the build".to_string(),
                 remote.clone()
             )]
@@ -2585,15 +2585,15 @@ mod tests {
         let options = Arc::new(ModelAsOption::default());
         *options.0.lock().unwrap() = vec![option("model", "a"), option("effort", "a")];
         let native = FakeConnection::builder()
-            .agent(ATLAS_AGENT_ID)
+            .agent(STAND_IN_ID)
             .session_id("s-model-options")
             .model_selector(Arc::new(Selector(options.clone())))
             .config_options(options.clone())
             .handle();
         let recorder = Arc::new(Recorder::default());
         let (host, dir) =
-            fresh_host_with_native_and_sink(ScriptedServer::new(native), recorder.clone());
-        let agent_id = host.spawn(ATLAS_AGENT_ID).await.expect("spawn").agent_id;
+            fresh_host_with_agent_and_sink(ScriptedServer::new(native), recorder.clone());
+        let agent_id = host.spawn(STAND_IN_ID).await.expect("spawn").agent_id;
         let key = host
             .new_session(agent_id, dir.clone(), Vec::new())
             .await

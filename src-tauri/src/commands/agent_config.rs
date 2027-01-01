@@ -6,12 +6,9 @@
 //! value goes to the OS keychain ([`super::agent_secrets`]) and never comes
 //! back to the webview.
 //!
-//! An external agent keeps these in its installed-map entry, beside the rest
-//! of what the user configured about it, so a hand edit of `installed.json`
-//! and the settings page agree. The native agent has no entry there — the map
-//! is the list of external agents, and an entry *is* an install — so its two
-//! applicable fields live in a small file of their own in Atlas's config
-//! directory.
+//! An agent keeps these in its installed-map entry, beside the rest of what
+//! the user configured about it, so a hand edit of `installed.json` and the
+//! settings page agree.
 //!
 //! One command writes them all, [`agents_configure`], and answers with the
 //! agent's catalog entry as it now stands.
@@ -23,58 +20,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
-use atlas_native_agent::ATLAS_AGENT_ID;
-
 use super::agent_host::AgentHost;
 use super::catalog::{self, AgentCatalogEntry};
-
-/// The native agent's share of the per-agent settings. It cannot be turned
-/// off and has no command, arguments or environment of its own.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NativeAgentPrefs {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub display_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub hidden_models: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub model_order: Vec<String>,
-}
-
-fn native_prefs_path(config_dir: &Path) -> PathBuf {
-    config_dir.join("native-agent.json")
-}
-
-fn read_native_prefs(config_dir: &Path) -> std::io::Result<NativeAgentPrefs> {
-    let path = native_prefs_path(config_dir);
-    match std::fs::read_to_string(&path) {
-        Ok(raw) => serde_json::from_str(&raw).map_err(|e| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "repair {} before changing Atlas Agent settings: {e}",
-                    path.display()
-                ),
-            )
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
-        Err(e) => Err(e),
-    }
-}
-
-/// Catalog rendering can use defaults; writes always use the strict reader.
-pub fn load_native_prefs(config_dir: &Path) -> NativeAgentPrefs {
-    read_native_prefs(config_dir).unwrap_or_else(|e| {
-        tracing::warn!(target: "atlas::agents", "native agent settings are unavailable: {e}");
-        Default::default()
-    })
-}
-
-fn save_native_prefs(config_dir: &Path, prefs: &NativeAgentPrefs) -> std::io::Result<()> {
-    read_native_prefs(config_dir)?;
-    let json = serde_json::to_string_pretty(prefs)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    atlas_fs::replace_file(native_prefs_path(config_dir), json)
-}
 
 /// How an external agent launches, as the catalog reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -275,32 +222,6 @@ pub fn apply_to_entry(
     Ok(keychain)
 }
 
-/// Apply a patch to the native agent's settings.
-pub fn apply_to_native(
-    prefs: &mut NativeAgentPrefs,
-    patch: AgentConfigPatch,
-) -> Result<(), String> {
-    if patch.enabled == Some(false) {
-        return Err("Atlas Agent can't be turned off".into());
-    }
-    if patch.launch.is_some() {
-        return Err("Atlas Agent runs inside Atlas; it has no launch settings".into());
-    }
-    if patch.custom_models.is_some() {
-        return Err("Atlas Agent's models come from its gateway; it takes no custom ones".into());
-    }
-    if let Some(name) = patch.display_name {
-        prefs.display_name = clean_name(name);
-    }
-    if let Some(hidden) = patch.hidden_models {
-        prefs.hidden_models = hidden;
-    }
-    if let Some(order) = patch.model_order {
-        prefs.model_order = order;
-    }
-    Ok(())
-}
-
 /// Change what the user set for one agent, and answer with its catalog entry
 /// as it now stands. Emits `atlas:agent-catalog:changed`, so every other
 /// agent surface (the picker, labels) follows.
@@ -315,60 +236,48 @@ pub async fn agents_configure(
     // Keep read, disk publication, store publication and keychain effects in
     // one transaction shared with install/uninstall and the boot loader.
     let _write = super::registry::settings_write().await;
-    if agent_id == ATLAS_AGENT_ID {
-        let config_dir = host.config_dir().to_path_buf();
-        tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-            let mut prefs = read_native_prefs(&config_dir).map_err(|e| e.to_string())?;
-            apply_to_native(&mut prefs, patch)?;
-            save_native_prefs(&config_dir, &prefs).map_err(|e| e.to_string())
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| format!("writing Atlas Agent's settings: {e}"))?;
-    } else {
-        let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-        let mut settings = super::registry::installed_settings(&data_dir).await?;
-        let entry = settings
-            .0
-            .get_mut(&agent_id)
-            .ok_or_else(|| format!("{agent_id} is not installed"))?;
-        let turning_off = patch.enabled == Some(false);
-        // How it launches is read once, at spawn: a running agent keeps the
-        // old command, arguments and environment until it restarts.
-        let relaunches = patch.launch.is_some();
-        let keychain = apply_to_entry(entry, patch)?;
-        // New values before the map that names them: a name the map lists
-        // with no stored value would launch the agent without it. Deletes
-        // after it, so a failed save can't lose a value the map still names;
-        // a failed delete only leaves an item nothing reads.
-        let agent = agent_id.clone();
-        let set = keychain.set;
-        tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-            for (name, value) in &set {
-                super::agent_secrets::write(&agent, name, value)?;
-            }
-            Ok(())
-        })
-        .await
-        .map_err(|e| e.to_string())??;
-        super::registry::persist(&host, &data_dir, settings).await?;
-        let agent = agent_id.clone();
-        let delete = keychain.delete;
-        tauri::async_runtime::spawn_blocking(move || {
-            for name in &delete {
-                if let Err(e) = super::agent_secrets::delete(&agent, name) {
-                    tracing::warn!("couldn't remove {agent}/{name} from the keychain: {e}");
-                }
-            }
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-        // Off means not running, not just not started next time.
-        if turning_off {
-            host.turn_off(&agent_id).map_err(|e| e.to_string())?;
-        } else if relaunches {
-            mark_stale(&host, &agent_id);
+    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let mut settings = super::registry::installed_settings(&data_dir).await?;
+    let entry = settings
+        .0
+        .get_mut(&agent_id)
+        .ok_or_else(|| format!("{agent_id} is not installed"))?;
+    let turning_off = patch.enabled == Some(false);
+    // How it launches is read once, at spawn: a running agent keeps the
+    // old command, arguments and environment until it restarts.
+    let relaunches = patch.launch.is_some();
+    let keychain = apply_to_entry(entry, patch)?;
+    // New values before the map that names them: a name the map lists
+    // with no stored value would launch the agent without it. Deletes
+    // after it, so a failed save can't lose a value the map still names;
+    // a failed delete only leaves an item nothing reads.
+    let agent = agent_id.clone();
+    let set = keychain.set;
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        for (name, value) in &set {
+            super::agent_secrets::write(&agent, name, value)?;
         }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    super::registry::persist(&host, &data_dir, settings).await?;
+    let agent = agent_id.clone();
+    let delete = keychain.delete;
+    tauri::async_runtime::spawn_blocking(move || {
+        for name in &delete {
+            if let Err(e) = super::agent_secrets::delete(&agent, name) {
+                tracing::warn!("couldn't remove {agent}/{name} from the keychain: {e}");
+            }
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    // Off means not running, not just not started next time.
+    if turning_off {
+        host.turn_off(&agent_id).map_err(|e| e.to_string())?;
+    } else if relaunches {
+        mark_stale(&host, &agent_id);
     }
     catalog::emit_catalog_changed(&app, "settings");
     catalog::entry_for(&host, &agent_id).ok_or_else(|| format!("{agent_id} is not in the catalog"))
@@ -430,9 +339,6 @@ fn running_connection(
     host: &AgentHost,
     plugin_id: &str,
 ) -> Option<Arc<dyn atlas_acp_thread::AgentConnection>> {
-    if plugin_id == ATLAS_AGENT_ID {
-        return None;
-    }
     host.manager()
         .connected(&atlas_agent_manager::Agent::Custom {
             id: atlas_acp_thread::AgentId::new(plugin_id),
@@ -448,13 +354,11 @@ pub(crate) fn mark_stale(host: &AgentHost, plugin_id: &str) {
     }
 }
 
-/// [`mark_stale`] for every running external agent — a provider key changed,
+/// [`mark_stale`] for every running agent — a provider key changed,
 /// and every agent is handed the keys when it starts.
 pub(crate) fn mark_all_stale(host: &AgentHost) {
     for (agent, running) in host.manager().connections() {
-        if let atlas_agent_manager::Agent::Custom { id } = agent {
-            stale_launches().mark(id.as_str(), &running);
-        }
+        stale_launches().mark(agent.id().as_str(), &running);
     }
 }
 
@@ -488,9 +392,6 @@ pub async fn agents_restart_to_apply(
     host: State<'_, Arc<AgentHost>>,
     app: AppHandle,
 ) -> Result<(), String> {
-    if agent_id == ATLAS_AGENT_ID {
-        return Err("Atlas Agent runs inside Atlas; there is nothing to restart".into());
-    }
     let host = host.inner().clone();
     let restarted = restart_agent(&host, &agent_id).await;
     catalog::emit_catalog_changed(&app, "restart");
@@ -557,9 +458,6 @@ pub async fn agents_set_auth_env(
     host: State<'_, Arc<AgentHost>>,
     app: AppHandle,
 ) -> Result<(), String> {
-    if agent_id == ATLAS_AGENT_ID {
-        return Err("Atlas Agent signs in with your Atlas account".into());
-    }
     if values.is_empty() {
         return Ok(());
     }
@@ -834,26 +732,6 @@ mod tests {
     }
 
     #[test]
-    fn the_native_agent_can_be_renamed_but_not_turned_off() {
-        let mut prefs = NativeAgentPrefs::default();
-        apply_to_native(
-            &mut prefs,
-            patch(serde_json::json!({ "displayName": "Atlas", "hiddenModels": ["m"] })),
-        )
-        .unwrap();
-        assert_eq!(prefs.display_name.as_deref(), Some("Atlas"));
-        assert_eq!(prefs.hidden_models, ["m"]);
-        assert!(
-            apply_to_native(&mut prefs, patch(serde_json::json!({ "enabled": false }))).is_err()
-        );
-        assert!(apply_to_native(
-            &mut prefs,
-            patch(serde_json::json!({ "launch": { "args": [] } })),
-        )
-        .is_err());
-    }
-
-    #[test]
     fn a_config_path_expands_home_only_at_the_start() {
         let home = Path::new("/home/u");
         assert_eq!(
@@ -863,29 +741,6 @@ mod tests {
         assert_eq!(expand_home("~", Some(home)), home.join(""));
         assert_eq!(expand_home("/etc/x", Some(home)), PathBuf::from("/etc/x"));
         assert_eq!(expand_home("~/x", None), PathBuf::from("~/x"));
-    }
-
-    #[test]
-    fn native_prefs_round_trip_through_disk() {
-        let dir = std::env::temp_dir().join(format!("atlas-native-prefs-{}", uuid::Uuid::new_v4()));
-        assert_eq!(load_native_prefs(&dir), NativeAgentPrefs::default());
-        let prefs = NativeAgentPrefs {
-            display_name: Some("Atlas".into()),
-            hidden_models: vec!["m".into()],
-            model_order: vec!["b".into(), "a".into()],
-        };
-        save_native_prefs(&dir, &prefs).unwrap();
-        assert_eq!(load_native_prefs(&dir), prefs);
-        std::fs::write(native_prefs_path(&dir), "{broken").unwrap();
-        assert!(save_native_prefs(&dir, &prefs).is_err());
-        assert_eq!(
-            std::fs::read_to_string(native_prefs_path(&dir)).unwrap(),
-            "{broken"
-        );
-        std::fs::write(native_prefs_path(&dir), "{}").unwrap();
-        save_native_prefs(&dir, &prefs).unwrap();
-        assert_eq!(read_native_prefs(&dir).unwrap(), prefs);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Audit #61: the value an `env_var` sign-in method asked for is saved

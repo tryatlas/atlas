@@ -5,12 +5,16 @@ name: PR title
 # version and write CHANGELOG.md (see release.yml). This check holds the title to
 # Conventional Commits: `feat(scope): …`, `fix: …`, `chore!: …`.
 #
-# `pull_request_target`, so a fork's PR is checked without a maintainer first
-# approving its workflow run. Safe here: nothing is checked out and no code from
-# the PR runs; the action reads the title from the event.
+# `pull_request`, not `pull_request_target`: GitHub blocks that event in public
+# repositories by default, and from early December 2026 every run here ended in
+# a startup failure before it read a title. This check needs nothing the plain
+# event lacks: it reads the title from the event with a read-only token, checks
+# nothing out and runs no code from the PR. The cost is that a first-time
+# contributor's fork PR waits for a maintainer to approve its workflow run,
+# like the CI run beside it.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, reopened, synchronize]
 
 permissions:

@@ -9,14 +9,14 @@ edition = "2021"
 # moved between 1.4 and 2.0.
 #
 # The pin's original justification — "nothing else links this crate" — expired.
-# Seven packages link it today: atlas-agent-manager, atlas-agent-servers,
-# atlas-agent-store, atlas-agent-delta, atlas-native-agent,
+# Six packages link it today: atlas-agent-manager, atlas-agent-servers,
+# atlas-agent-store, atlas-agent-delta,
 # atlas-thread-metadata, and src-tauri. So the pin no longer isolates anything;
 # it now FIXES the schema revision for everything downstream of this crate, and
 # moving it is a change to all seven. What keeps that tractable is that each
 # `crates/*` package has its own lockfile, so a package that links neither this
 # crate nor those seven still resolves independently.
-agent-client-protocol = { version = "=2.0.0", features = ["unstable"] }
+agent-client-protocol = { version = "=5.9.0", features = ["unstable"] }
 atlas-terminal = { path = "../atlas-terminal" }
 anyhow = "1"
 chrono = "0.4"

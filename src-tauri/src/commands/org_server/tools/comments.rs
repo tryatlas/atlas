@@ -1,17 +1,14 @@
-//! The comment threads on a recorded session: `org_comments`,
-//! `org_comment_resolve`, and the outward `org_comment_reply`.
+//! The comment threads on a recorded session: `org_comments` and
+//! `org_comment_resolve`.
 
 use atlas_artifacts::Comment;
-use rmcp::model::{CallToolResult, JsonObject};
+use rmcp::model::CallToolResult;
 use serde_json::{json, Value};
 
-use super::super::cloud::{CommentRef, Member, NewReply};
+use super::super::cloud::{CommentRef, Member};
 use super::super::OrgScope;
 use super::mentions::named_mentions;
-use super::{
-    author_json, roster_name, string_in, strings_in, tool_error, tool_json, NamedSession, OrgTools,
-    SessionTarget,
-};
+use super::{author_json, roster_name, tool_error, tool_json, NamedSession, OrgTools};
 use crate::commands::tool_servers::Grant;
 
 /// One comment as the model reads it: who wrote it (a guest by the name on
@@ -189,128 +186,5 @@ impl OrgTools {
             "session": { "id": target.id, "title": target.title, "current": target.current },
             "comment": comment_json(&updated, roster.as_deref()),
         }))
-    }
-
-    /// The thread a reply to `comment_id` goes on: the recorded session, its
-    /// comments, and the thread's first comment — `comment_id` itself when it
-    /// is a root, else its parent (the server keeps replies one level deep, so
-    /// a reply to a reply belongs under the same root).
-    pub(super) async fn reply_thread(
-        &self,
-        grant: &Grant,
-        scope: &OrgScope,
-        session: NamedSession<'_>,
-        comment_id: &str,
-    ) -> Result<(SessionTarget, Comment), CallToolResult> {
-        let target = self.session_target(grant, scope, session).await?;
-        let comments = self
-            .cloud
-            .comments(&scope.org_id, &target.workspace_id, &target.id)
-            .await
-            .map_err(|e| tool_error(e.to_string()))?;
-        let Some(found) = comments.iter().find(|c| c.id == comment_id) else {
-            return Err(tool_error(format!(
-                "no comment {comment_id} on recorded session {}; call org_comments for its threads",
-                target.id
-            )));
-        };
-        let root = match &found.parent_id {
-            None => found.clone(),
-            Some(parent) => match comments.iter().find(|c| &c.id == parent) {
-                Some(root) => root.clone(),
-                None => {
-                    return Err(tool_error(format!(
-                    "comment {comment_id} answers {parent}, which is not on recorded session {}",
-                    target.id
-                )))
-                }
-            },
-        };
-        Ok((target, root))
-    }
-
-    /// `org_comment_reply`: posts a reply on a comment's thread as the caller.
-    /// An **outward action** (ADR-0014): the native seam projects it with a
-    /// per-tool `prompt`, so the user sees the recipient and this exact body
-    /// on the approval card; a rejected card never reaches here. What does
-    /// reach here was checked in [`answer`](Self::answer) for the user's
-    /// approval of this exact call, so a call the engine ran unasked (bypass)
-    /// never gets this far. Mentions are resolved against the
-    /// roster before anything is posted — a name nobody or several members
-    /// answer to is refused with nothing sent.
-    pub(super) async fn reply_comment(
-        &self,
-        grant: &Grant,
-        scope: &OrgScope,
-        session: NamedSession<'_>,
-        comment_id: &str,
-        body: &str,
-        mentions: &[String],
-    ) -> CallToolResult {
-        let (target, root) = match self.reply_thread(grant, scope, session, comment_id).await {
-            Ok(found) => found,
-            Err(answer) => return answer,
-        };
-        let mut roster = None;
-        let body = match self
-            .post_body(&scope.org_id, body, mentions, &mut roster)
-            .await
-        {
-            Ok(body) => body,
-            Err(answer) => return answer,
-        };
-        let reply = NewReply {
-            root: CommentRef {
-                org_id: &scope.org_id,
-                workspace_id: &target.workspace_id,
-                session_id: &target.id,
-                comment_id: &root.id,
-            },
-            anchor_kind: root.anchor_kind,
-            anchor_id: &root.anchor_id,
-            body: &body,
-        };
-        let posted = match self.cloud.reply(reply).await {
-            Ok(posted) => posted,
-            Err(e) => return tool_error(e.to_string()),
-        };
-        let roster = match roster {
-            Some(roster) => Some(roster),
-            None => self.cloud.members(&scope.org_id).await.ok(),
-        };
-        // The thread by its first comment and whose it is: the person the
-        // server told, and the name the call's row reads by.
-        tool_json(json!({
-            "session": { "id": target.id, "title": target.title, "current": target.current },
-            "thread": {
-                "id": root.id,
-                "author": author_json(&root.author_id, root.guest_name.as_deref(), roster.as_deref()),
-            },
-            "comment": comment_json(&posted, roster.as_deref()),
-        }))
-    }
-}
-
-/// `org_comment_reply`'s arguments, read once for the call and for its
-/// approval card alike, so the card's body is the body that is posted:
-/// strings trimmed, blanks absent, blank mentions dropped.
-pub(super) struct ReplyArgs<'a> {
-    pub(super) comment: Option<&'a str>,
-    pub(super) body: Option<&'a str>,
-    pub(super) mentions: Vec<String>,
-    pub(super) session: Option<&'a str>,
-    /// The Workspace a bare `session` id is in.
-    pub(super) workspace: Option<&'a str>,
-}
-
-impl<'a> ReplyArgs<'a> {
-    pub(super) fn of(arguments: Option<&'a JsonObject>) -> Self {
-        Self {
-            comment: string_in(arguments, "comment"),
-            body: string_in(arguments, "body"),
-            mentions: strings_in(arguments, "mention"),
-            session: string_in(arguments, "session"),
-            workspace: string_in(arguments, "workspace"),
-        }
     }
 }

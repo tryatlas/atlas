@@ -61,7 +61,6 @@ import { resolveModelLabel } from "../lib/model-label";
 import { agentForNewSession } from "../lib/default-agent";
 import { invalidateLoad } from "../lib/load-tokens";
 import { loadCachedContextUsage, saveCachedContextUsage } from "../lib/context-usage-cache";
-import { saveNativeEffort } from "../lib/native-model-pref";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { extractPlanMarkdown, type PlanRecord } from "../lib/plans";
@@ -431,11 +430,6 @@ interface ChatActions {
       currentModel: string | null,
       availableModels: SessionModeInfo[],
     ) => void;
-    /** Replace the model list on EVERY session of an agent type at once — the
-     *  native agent's picker Refresh (ADR-0007), whose list belongs to the
-     *  agent rather than to one session. Never touches a session's current
-     *  model. Caches per agentType like `setAcpModels`. */
-    setAcpModelsForAgent: (agentType: string, availableModels: SessionModeInfo[]) => void;
     /** Pick an ACP model and push it to the bound agent (`session/set_model`). */
     setAcpModel: (sessionId: string, modelId: string) => void;
     /** Seed the ACP slash-command list from a session snapshot's
@@ -452,9 +446,6 @@ interface ChatActions {
      *  knobs reach the frontend, since `session/new`'s advertisement lives in
      *  the backend cell and a follow-up notification is optional (#32). */
     setAcpConfigOptions: (tabId: string, options: unknown[], sourceAgentType?: string) => void;
-    /** Native agent: set the reasoning-effort level and push it. */
-    setNativeEffort: (sessionId: string, effort: string) => void;
-    /** Native agent: toggle RTK tool-output compression and push it. */
     replaceMessages: (
       sessionId: string,
       messages: Array<{
@@ -1086,9 +1077,9 @@ export const useChatStore = create<ChatState & ChatActions>()(
     agentStartingStatus: {},
     actions: {
       // No explicit agent → the last one the user picked, else the
-      // `defaultAgent` setting, else Atlas Agent (`agentForNewSession`).
-      // Never hard-code an ACP agent here: on a fresh install that produces
-      // a permanently disabled composer with no way to reach another agent.
+      // `defaultAgent` setting, else any installed one, else none
+      // (`agentForNewSession`). Never hard-code an agent here: a fresh
+      // install has none.
       createSession: (tabId, agentType = agentForNewSession(), pendingRestore) =>
         set((s) => {
           if (s.sessions[tabId]) return;
@@ -1123,7 +1114,7 @@ export const useChatStore = create<ChatState & ChatActions>()(
                 })()
               : {}),
             // Models apply to BOTH Claude Code and Codex (ACP `session/new`
-            // model picking). Pre-fill from cache; empty for the native agent.
+            // model picking). Pre-fill from cache.
             ...(() => {
               const m = loadCachedAcpModels(agentType);
               return m
@@ -1174,8 +1165,7 @@ export const useChatStore = create<ChatState & ChatActions>()(
           sess.updatedTo = undefined;
           sess.bindError = undefined;
           sess.unrestoredModeId = undefined;
-          // The provider only applies to the native agent; clear it so the
-          // composer re-defaults from BYOK keys if the native agent is chosen.
+          // The provider belonged to the previous agent's selection.
           sess.nativeProvider = undefined;
           // Slash commands are per-agent (ACP `available_commands_update`);
           // the old agent's list must not survive the switch or it renders
@@ -1198,7 +1188,7 @@ export const useChatStore = create<ChatState & ChatActions>()(
           // Same restore as createSession: the agent's last explicit pick
           // wins over the optimistic cache seed above.
           applyPersistedModePref(sess, agentType);
-          // Models apply to both agents — seed from cache (empty for the native agent).
+          // Models apply to both agents — seed from cache.
           const cachedModels = loadCachedAcpModels(agentType);
           sess.acpAvailableModels = cachedModels?.availableModels ?? [];
           sess.acpCurrentModel = undefined;
@@ -1698,21 +1688,8 @@ export const useChatStore = create<ChatState & ChatActions>()(
           clearCachedAcpModels(at);
         }
       },
-      setAcpModelsForAgent: (agentType, availableModels) => {
-        set((s) => {
-          for (const session of Object.values(s.sessions)) {
-            if (session.agentType !== agentType) continue;
-            session.acpAvailableModels = availableModels;
-          }
-        });
-        if (availableModels.length > 0) {
-          saveCachedAcpModels(agentType, { availableModels });
-        }
-      },
       setAcpModel: (sessionId, modelId) =>
         void sessionConfiguration.pick(sessionId, KNOBS.model, modelId),
-      setNativeEffort: (sessionId, effort) =>
-        void sessionConfiguration.pick(sessionId, KNOBS.effort, effort),
       replaceMessages: (sessionId, messages, asOfSeq) =>
         set((s) => {
           const session = s.sessions[sessionId];
@@ -2268,7 +2245,6 @@ export const sessionConfiguration = createSessionConfiguration({
   },
   prefs: {
     saveMode: saveLastModePref,
-    saveEffort: saveNativeEffort,
     saveOption: saveConfigOptionPref,
     loadOptions: loadConfigOptionPrefs,
   },
@@ -3215,23 +3191,9 @@ function applyDeltaToDraft(
     case "model_changed": {
       // The host announces every model set through its steering entry —
       // this window's, or a remote driver's (Universal RC). A remote
-      // `set_model` on a native session runs the next turn on the new model,
+      // `set_model` runs the next turn on the new model,
       // so the pill has to follow it or it lies.
-      //
-      // For the native agent, only an id the catalogue lists is taken. The
-      // BYOK `ProviderModelPills` path (still mounted in the artifacts
-      // session panel) pushes `provider/model` with a BARE id in
-      // `acpCurrentModel`; the echo of that push is the prefixed form, which
-      // is not in `acpAvailableModels`, so taking it would re-prefix the value
-      // on every re-push ("google/google/google/…"). An empty list (the
-      // catalogue fetch failed) takes nothing: the selector refuses an unknown
-      // slug anyway, so there is no remote change to follow.
-      if (
-        session.agentType !== "atlas-agent" ||
-        session.acpAvailableModels?.some((m) => m.id === env.model_id)
-      ) {
-        session.acpCurrentModel = env.model_id;
-      }
+      session.acpCurrentModel = env.model_id;
       return;
     }
     case "user_message": {

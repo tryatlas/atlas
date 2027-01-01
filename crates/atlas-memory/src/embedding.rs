@@ -35,7 +35,7 @@ pub enum EmbeddingError {
 /// Produces vector embeddings from text.
 #[async_trait]
 pub trait EmbeddingProvider: Send + Sync {
-    /// Short identifier, recorded in the index manifest. A change here forces a
+    /// Short identifier, recorded in the index. A change here forces a
     /// full re-embed, so it encodes the model id and dimensionality.
     fn name(&self) -> &str;
 

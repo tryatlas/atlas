@@ -6,8 +6,10 @@ import { useAuthStore } from "@/features/auth/stores/auth-store";
 import { auth } from "@/features/auth/lib/auth-api";
 import { useOrgStore } from "../stores/org-store";
 import { switchOrg, deleteOrgAndData } from "../lib/org-switch";
-import { filterOrgs, orgAccess } from "../lib/org-switcher-model";
-import { isSyncedOrg, type Organisation } from "../types";
+import { filterOrgs, onSeveralServers, orgAccess } from "../lib/org-switcher-model";
+import { serverName } from "@/features/auth/lib/server-name";
+import { remoteIdHere } from "../lib/org-server";
+import { isSyncedOrg, serverUrlOf, type Organisation } from "../types";
 import { CreateOrgDialog } from "./create-org-dialog";
 import { MembersModal } from "./members-modal";
 import { ConfirmOrgDialogView } from "./views/confirm-org-dialog-view";
@@ -66,6 +68,11 @@ export function useOrgMenu(): {
     [snapshot],
   );
 
+  const server = useAuthStore((s) => s.server);
+  const accounts = useAuthStore((s) => s.accounts);
+  const held = accounts.filter((a) => !a.active).map((a) => a.server.url);
+  const several = onSeveralServers(organisations);
+
   // True while a manual list-refresh is in flight (spins the refresh icon).
   const [refreshing, setRefreshing] = useState(false);
   const [query, setQuery] = useState("");
@@ -90,6 +97,8 @@ export function useOrgMenu(): {
    *  Signing out does not un-sync an org — you stay in it, and every member
    *  call would 401 — so the credential has to be checked separately. */
   const activeIsSynced = !!active && isSyncedOrg(active);
+  /** …and on the server signed in to, which is who answers for its members. */
+  const activeIsHere = !!remoteIdHere(active, server);
   /** The id worth copying is the org's identity ON THE SERVER — the one the
    *  gateway, support and every other machine know it by, and the same value
    *  sent as the `atlas-org` header. A local org's `id` is meaningful only on
@@ -179,7 +188,13 @@ export function useOrgMenu(): {
         rows={filterOrgs(organisations, query).map((org) => ({
           org,
           isActive: org.id === active.id,
-          access: orgAccess(org, { signedIn, memberOrgIds }),
+          access: orgAccess(org, {
+            signedIn,
+            memberOrgIds,
+            server: server?.url ?? null,
+            held,
+          }),
+          server: several && isSyncedOrg(org) ? serverName(org.server) : null,
         }))}
         query={query}
         onQueryChange={setQuery}
@@ -216,12 +231,14 @@ export function useOrgMenu(): {
           setCreateOpen(true);
         }}
         members={
-          activeIsSynced && signedIn
+          activeIsHere && signedIn
             ? { enabled: true }
             : {
                 enabled: false,
                 reason: activeIsSynced
-                  ? "Sign in to manage members"
+                  ? signedIn
+                    ? `Sign in to ${serverName(active.server)} to manage members`
+                    : "Sign in to manage members"
                   : "Turn on sync to manage members",
               }
         }
@@ -241,6 +258,7 @@ export function useOrgMenu(): {
           else toast.error("Could not copy the organization ID");
         }}
         sync={sync}
+        syncServer={activeIsSynced ? serverUrlOf(active) : (server?.url ?? null)}
         onEnableSync={() => {
           // Signed out, enableSync opens sign-in and returns instantly — no
           // spinner. Signed in, it round-trips, so show the syncing state

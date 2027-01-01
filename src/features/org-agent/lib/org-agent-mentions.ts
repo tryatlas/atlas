@@ -22,6 +22,7 @@ import { useMembersStore } from "@/features/organisations/stores/members-store";
 import type { Mention, MentionKind } from "./org-agent-types";
 import { ATLAS_LIMITS } from "./org-agent-types";
 import { asksByRecent, isTempAsk, useOrgAgentStore } from "../stores/org-agent-store";
+import { webOrigin } from "@/features/auth/lib/server-features";
 
 // ── Text and chips ──────────────────────────────────────────────────────────
 
@@ -93,13 +94,14 @@ export function segmentsOf(text: string, mentions: readonly Mention[] | undefine
 export function mentionFromLink(raw: string): Mention | null {
   const s = raw.trim();
   if (!s || /\s/.test(s) || s.length > 2_000) return null;
+  const origin = webOrigin();
   let url: URL;
   try {
-    url = new URL(s, "https://app.tryatlas.cc");
+    url = new URL(s, origin);
   } catch {
     return null;
   }
-  if (url.origin !== "https://app.tryatlas.cc") return null;
+  if (url.origin !== origin) return null;
   if (!s.startsWith("/") && !s.startsWith(url.origin)) return null;
   const p = url.searchParams;
   const parts = url.pathname.split("/").filter(Boolean);

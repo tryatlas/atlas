@@ -10,7 +10,14 @@
 // than restart.
 
 import { create } from "zustand";
-import { auth, type AuthSnapshot } from "../lib/auth-api";
+import {
+  auth,
+  type AccountEntry,
+  type AuthSnapshot,
+  type ServerView,
+  type SignInTarget,
+} from "../lib/auth-api";
+import type { ServerChoice } from "../lib/server-name";
 import {
   identify as identifyTelemetry,
   resetIdentity as resetTelemetryIdentity,
@@ -29,7 +36,10 @@ import {
  * bounce attribution back to the device for no reason.
  */
 function syncTelemetryIdentity(snapshot: AuthSnapshot): void {
-  if (snapshot.status === "signed-out") {
+  // An account on somebody's own server is not Atlas's to know about: crashes
+  // are filed under the device, as they are signed out.
+  const selfHosted = snapshot.status === "signed-in" && snapshot.server?.kind === "selfHosted";
+  if (snapshot.status === "signed-out" || selfHosted) {
     resetTelemetryIdentity();
     return;
   }
@@ -45,6 +55,22 @@ function syncTelemetryIdentity(snapshot: AuthSnapshot): void {
 
 interface AuthStoreState {
   snapshot: AuthSnapshot;
+  /** The server of the account in use; `null` signed out. Kept while another
+   *  is being signed in to: until that lands, this one is still in use, and
+   *  the window must not redraw itself for a server nobody has approved. */
+  server: ServerView | null;
+  /** Every account this device is signed in to, the one in use included. */
+  accounts: AccountEntry[];
+  /** The self-hosted addresses signed in at, newest first. */
+  recentServers: string[];
+  /** A sign-in landed with the dialog open, which now says so. */
+  arrived: boolean;
+  /** The grant is being abandoned for another choice: the account in use being
+   *  reported again meanwhile is not a sign-in landing. */
+  backingOut: boolean;
+  /** The choice of server, from the dialog opening until a sign-in lands or is
+   *  abandoned: a failed one goes back to it as it was. */
+  choice: ServerChoice | null;
   /** Whether the connect dialog is showing. */
   dialogOpen: boolean;
   /** Last grant failure, shown inside the dialog. Cleared on the next attempt. */
@@ -54,8 +80,19 @@ interface AuthStoreState {
   actions: {
     setSnapshot: (snapshot: AuthSnapshot) => void;
     setError: (message: string) => void;
-    /** Start (or resume) sign-in and show the dialog. */
+    /** Re-read `accounts` and `recentServers`. */
+    refreshAccounts: () => Promise<void>;
+    /** Show the dialog: the running grant's code, or the choice of server. A
+     *  sign-in always starts from the choice. */
     beginSignIn: () => Promise<void>;
+    setChoice: (choice: Partial<Pick<ServerChoice, "kind" | "address">>) => void;
+    /** Continue: check the address if there is one, then ask for a code. */
+    submitChoice: () => Promise<void>;
+    /** Back from a failure to the choice, as it was. */
+    chooseAgain: () => void;
+    /** Back to the choice, from the check of a server or from the code. A
+     *  running grant is abandoned; the dialog stays. */
+    backToChoice: () => Promise<void>;
     /** Dismiss the dialog and abandon the grant. */
     cancelSignIn: () => Promise<void>;
     /** Dismiss the dialog, leaving the grant running. */
@@ -75,8 +112,48 @@ interface AuthStoreState {
 let signInGeneration = 0;
 let snapshotGeneration = 0;
 
+/** Where a self-hosted server answers on the computer that runs it. */
+export const DEFAULT_ADDRESS = "http://localhost:8000";
+
+const freshChoice = (): ServerChoice => ({
+  kind: "cloud",
+  address: DEFAULT_ADDRESS,
+  probe: null,
+});
+
+function snapshotServer(snapshot: AuthSnapshot): ServerView | null {
+  return snapshot.status === "signed-in" ? snapshot.server : null;
+}
+
+function sameServer(a: ServerView | null, b: ServerView | undefined): boolean {
+  return !!a && !!b && JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** Ask for a code from `target` and show it. */
+async function start(target: SignInTarget): Promise<void> {
+  const { getState: get, setState: set } = useAuthStoreBase;
+  const generation = ++signInGeneration;
+  const snapshotVersion = snapshotGeneration;
+  set({ error: null, starting: true });
+  try {
+    const snapshot = await auth.signIn(target);
+    if (generation !== signInGeneration) return;
+    if (snapshotVersion === snapshotGeneration) get().actions.setSnapshot(snapshot);
+    set({ starting: false });
+  } catch (e) {
+    if (generation !== signInGeneration) return;
+    set({ error: e instanceof Error ? e.message : String(e), starting: false });
+  }
+}
+
 const useAuthStoreBase = create<AuthStoreState>()((set, get) => ({
   snapshot: { status: "signed-out" },
+  server: null,
+  accounts: [],
+  recentServers: [],
+  arrived: false,
+  backingOut: false,
+  choice: null,
   dialogOpen: false,
   error: null,
   starting: false,
@@ -85,38 +162,151 @@ const useAuthStoreBase = create<AuthStoreState>()((set, get) => ({
     setSnapshot: (snapshot) => {
       snapshotGeneration++;
       syncTelemetryIdentity(snapshot);
-      set((s) => ({
-        snapshot,
-        starting: false,
-        // Signing in is the end of the flow — close the dialog for them.
-        dialogOpen: snapshot.status === "signed-in" ? false : s.dialogOpen,
-        error: snapshot.status === "signed-in" ? null : s.error,
-      }));
+      set((s) => {
+        // A sign-in finished, rather than the account in use being reported
+        // again: by a refresh behind the dialog, or because another account's
+        // sign-in failed (its error is here already).
+        // One that beat the cancel to it is a sign-in all the same: it is on
+        // a server that was not in use.
+        const sameAccount = !!s.server && s.server.url === snapshotServer(snapshot)?.url;
+        const landed =
+          snapshot.status === "signed-in" &&
+          !s.error &&
+          (!sameAccount || (s.snapshot.status !== "signed-in" && !s.backingOut));
+        return {
+          snapshot,
+          server:
+            snapshot.status === "signed-in"
+              ? // The same server is the same value: what draws by it redraws
+                // only when something about it changed.
+                sameServer(s.server, snapshot.server)
+                ? s.server
+                : (snapshot.server ?? null)
+              : snapshot.status === "signed-out"
+                ? null
+                : s.server,
+          choice: landed ? null : s.choice,
+          starting: landed || snapshot.status !== "signed-in" ? false : s.starting,
+          // The dialog says so, and offers where to go next. Whoever draws it
+          // closes it when there is nothing to offer.
+          arrived: landed ? s.dialogOpen : s.arrived && snapshot.status === "signed-in",
+        };
+      });
     },
 
     setError: (message) => set({ error: message, starting: false }),
 
-    beginSignIn: async () => {
-      const generation = ++signInGeneration;
-      const snapshotVersion = snapshotGeneration;
-      set({ dialogOpen: true, error: null, starting: true });
+    refreshAccounts: async () => {
       try {
-        const snapshot = await auth.signIn();
+        const { accounts, recentServers } = await auth.accounts();
+        set({ accounts, recentServers });
+      } catch {
+        // What is listed already is as good as we know.
+      }
+    },
+
+    beginSignIn: async () => {
+      const { snapshot } = get();
+      // A grant is running: the same call resumes it and reopens its page.
+      if (snapshot.status === "connecting") {
+        set({ dialogOpen: true });
+        await start(
+          snapshot.server.url
+            ? { kind: "selfHosted", url: snapshot.server.url }
+            : { kind: "cloud" },
+        );
+        return;
+      }
+      const generation = ++signInGeneration;
+      set({
+        dialogOpen: true,
+        error: null,
+        starting: false,
+        arrived: false,
+        choice: freshChoice(),
+      });
+      await get().actions.refreshAccounts();
+      const lastServer = get().recentServers[0];
+      if (generation !== signInGeneration || !lastServer) return;
+      // Only the field, and only if nobody has typed in it: which server is
+      // still theirs to choose.
+      set((s) =>
+        s.choice && s.choice.address === DEFAULT_ADDRESS
+          ? { choice: { ...s.choice, address: lastServer } }
+          : {},
+      );
+    },
+
+    setChoice: (change) => {
+      // An answer still on its way is about the address before this one.
+      signInGeneration++;
+      set((s) =>
+        s.choice ? { choice: { ...s.choice, ...change, probe: null }, starting: false } : {},
+      );
+    },
+
+    submitChoice: async () => {
+      const { choice, starting } = get();
+      if (!choice || starting) return;
+      if (choice.kind === "cloud") {
+        await start({ kind: "cloud" });
+        return;
+      }
+      // They have read that the connection is not encrypted, and went on.
+      if (choice.probe?.kind === "unencrypted") {
+        await start({ kind: "selfHosted", url: choice.probe.url });
+        return;
+      }
+      // "This server calls itself …": pressing Continue on that is choosing it.
+      const address = choice.probe?.kind === "elsewhere" ? choice.probe.url : choice.address;
+      const generation = ++signInGeneration;
+      set({ choice: { ...choice, address, probe: null }, starting: true });
+      try {
+        const probe = await auth.probeServer(address);
         if (generation !== signInGeneration) return;
-        if (snapshotVersion === snapshotGeneration) get().actions.setSnapshot(snapshot);
-        set({ starting: false });
+        if (probe.kind === "ready") {
+          await start({ kind: "selfHosted", url: probe.url });
+          return;
+        }
+        set((s) => ({ starting: false, choice: s.choice && { ...s.choice, probe } }));
       } catch (e) {
         if (generation !== signInGeneration) return;
-        set({
-          error: e instanceof Error ? e.message : String(e),
+        set((s) => ({
           starting: false,
-        });
+          choice: s.choice && {
+            ...s.choice,
+            probe: { kind: "refused", message: e instanceof Error ? e.message : String(e) },
+          },
+        }));
+      }
+    },
+
+    chooseAgain: () =>
+      set((s) => ({ error: null, starting: false, choice: s.choice ?? freshChoice() })),
+
+    backToChoice: async () => {
+      const generation = ++signInGeneration;
+      const running = get().snapshot.status === "connecting";
+      set((s) => ({
+        error: null,
+        starting: false,
+        backingOut: running,
+        choice: { ...(s.choice ?? freshChoice()), probe: null },
+      }));
+      if (!running) return;
+      try {
+        const snapshot = await auth.cancelSignIn();
+        if (generation === signInGeneration) get().actions.setSnapshot(snapshot);
+      } catch {
+        // The choice is on screen either way; the next Continue starts afresh.
+      } finally {
+        set({ backingOut: false });
       }
     },
 
     cancelSignIn: async () => {
       const generation = ++signInGeneration;
-      set({ dialogOpen: false, error: null, starting: false });
+      set({ dialogOpen: false, error: null, starting: false, arrived: false, choice: null });
       try {
         const snapshot = await auth.cancelSignIn();
         if (generation === signInGeneration) get().actions.setSnapshot(snapshot);
@@ -125,7 +315,7 @@ const useAuthStoreBase = create<AuthStoreState>()((set, get) => ({
       }
     },
 
-    closeDialog: () => set({ dialogOpen: false }),
+    closeDialog: () => set({ dialogOpen: false, arrived: false }),
 
     signOut: async () => {
       try {

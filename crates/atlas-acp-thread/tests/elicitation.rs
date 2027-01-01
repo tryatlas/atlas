@@ -3,7 +3,7 @@
 //! The invariants under test are the ones an agent's `elicitation/create` call
 //! is blocked on: it must always get exactly one answer, and never zero.
 
-use agent_client_protocol::schema::v1 as acp;
+use agent_client_protocol::v1::schema as acp;
 use atlas_acp_thread::*;
 
 fn form_request(session: &str) -> acp::CreateElicitationRequest {

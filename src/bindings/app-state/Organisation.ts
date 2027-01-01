@@ -27,6 +27,12 @@ activeWorkspaceId?: string | null,
  */
 syncEnabled: boolean, 
 /**
+ * The address of the self-hosted server this org is linked on. `None` is
+ * Atlas Cloud, and a local-only org, which is on no server. `remote_id`
+ * means nothing anywhere else.
+ */
+server?: string | null, 
+/**
  * The server `organization.id` once this org has been linked via
  * "Turn on sync". `None` while local-only. Reconciliation seam for the
  * auth branch.

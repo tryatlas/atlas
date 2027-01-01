@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use agent_client_protocol::schema::v1 as acp;
+use agent_client_protocol::v1::schema as acp;
 use atlas_acp_thread::AgentId;
 use atlas_agent_servers::ExternalAgentServer;
 use atlas_agent_store::AgentServerStore;

@@ -10,9 +10,10 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use agent_client_protocol::schema::v1 as acp;
 use agent_client_protocol::schema::ProtocolVersion;
-use agent_client_protocol::{Agent, Client, ConnectionTo, Lines};
+use agent_client_protocol::v1::schema as acp;
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::{Agent, Client, Lines};
 use anyhow::{anyhow, Context as _, Result};
 use atlas_acp_thread::{
     build_terminal_auth_command, AcpThread, AcpThreadEvent, AcpThreadHandle, AgentConnection,
@@ -40,6 +41,67 @@ const MINIMUM_SUPPORTED_VERSION: ProtocolVersion = ProtocolVersion::V1;
 /// the version it chose, and one Atlas never offered is a wire Atlas cannot
 /// read.
 const MAXIMUM_SUPPORTED_VERSION: ProtocolVersion = ProtocolVersion::V1;
+
+fn check_protocol_version(version: ProtocolVersion) -> Result<()> {
+    if version < MINIMUM_SUPPORTED_VERSION {
+        return Err(anyhow!(LoadError::Unsupported {
+            message: "This agent speaks an ACP version Atlas no longer supports.".into(),
+        }));
+    }
+    if version > MAXIMUM_SUPPORTED_VERSION {
+        return Err(anyhow!(LoadError::Unsupported {
+            message: "This agent speaks a newer ACP version than this Atlas does. \
+                      Updating Atlas should let it connect."
+                .into(),
+        }));
+    }
+    Ok(())
+}
+
+/// The key an `env_var` sign-in method's own fields (`vars`, `link`) are kept
+/// under in its `_meta`. The schema crate dropped the type, so the method
+/// parses as an `agent` one with those fields gone, while agents still send it
+/// and Atlas still has the form for it.
+pub const ENV_VAR_AUTH_META: &str = "atlas.env_var";
+
+/// The agent's `initialize` answer as it came over the wire, for what the SDK
+/// does not pass on.
+struct Handshake(serde_json::Value);
+
+impl Handshake {
+    /// `line`, when it is the answer to `initialize`: the one response that
+    /// carries a `protocolVersion`.
+    fn from_line(line: &str) -> Option<Self> {
+        let mut message: serde_json::Value = serde_json::from_str(line).ok()?;
+        let result = message.get_mut("result")?.take();
+        result.get("protocolVersion")?;
+        Some(Self(result))
+    }
+
+    fn check_version(&self) -> Result<()> {
+        serde_json::from_value(self.0["protocolVersion"].clone())
+            .map_or(Ok(()), check_protocol_version)
+    }
+
+    fn keep_env_vars(&self, methods: &mut [acp::AuthMethod]) {
+        for raw in self.0["authMethods"].as_array().into_iter().flatten() {
+            if raw["type"] != "env_var" {
+                continue;
+            }
+            for method in methods.iter_mut() {
+                let acp::AuthMethod::Agent(method) = method else {
+                    continue;
+                };
+                if raw["id"] == *method.id.0 {
+                    method.meta.get_or_insert_with(Default::default).insert(
+                        ENV_VAR_AUTH_META.to_string(),
+                        serde_json::json!({ "vars": raw["vars"], "link": raw["link"] }),
+                    );
+                }
+            }
+        }
+    }
+}
 
 /// Longest stdout line read as a message (#92). A JSON-RPC frame is one line,
 /// and the largest Atlas expects is a whole file in `fs/write_text_file`;
@@ -382,11 +444,20 @@ impl AcpConnection {
         // treats a dead transport as a dead agent (#87). Stdout reaching EOF
         // is the end; the SDK's connection future does not finish on it.
         let transport_closed = Arc::new(tokio::sync::Notify::new());
+        let handshake = Arc::new(std::sync::OnceLock::new());
         let incoming = lossy_lines(tokio::io::BufReader::new(stdout), MAX_STDOUT_LINE_BYTES)
             .inspect({
                 let debug_log = debug_log.clone();
+                let handshake = handshake.clone();
                 move |result| match result {
-                    Ok(line) => debug_log.record_line(AcpDebugMessageDirection::Incoming, line),
+                    Ok(line) => {
+                        if handshake.get().is_none() {
+                            if let Some(answer) = Handshake::from_line(line) {
+                                let _ = handshake.set(answer);
+                            }
+                        }
+                        debug_log.record_line(AcpDebugMessageDirection::Incoming, line);
+                    }
                     Err(err) => tracing::warn!("ACP transport read error: {err}"),
                 }
             })
@@ -495,7 +566,7 @@ impl AcpConnection {
         );
 
         // Same shape as above: expiry drops `status_fut`, which kills the tree.
-        let (response, status_fut) = match tokio::time::timeout(
+        let (mut response, status_fut) = match tokio::time::timeout(
             INITIALIZE_TIMEOUT,
             futures::future::select(initialize, status_fut),
         )
@@ -503,6 +574,10 @@ impl AcpConnection {
         {
             Ok(futures::future::Either::Left((Ok(response), rest))) => (response, rest),
             Ok(futures::future::Either::Left((Err(error), rest))) => {
+                // The SDK refuses a version it was not asked for before this
+                // side sees the answer, in words for a developer. Ours name
+                // the version problem to the user.
+                handshake.get().map_or(Ok(()), Handshake::check_version)?;
                 // See INITIALIZE_EXIT_GRACE: prefer the exit status if it is
                 // about to land, because it carries the stderr that explains it.
                 let timer = Box::pin(tokio::time::sleep(INITIALIZE_EXIT_GRACE));
@@ -526,17 +601,9 @@ impl AcpConnection {
             }
         };
 
-        if response.protocol_version < MINIMUM_SUPPORTED_VERSION {
-            return Err(anyhow!(LoadError::Unsupported {
-                message: "This agent speaks an ACP version Atlas no longer supports.".into(),
-            }));
-        }
-        if response.protocol_version > MAXIMUM_SUPPORTED_VERSION {
-            return Err(anyhow!(LoadError::Unsupported {
-                message: "This agent speaks a newer ACP version than this Atlas does. \
-                          Updating Atlas should let it connect."
-                    .into(),
-            }));
+        check_protocol_version(response.protocol_version)?;
+        if let Some(handshake) = handshake.get() {
+            handshake.keep_env_vars(&mut response.auth_methods);
         }
 
         // From here on the child's death is a live-session event, not a
@@ -787,6 +854,7 @@ impl AcpConnection {
             SessionDirectories,
             Vec<acp::McpServer>,
             Option<acp::Meta>,
+            Option<acp::SystemPrompt>,
         ) -> BoxFuture<'static, Result<SessionConfigResponse>>,
     ) -> Result<AcpThreadHandle> {
         if let Some(outcome) = self.sessions.pending_join(&session_id) {
@@ -803,8 +871,10 @@ impl AcpConnection {
         let (mcp_offer, mcp_servers) = self.mcp_offer(&directories.cwd, Some(&session_id));
         let meta = Some(session_mcp::claude_code_meta(
             &mcp_servers,
-            mcp_offer.ask_first(),
+            mcp_offer.advertised(),
         ));
+        // Resent on every load and resume: ACP has the agent forget it.
+        let system_prompt = session_mcp::system_prompt(&mcp_offer, &self.agent_capabilities);
         let thread = self.new_thread(session_id.clone(), work_dirs, title);
         // The replay ends once the load has answered AND the frames the agent
         // sent before that answer have been applied: they can still be queued
@@ -827,6 +897,9 @@ impl AcpConnection {
                 session_modes: None,
                 modes_from_config: None,
                 config_options: None,
+                host_tools: mcp_offer.advertised().clone(),
+                // Its conversation has begun, note included if it had one.
+                first_note: None,
                 ref_count: 1,
             },
         );
@@ -842,6 +915,7 @@ impl AcpConnection {
             directories,
             mcp_servers,
             meta,
+            system_prompt,
         )
         .await
         {
@@ -1027,6 +1101,17 @@ fn release_in_background(connection: Arc<AcpConnection>, session_id: acp::Sessio
             }
         });
     }
+}
+
+/// Whether the message is a slash command: its first text opens with `/`.
+fn is_slash_command(prompt: &[acp::ContentBlock]) -> bool {
+    prompt
+        .iter()
+        .find_map(|block| match block {
+            acp::ContentBlock::Text(text) => Some(text.text.trim_start().starts_with('/')),
+            _ => None,
+        })
+        .unwrap_or(false)
 }
 
 struct SessionConfigResponse {
@@ -1253,7 +1338,7 @@ fn connect_client_future(
     transport: impl agent_client_protocol::ConnectTo<Client> + 'static,
     dispatch_tx: handlers::DispatchTx,
     connection_tx: futures::channel::oneshot::Sender<ConnectionTo<Agent>>,
-) -> impl std::future::Future<Output = std::result::Result<(), acp::Error>> {
+) -> impl std::future::Future<Output = std::result::Result<(), agent_client_protocol::Error>> {
     macro_rules! on_request {
         ($handler:path) => {{
             let dispatch_tx = dispatch_tx.clone();
@@ -1274,7 +1359,7 @@ fn connect_client_future(
     }
 
     Client
-        .builder()
+        .v1()
         .name(name)
         .on_receive_request(
             on_request!(handlers::handle_request_permission),
@@ -1327,7 +1412,8 @@ fn connect_client_future(
                     tracing::error!("failed to send ACP connection handle — receiver was dropped");
                 }
                 // Hold the connection open until the transport closes.
-                futures::future::pending::<std::result::Result<(), acp::Error>>().await
+                futures::future::pending::<std::result::Result<(), agent_client_protocol::Error>>()
+                    .await
             },
         )
 }
@@ -1375,7 +1461,8 @@ pub fn client_capabilities_for_agent(_agent_id: &AgentId) -> acp::ClientCapabili
 /// `AuthRequired` has to survive as a typed error: the host matches on it to
 /// route the user into sign-in, and a stringified version would just be another
 /// failed turn.
-pub fn map_acp_error(err: acp::Error) -> anyhow::Error {
+pub fn map_acp_error(err: impl Into<acp::Error>) -> anyhow::Error {
+    let err = err.into();
     if err.code == acp::ErrorCode::AuthRequired {
         let mut error = AuthRequired::new();
         if err.message != acp::ErrorCode::AuthRequired.to_string() {
@@ -1489,7 +1576,11 @@ impl AgentConnection for AcpConnection {
             let (mcp_offer, mcp_servers) = self.mcp_offer(&directories.cwd, None);
             // Built here: the offer holds a non-`Sync` settle callback, so the
             // request future must not borrow it across the await.
-            let request = directories.into_new_session_request(mcp_servers, mcp_offer.ask_first());
+            let request = directories.into_new_session_request(
+                mcp_servers,
+                mcp_offer.advertised(),
+                session_mcp::system_prompt(&mcp_offer, &self.agent_capabilities),
+            );
             // While this is in flight an update for a session nobody knows is
             // parked, not dropped: it may name the session about to be
             // answered with (#12).
@@ -1505,6 +1596,8 @@ impl AgentConnection for AcpConnection {
                 .await?;
 
             let session_id = response.session_id.clone();
+            let host_tools = mcp_offer.advertised().clone();
+            let first_note = session_mcp::first_message_note(&mcp_offer, &self.agent_capabilities);
             mcp_offer.bind(&session_id);
             let thread = self.new_thread(session_id.clone(), work_dirs, None);
             let (modes, modes_from_config) =
@@ -1517,6 +1610,8 @@ impl AgentConnection for AcpConnection {
                 config_options: response
                     .config_options
                     .map(|options| ConfigOptions::new(Arc::new(Mutex::new(options)))),
+                host_tools,
+                first_note,
                 ref_count: 1,
             };
 
@@ -1591,11 +1686,12 @@ impl AgentConnection for AcpConnection {
                     work_dirs,
                     title,
                     true,
-                    |conn, id, dirs, mcp_servers, meta| {
+                    |conn, id, dirs, mcp_servers, meta, system_prompt| {
                         async move {
                             let mut request = acp::LoadSessionRequest::new(id, dirs.cwd);
                             request.meta = meta;
                             request.mcp_servers = mcp_servers;
+                            request.system_prompt = system_prompt;
                             if !dirs.additional_directories.is_empty() {
                                 request.additional_directories = dirs.additional_directories;
                             }
@@ -1640,11 +1736,12 @@ impl AgentConnection for AcpConnection {
                     work_dirs,
                     title,
                     false,
-                    |conn, id, dirs, mcp_servers, meta| {
+                    |conn, id, dirs, mcp_servers, meta, system_prompt| {
                         async move {
                             let mut request = acp::ResumeSessionRequest::new(id, dirs.cwd);
                             request.meta = meta;
                             request.mcp_servers = mcp_servers;
+                            request.system_prompt = system_prompt;
                             if !dirs.additional_directories.is_empty() {
                                 request.additional_directories = dirs.additional_directories;
                             }
@@ -1787,7 +1884,7 @@ impl AgentConnection for AcpConnection {
             tokio::select! {
                 answer = request => match answer {
                     Ok(_) => Ok(()),
-                    Err(err) => authenticate_outcome(err, method_is_terminal),
+                    Err(err) => authenticate_outcome(err.into(), method_is_terminal),
                 },
                 _ = cancelled.changed() => Err(anyhow!("the sign-in was cancelled")),
             }
@@ -1824,7 +1921,7 @@ impl AgentConnection for AcpConnection {
 
     fn prompt(
         &self,
-        params: acp::PromptRequest,
+        mut params: acp::PromptRequest,
     ) -> BoxFuture<'static, Result<acp::PromptResponse>> {
         let conn = self.connection.clone();
         let dispatch_tx = self.dispatch_tx.clone();
@@ -1837,6 +1934,14 @@ impl AgentConnection for AcpConnection {
         let cancel_waiter =
             sessions.with_session(&session_id, |session| session.cancel_signal.waiter());
         let cancel_probe = cancel_waiter.as_ref().map(CancelWaiter::probe);
+        // Added here, on the wire, so the thread, its transcript and what
+        // memory reads from it hold only what the user wrote. A slash command
+        // goes alone: an agent may take anything behind it as its arguments.
+        let note = (!is_slash_command(&params.prompt))
+            .then(|| sessions.with_session(&session_id, |session| session.first_note.take()))
+            .flatten()
+            .flatten();
+        params.prompt.extend(note.clone());
         let cancel_grace = self.deadlines().cancel_grace;
         let mut exited = self.exited.clone();
 
@@ -1848,7 +1953,7 @@ impl AgentConnection for AcpConnection {
                 let request = conn.send_request(params).block_task();
                 async move {
                     tokio::select! {
-                        result = request => result,
+                        result = request => result.map_err(acp::Error::from),
                         _ = exited.wait_for(|gone| *gone) => Err(acp::Error::internal_error()
                             .data("Atlas lost its connection to the agent.")),
                     }
@@ -1916,6 +2021,10 @@ impl AgentConnection for AcpConnection {
                 Ok(response) => return Ok(response),
                 Err(err) => err,
             };
+            // The message did not go through, so the next one is the first.
+            if note.is_some() {
+                sessions.with_session(&session_id, |session| session.first_note = note);
+            }
 
             if err.code == acp::ErrorCode::AuthRequired {
                 return Err(map_acp_error(err));
@@ -2628,7 +2737,6 @@ fn meta_terminal_auth_command(
     }
 
     let meta = match method {
-        acp::AuthMethod::EnvVar(env_var) => env_var.meta.as_ref(),
         acp::AuthMethod::Terminal(terminal) => terminal.meta.as_ref(),
         acp::AuthMethod::Agent(agent) => agent.meta.as_ref(),
         _ => None,

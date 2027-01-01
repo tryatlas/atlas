@@ -2,10 +2,10 @@
 Name=Atlas
 Comment=Atlas — agent-first ideation and planning tool
 Exec=tryatlas %U
-Icon=atlas
+Icon=dev.atlas.ide
 Type=Application
 Terminal=false
 StartupNotify=true
-StartupWMClass=Atlas
+StartupWMClass=dev.atlas.ide
 Categories=Development;IDE;
 MimeType=x-scheme-handler/atlas;

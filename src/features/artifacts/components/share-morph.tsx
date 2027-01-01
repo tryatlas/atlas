@@ -39,6 +39,7 @@ import { sessionTitle } from "../lib/board";
 import { authorOf, type AuthorDirectory } from "../lib/author-directory";
 import { exportSession } from "../lib/export";
 import { shares, type ArtifactShare } from "../lib/shares-api";
+import { useServerFeature } from "@/features/auth/lib/server-features";
 
 type Access = "org" | "link";
 
@@ -94,6 +95,8 @@ function SessionShareMorph({
   entriesReady?: boolean;
 }) {
   const s = detail.summary;
+  // The public half. A server without it still has the in-app address.
+  const hasPublicLinks = useServerFeature("sharedThreads");
   const title = sessionTitle(s.title) ?? "Untitled session";
   const [open, setOpen] = useControllableOpen(openProp, onOpenChange);
   const [access, setAccess] = useState<Access>("org");
@@ -153,7 +156,7 @@ function SessionShareMorph({
     void (async () => {
       try {
         const [existing, org] = await Promise.all([
-          shares.forSession(projectId, s.id),
+          hasPublicLinks ? shares.forSession(projectId, s.id) : null,
           shares.orgUrl(projectId, s.id),
         ]);
         const publicLink = existing ? await shares.url(existing.slug) : "";
@@ -173,7 +176,7 @@ function SessionShareMorph({
     return () => {
       cancelled = true;
     };
-  }, [open, projectId, s.id, readAttempt]);
+  }, [open, projectId, s.id, readAttempt, hasPublicLinks]);
 
   // Dismiss on a click outside or Escape.
   useEffect(() => {
@@ -328,7 +331,7 @@ function SessionShareMorph({
             </div>
 
             <div className="flex flex-col gap-3 px-2">
-              {projectId && (
+              {projectId && hasPublicLinks && (
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-xs text-secondary-foreground">Who can open it</span>
                   <Segmented
@@ -376,7 +379,7 @@ function SessionShareMorph({
               <div className="flex flex-col gap-2">
                 <span className="text-xs text-secondary-foreground">Share to</span>
                 <ul className="grid grid-cols-5 gap-1">
-                  {TARGETS.map((t, i) => {
+                  {TARGETS.filter((t) => hasPublicLinks || !t.publicOnly).map((t, i) => {
                     const disabled =
                       t.id === "markdown" ? !entriesReady : !url || (t.publicOnly && !isPublic);
                     return (

@@ -2,14 +2,13 @@
 //
 // Two affordances, kept to the monochrome/hairline house style (see Atlas
 // Design Principles): a Shared toggle pill (selected fill when on) and a settings
-// popover holding the handoff-summarizer mode selector (Raw / Provider /
-// Local-disabled), the reused ProviderModelSelector when mode === provider,
-// and the "sessions outside Atlas" switch (off by default; inert while Shared
+// popover holding the handoff-summarizer mode selector (Raw / Provider), the
+// reused ProviderModelSelector when mode === provider, and the "sessions outside Atlas" switch (off by default; inert while Shared
 // is off, since nothing is extracted then).
 
 import { useEffect, useMemo, type KeyboardEvent } from "react";
 import { Popover } from "@base-ui/react/popover";
-import { Share2, SlidersHorizontal, FileText, Server, Cpu, Check } from "lucide-react";
+import { Share2, SlidersHorizontal, FileText, Server, Check, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ProviderModelSelector } from "./provider-pickers";
 import { Track, TrackSegment } from "./views/memory-chrome";
@@ -17,23 +16,27 @@ import { useByokStore } from "@/features/settings/stores/byok-store";
 import { CHAT_PROVIDERS } from "@/features/settings/lib/providers";
 import { useMemorySharingStore } from "../stores/memory-sharing-store";
 import type { SummarizerMode } from "../lib/memory-sharing-api";
+import { openSettingsSection } from "@/features/settings/lib/open-settings";
 import {
+  BACKLOG_NOTE,
   EXTERNAL_SESSIONS_HINT,
   EXTERNAL_SESSIONS_LABEL,
   EXTERNAL_SESSIONS_NEEDS_SHARING,
   EXTRACTION_NOTE,
   HANDOFF_HINT,
+  NEEDS_PROVIDER_KEY,
   RAW_HINT,
+  pausedNote,
 } from "../lib/memory-sharing-copy";
-import { Hint, IconButton, Switch } from "@tryatlas/design";
+import { Button, Hint, IconButton, Switch } from "@tryatlas/design";
 
 export function MemorySharingControls({ projectPath }: { projectPath: string | null }) {
   const enabled = useMemorySharingStore((s) => s.enabled);
   const pref = useMemorySharingStore((s) => s.pref);
   const fromExternalSessions = useMemorySharingStore((s) => s.fromExternalSessions);
-  const { load, setEnabled, setFromExternalSessions, setPref } = useMemorySharingStore(
-    (s) => s.actions,
-  );
+  const paused = useMemorySharingStore((s) => s.paused);
+  const { load, setEnabled, setFromExternalSessions, setPref, refreshPaused } =
+    useMemorySharingStore((s) => s.actions);
 
   const byokKeys = useByokStore((s) => s.keys);
   const byokLoaded = useByokStore((s) => s.loaded);
@@ -61,7 +64,7 @@ export function MemorySharingControls({ projectPath }: { projectPath: string | n
 
   // The mode row is a radio group: one Tab stop (the chosen mode, or Raw when
   // the chosen one is unavailable), and the arrows move between the modes
-  // that can be chosen, choosing as they go. Local is never one yet.
+  // that can be chosen, choosing as they go.
   const choosable: SummarizerMode[] = providerReady ? ["raw", "provider"] : ["raw"];
   const modeTabStop: SummarizerMode = choosable.includes(pref.mode) ? pref.mode : "raw";
   const onModeKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -104,7 +107,7 @@ export function MemorySharingControls({ projectPath }: { projectPath: string | n
       </button>
 
       {/* Summarizer settings popover */}
-      <Popover.Root>
+      <Popover.Root onOpenChange={(open) => open && void refreshPaused()}>
         <Hint label="Memory sharing settings">
           <Popover.Trigger
             render={
@@ -148,20 +151,20 @@ export function MemorySharingControls({ projectPath }: { projectPath: string | n
                   enabled={providerReady}
                   onClick={() => setMode("provider")}
                 />
-                <ModeSeg
-                  mode="local"
-                  active={pref.mode === "local"}
-                  tabStop={false}
-                  label="Local"
-                  icon={Cpu}
-                  enabled={false}
-                  onClick={() => {}}
-                />
               </Track>
 
-              {pref.mode === "provider" && (
-                <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                  {providerReady ? (
+              {byokLoaded && !providerReady && (
+                <div className="mt-2.5 flex flex-col items-start gap-1.5">
+                  <p className="text-xs text-muted-foreground">{NEEDS_PROVIDER_KEY}</p>
+                  <Button variant="outline" size="xs" onClick={() => openSettingsSection("agents")}>
+                    Add a provider key
+                  </Button>
+                </div>
+              )}
+
+              {pref.mode === "provider" && providerReady && (
+                <>
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
                     <ProviderModelSelector
                       configured={configured}
                       provider={pref.provider}
@@ -169,12 +172,15 @@ export function MemorySharingControls({ projectPath }: { projectPath: string | n
                       onProvider={(provider) => void setPref({ ...pref, provider, model: "" })}
                       onModel={(model) => void setPref({ ...pref, model })}
                     />
-                  ) : (
-                    <p className="text-xs text-muted-foreground">
-                      Add a provider key in Settings to use provider summaries.
-                    </p>
-                  )}
-                </div>
+                  </div>
+                  <p className="mt-2 text-xs text-muted-foreground">{BACKLOG_NOTE}</p>
+                </>
+              )}
+
+              {paused && (
+                <p role="status" className="mt-2.5 text-xs text-warning">
+                  {pausedNote(paused)}
+                </p>
               )}
 
               {pref.mode === "raw" && (
@@ -225,7 +231,7 @@ function ModeSeg({
   active: boolean;
   tabStop: boolean;
   label: string;
-  icon: typeof Cpu;
+  icon: LucideIcon;
   enabled: boolean;
   onClick: () => void;
 }) {
@@ -238,7 +244,7 @@ function ModeSeg({
       active={active}
       disabled={!enabled}
       onClick={() => enabled && onClick()}
-      title={enabled ? label : `${label} (coming soon)`}
+      title={enabled ? label : `${label} (add a provider key first)`}
     >
       <Icon size={11} />
       {label}

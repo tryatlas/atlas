@@ -10,6 +10,7 @@ import { useSharedMemoryStore } from "../stores/shared-memory-store";
 import { useMemoryStore } from "../stores/memory-store";
 import { agentMetaForSource } from "../lib/memory-agent";
 import { buildActivity } from "../lib/memory-activity";
+import { useMemoryAgents } from "../lib/use-memory-agents";
 import { openMemorySession } from "../lib/open-memory-session";
 import { activityAsk, MEMORY_ASK_KEYS } from "../lib/memory-ask";
 import { useChatStore } from "@/features/chat/stores/chat-store";
@@ -52,6 +53,7 @@ export function MemoryActivity({
   const projectPath = useSharedMemoryStore((s) => s.projectPath);
   const { load } = useSharedMemoryStore((s) => s.actions);
   const { focusEntry } = useMemoryStore((s) => s.actions);
+  const agents = useMemoryAgents(projectPath);
   const [query, setQuery] = useState("");
   const [agentFilter, setAgentFilter] = useState("");
 
@@ -84,6 +86,7 @@ export function MemoryActivity({
       }}
       hasEvents={events.length > 0}
       days={days}
+      agents={agents}
       query={query}
       onQueryChange={setQuery}
       onAsk={onAsk}

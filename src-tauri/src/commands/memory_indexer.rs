@@ -3,9 +3,9 @@
 //! Two pieces live here, both in the Tauri app layer (never in `atlas-memory`,
 //! which stays Tauri-free):
 //!
-//! - [`MemoryRegistry`] — a `cwd → Arc<RwLock<MemoryEngine>>` map stored as a
+//! - [`MemoryRegistry`] — a `cwd → Arc<MemoryEngine>` map stored as a
 //!   Tauri managed `State`. It is the **single owner** of each project's engine:
-//!   the retrieve closure (Step 6, read lock) and the indexer (write lock) both
+//!   retrieval and the indexer both
 //!   reach the right engine through it. Opening a project for the first time
 //!   loads its persisted index, starts an FS watcher, and enqueues an initial
 //!   cold [`Job::IndexCorpus`].
@@ -18,6 +18,7 @@
 //! async runtime / blocking pool; the FS watcher coalesces bursts via a ~2s
 //! debounce into a single `IndexCorpus` per project.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,7 +28,6 @@ use dashmap::DashMap;
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::mpsc;
-use tokio::sync::RwLock;
 
 use super::agent_memory::{collect_corpus, MemoryDoc};
 use super::memory_graph::{model_dir, MODEL_FILES};
@@ -106,55 +106,46 @@ pub struct HealthStatus {
 /// panel re-reads `memory_health_status` on it.
 pub const MEMORY_HEALTH_EVENT: &str = "atlas:memory-health";
 
-/// `cwd`-keyed owner of every open project's [`MemoryEngine`] plus its FS watcher.
-/// Stored as a Tauri managed `State<Arc<MemoryRegistry>>`.
-pub struct MemoryRegistry {
-    /// One engine per project root, shared (read by retrieve, written by indexer).
-    engines: DashMap<String, Arc<RwLock<MemoryEngine>>>,
-    /// Keep each project's `notify` watcher alive (dropping it stops watching).
-    watchers: DashMap<String, notify::RecommendedWatcher>,
-    /// Producer end of the indexer's bounded queue.
-    job_tx: mpsc::Sender<Job>,
-    /// Debounce coalesce window (overridable in tests).
-    debounce_window: Duration,
-    /// The shared on-device MiniLM provider, loaded **once** and reused by BOTH
-    /// the indexer (write path) and retrieve (read path) so the model never loads
-    /// twice. `None` until the first successful load; a failed load (model not yet
-    /// downloaded) leaves it `None` so a later call retries.
-    provider: tokio::sync::Mutex<Option<Arc<MiniLmProvider>>>,
-    /// Jobs that did not fit the queue, retried by the worker after its next
-    /// job instead of being lost.
+/// The producer end of the indexer's bounded queue, shared by the registry and
+/// each project's watcher.
+struct JobQueue {
+    tx: mpsc::Sender<Job>,
+    /// Jobs that did not fit, retried by the worker after its next job
+    /// instead of being lost.
     overflow: parking_lot::Mutex<Vec<Job>>,
-    /// The last health pass per project.
-    health: DashMap<String, HealthStatus>,
-    /// When each project's sessions were last scanned for a lost end pass
-    /// ([`queue_catch_up`]).
-    catch_up_scanned: DashMap<String, std::time::Instant>,
+    /// Projects with an `IndexCorpus` queued and not yet started. A pass reads
+    /// the whole corpus when it runs, so a second one queued behind it would
+    /// only do the same work again.
+    index_queued: parking_lot::Mutex<HashSet<String>>,
 }
 
-impl MemoryRegistry {
-    /// Build a registry feeding `job_tx` (the [`MemoryIndexer`] holds the matching
-    /// receiver). Uses the default 2s debounce window.
-    pub fn new(job_tx: mpsc::Sender<Job>) -> Self {
+impl JobQueue {
+    fn new(tx: mpsc::Sender<Job>) -> Self {
         Self {
-            engines: DashMap::new(),
-            watchers: DashMap::new(),
-            job_tx,
-            debounce_window: DEBOUNCE_WINDOW,
-            provider: tokio::sync::Mutex::new(None),
+            tx,
             overflow: parking_lot::Mutex::new(Vec::new()),
-            health: DashMap::new(),
-            catch_up_scanned: DashMap::new(),
+            index_queued: parking_lot::Mutex::new(HashSet::new()),
         }
+    }
+
+    /// Queue `job`, unless it is an index pass this project already has
+    /// waiting. Never blocks.
+    fn send(&self, job: Job) {
+        if let Job::IndexCorpus { cwd } = &job {
+            if !self.index_queued.lock().insert(cwd.clone()) {
+                return;
+            }
+        }
+        self.push(job);
     }
 
     /// Queue `job`; when the queue is full, remember it for the worker to
     /// retry after its next job. Extraction jobs are logged and dropped
     /// instead: their turns are a snapshot that can't be recomputed later,
     /// and the session's end pass still covers them.
-    fn send_or_remember(&self, job: Job) {
+    fn push(&self, job: Job) {
         use tokio::sync::mpsc::error::TrySendError;
-        match self.job_tx.try_send(job) {
+        match self.tx.try_send(job) {
             Ok(()) => {}
             Err(TrySendError::Full(job)) => match job {
                 Job::ExtractSession { .. }
@@ -177,9 +168,55 @@ impl MemoryRegistry {
         }
     }
 
-    /// The jobs that did not fit, once (the worker re-queues them).
-    pub fn take_overflow(&self) -> Vec<Job> {
-        std::mem::take(&mut *self.overflow.lock())
+    /// Queue again the jobs that did not fit.
+    fn retry_overflow(&self) {
+        let waiting = std::mem::take(&mut *self.overflow.lock());
+        for job in waiting {
+            self.push(job);
+        }
+    }
+
+    /// `cwd`'s index pass is starting: a change from here on needs another.
+    fn index_started(&self, cwd: &str) {
+        self.index_queued.lock().remove(cwd);
+    }
+}
+
+/// `cwd`-keyed owner of every open project's [`MemoryEngine`] plus its FS watcher.
+/// Stored as a Tauri managed `State<Arc<MemoryRegistry>>`.
+pub struct MemoryRegistry {
+    /// One engine per project root, shared (read by retrieve, written by indexer).
+    engines: DashMap<String, Arc<MemoryEngine>>,
+    /// Keep each project's `notify` watcher alive (dropping it stops watching).
+    watchers: DashMap<String, notify::RecommendedWatcher>,
+    queue: Arc<JobQueue>,
+    /// Debounce coalesce window (overridable in tests).
+    debounce_window: Duration,
+    /// The shared on-device MiniLM provider, loaded **once** and reused by BOTH
+    /// the indexer (write path) and retrieve (read path) so the model never loads
+    /// twice. `None` until the first successful load; a failed load (model not yet
+    /// downloaded) leaves it `None` so a later call retries.
+    provider: tokio::sync::Mutex<Option<Arc<MiniLmProvider>>>,
+    /// The last health pass per project.
+    health: DashMap<String, HealthStatus>,
+    /// When each project's sessions were last scanned for a lost end pass
+    /// ([`queue_catch_up`]).
+    catch_up_scanned: DashMap<String, std::time::Instant>,
+}
+
+impl MemoryRegistry {
+    /// Build a registry feeding `job_tx` (the [`MemoryIndexer`] holds the matching
+    /// receiver). Uses the default 2s debounce window.
+    pub fn new(job_tx: mpsc::Sender<Job>) -> Self {
+        Self {
+            engines: DashMap::new(),
+            watchers: DashMap::new(),
+            queue: Arc::new(JobQueue::new(job_tx)),
+            debounce_window: DEBOUNCE_WINDOW,
+            provider: tokio::sync::Mutex::new(None),
+            health: DashMap::new(),
+            catch_up_scanned: DashMap::new(),
+        }
     }
 
     /// Every project with an open engine.
@@ -225,6 +262,16 @@ impl MemoryRegistry {
         *self.provider.lock().await = None;
     }
 
+    /// The embedding model in use changed: another was selected, or the
+    /// selected one finished downloading. Every open project embeds its
+    /// documents (index) and its memories (health) with it.
+    pub fn model_changed(&self) {
+        for cwd in self.open_cwds() {
+            self.queue.send(Job::IndexCorpus { cwd: cwd.clone() });
+            self.queue.send(Job::Health { cwd });
+        }
+    }
+
     /// Test hook: a registry with a custom debounce window.
     #[cfg(test)]
     fn with_window(job_tx: mpsc::Sender<Job>, window: Duration) -> Self {
@@ -237,7 +284,8 @@ impl MemoryRegistry {
     /// watcher, and enqueues an initial cold `IndexCorpus{cwd}` — so a freshly
     /// opened project is indexed even before the watcher fires. Subsequent calls
     /// just clone the existing handle (no re-enqueue, no second watcher).
-    pub fn engine_for(&self, cwd: &str) -> Arc<RwLock<MemoryEngine>> {
+    pub fn engine_for(&self, cwd: &str) -> Arc<MemoryEngine> {
+        let cwd = cwd.trim_end_matches('/');
         if let Some(existing) = self.engines.get(cwd) {
             return existing.value().clone();
         }
@@ -245,7 +293,7 @@ impl MemoryRegistry {
         // Build outside the map so the shard lock isn't held across the index
         // load I/O. A lost race is harmless: `or_insert_with` keeps whoever
         // won and `ptr_eq` tells us if *we* were the inserter.
-        let fresh = Arc::new(RwLock::new(MemoryEngine::open(PathBuf::from(cwd))));
+        let fresh = Arc::new(MemoryEngine::open(PathBuf::from(cwd)));
         let inserted = self
             .engines
             .entry(cwd.to_string())
@@ -258,13 +306,13 @@ impl MemoryRegistry {
             // Cold index on open, one global-promotion pass (it only reads the
             // record's Facts and the small global ledger), then a health pass.
             // A full queue keeps them for retry.
-            self.send_or_remember(Job::IndexCorpus {
+            self.queue.send(Job::IndexCorpus {
                 cwd: cwd.to_string(),
             });
-            self.send_or_remember(Job::Compact {
+            self.queue.send(Job::Compact {
                 cwd: cwd.to_string(),
             });
-            self.send_or_remember(Job::Health {
+            self.queue.send(Job::Health {
                 cwd: cwd.to_string(),
             });
         }
@@ -275,7 +323,7 @@ impl MemoryRegistry {
     pub async fn engine_for_async(
         self: &Arc<Self>,
         cwd: &str,
-    ) -> Result<Arc<RwLock<MemoryEngine>>, String> {
+    ) -> Result<Arc<MemoryEngine>, String> {
         let registry = self.clone();
         let cwd = cwd.to_owned();
         tokio::task::spawn_blocking(move || registry.engine_for(&cwd))
@@ -288,11 +336,26 @@ impl MemoryRegistry {
     /// caller — the IPC thread must never block on indexing. `Err` only when
     /// the indexer has stopped.
     pub fn enqueue(&self, job: Job) -> Result<(), String> {
-        if self.job_tx.is_closed() {
+        if self.queue.tx.is_closed() {
             return Err("indexer queue: closed".into());
         }
-        self.send_or_remember(job);
+        self.queue.send(job);
         Ok(())
+    }
+
+    /// Open `cwd`'s memory in the background, if it is not open: what a
+    /// session start calls. Nothing else in ordinary work opens it, and an
+    /// unopened project gets no index, no health pass, no backup and no
+    /// expiry.
+    pub fn open_in_background(self: &Arc<Self>, cwd: &str) {
+        let cwd = cwd.trim_end_matches('/').to_string();
+        if self.engines.contains_key(&cwd) {
+            return;
+        }
+        let registry = self.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            registry.engine_for(&cwd);
+        });
     }
 
     /// Fire-and-forget background reindex nudge for `cwd` (Step 5). Designed to
@@ -301,7 +364,7 @@ impl MemoryRegistry {
     /// `debug` log (a later FS-watcher tick or `force_reindex` re-enqueues);
     /// a closed queue (app shutting down) is likewise a silent drop.
     pub fn enqueue_index(&self, cwd: &str) {
-        self.send_or_remember(Job::IndexCorpus {
+        self.queue.send(Job::IndexCorpus {
             cwd: cwd.to_string(),
         });
     }
@@ -310,8 +373,43 @@ impl MemoryRegistry {
     /// otherwise. Background jobs (index/promotion) use this instead of
     /// [`engine_for`](Self::engine_for) so a stale queued job for a closed
     /// project skips instead of resurrecting the engine + watcher.
-    pub fn open_engine(&self, cwd: &str) -> Option<Arc<RwLock<MemoryEngine>>> {
-        self.engines.get(cwd).map(|e| e.value().clone())
+    pub fn open_engine(&self, cwd: &str) -> Option<Arc<MemoryEngine>> {
+        self.engines
+            .get(cwd.trim_end_matches('/'))
+            .map(|e| e.value().clone())
+    }
+
+    /// Every open engine of `cwd`'s repository: the folder's own and those of
+    /// its other worktrees, which index the same record.
+    pub async fn engines_of_scope(&self, cwd: &str) -> Vec<Arc<MemoryEngine>> {
+        let open: Vec<(String, Arc<MemoryEngine>)> = self
+            .engines
+            .iter()
+            .map(|e| (e.key().clone(), e.value().clone()))
+            .collect();
+        let cwd = cwd.trim_end_matches('/').to_string();
+        tokio::task::spawn_blocking(move || {
+            // Finding a scope may run git, so off the async runtime.
+            let scope = |dir: &str| atlas_checkpoint::git::scope_root(Path::new(dir));
+            let wanted = scope(&cwd);
+            open.into_iter()
+                .filter(|(dir, _)| *dir == cwd || scope(dir) == wanted)
+                .map(|(_, engine)| engine)
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
+    }
+
+    /// The record of `cwd`'s repository changed by hand (an approval, an
+    /// archive, a merge): its documents and its global facts follow.
+    pub fn record_changed(&self, cwd: &str) {
+        self.queue.send(Job::IndexCorpus {
+            cwd: cwd.to_string(),
+        });
+        self.queue.send(Job::Compact {
+            cwd: cwd.to_string(),
+        });
     }
 
     /// Release everything held for `cwd`: dropping the watcher stops the OS watch
@@ -349,7 +447,7 @@ impl MemoryRegistry {
 
         tauri::async_runtime::spawn(debounce_loop(
             sig_rx,
-            self.job_tx.clone(),
+            self.queue.clone(),
             cwd.to_string(),
             self.debounce_window,
         ));
@@ -382,18 +480,20 @@ impl MemoryRegistry {
                     }
                 }
 
-                // The Claude memory dir — the bulk of the corpus. Created
-                // eagerly so the watch can attach before the first memory is
-                // ever written.
+                // The Claude memory dir — the bulk of the corpus — when there
+                // is one. Never created: it is Claude's, and every project
+                // opens here now. A first memory written later is read by the
+                // pass each finished turn queues.
                 let mem_dir = super::agent_memory::claude_memory_dir(cwd);
-                let _ = std::fs::create_dir_all(&mem_dir);
-                match w.watch(&mem_dir, notify::RecursiveMode::Recursive) {
-                    Ok(()) => watched_any = true,
-                    Err(e) => {
-                        tracing::warn!(
-                            target: "atlas::memory_indexer",
-                            "watch {} failed: {e}", mem_dir.display()
-                        );
+                if mem_dir.is_dir() {
+                    match w.watch(&mem_dir, notify::RecursiveMode::Recursive) {
+                        Ok(()) => watched_any = true,
+                        Err(e) => {
+                            tracing::warn!(
+                                target: "atlas::memory_indexer",
+                                "watch {} failed: {e}", mem_dir.display()
+                            );
+                        }
                     }
                 }
 
@@ -438,7 +538,7 @@ fn is_corpus_path(path: &Path) -> bool {
 /// `window`, then enqueues exactly one job. N rapid events → 1 job.
 async fn debounce_loop(
     mut sig_rx: mpsc::Receiver<()>,
-    job_tx: mpsc::Sender<Job>,
+    queue: Arc<JobQueue>,
     cwd: String,
     window: Duration,
 ) {
@@ -459,7 +559,7 @@ async fn debounce_loop(
                 Err(_) => break, // quiet for `window` → flush
             }
         }
-        let _ = job_tx.try_send(Job::IndexCorpus { cwd: cwd.clone() });
+        queue.send(Job::IndexCorpus { cwd: cwd.clone() });
         if channel_closed {
             return;
         }
@@ -493,9 +593,7 @@ impl MemoryIndexer {
             } else {
                 lanes.index(work);
             }
-            for retry in registry.take_overflow() {
-                registry.send_or_remember(retry);
-            }
+            registry.queue.retry_overflow();
         }
     }
 }
@@ -542,15 +640,11 @@ impl Lanes {
 async fn handle(app: &AppHandle, registry: &MemoryRegistry, job: Job) {
     match job {
         Job::IndexCorpus { cwd } => {
-            // Shared provider — loaded once, reused by retrieve too.
-            let Some(prov) = registry.provider(app).await else {
-                tracing::warn!(
-                    target: "atlas::memory_indexer",
-                    "IndexCorpus {cwd}: MiniLM model not downloaded; skipping"
-                );
-                return;
-            };
-            if let Err(e) = index_one(registry, &cwd, &prov).await {
+            registry.queue.index_started(&cwd);
+            // Shared provider — loaded once, reused by retrieve too. Without
+            // it the pass indexes words alone.
+            let prov = registry.provider(app).await;
+            if let Err(e) = index_one(registry, &cwd, prov.as_deref()).await {
                 tracing::warn!(target: "atlas::memory_indexer", "IndexCorpus {cwd} failed: {e}");
             }
             // The health pass scans at open; a long-running app scans again
@@ -574,7 +668,7 @@ async fn handle(app: &AppHandle, registry: &MemoryRegistry, job: Job) {
             catch_up(app, registry, &cwd, writer).await;
         }
         Job::Compact { cwd } => {
-            if let Err(e) = compact_one(registry, &cwd).await {
+            if let Err(e) = compact_one(&cwd).await {
                 tracing::warn!(target: "atlas::memory_indexer", "Compact {cwd} failed: {e}");
             }
         }
@@ -590,10 +684,6 @@ async fn handle(app: &AppHandle, registry: &MemoryRegistry, job: Job) {
                     tracing::info!(target: "atlas::memory_indexer", "dream {id} for {cwd}");
                 }
                 Ok(None) => {}
-                // Not a failure: the dream stays due and runs on a later job.
-                Err(e) if e.contains(super::memory_extract::GATEWAY_PAUSED) => {
-                    tracing::debug!(target: "atlas::memory_indexer", "Dream {cwd} skipped: {e}");
-                }
                 Err(e) => tracing::warn!(target: "atlas::memory_indexer", "Dream {cwd}: {e}"),
             }
         }
@@ -664,9 +754,6 @@ async fn rewound_check(app: &AppHandle, sessions: Vec<(String, String)>) {
 /// One reconciler pass for `cwd`: the record (check → repair → snapshot) and
 /// the corpus (vector file, FTS). Stored for the panel and announced.
 async fn health_one(app: &AppHandle, registry: &MemoryRegistry, cwd: &str) -> Result<(), String> {
-    let Some(engine) = registry.open_engine(cwd) else {
-        return Ok(());
-    };
     // The vector backfill (VectorsMissing) runs only with the model loaded,
     // and a model switch has just dropped it. A no-op when not downloaded.
     let _ = registry.provider(app).await;
@@ -678,9 +765,13 @@ async fn health_one(app: &AppHandle, registry: &MemoryRegistry, cwd: &str) -> Re
         if let Err(e) = store.snapshot_if_due(now) {
             tracing::warn!(target: "atlas::memory_indexer", "memory snapshot failed: {e:#}");
         }
-        // Unused candidates, and unused memories whose cited code changed,
-        // leave for the archive. Citations are checked against the file on
-        // disk; a symbol that only moved no longer holds on its own.
+        match store.prune(now) {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(target: "atlas::memory_indexer", "dropped {n} old bookkeeping rows"),
+            Err(e) => tracing::warn!(target: "atlas::memory_indexer", "memory prune failed: {e:#}"),
+        }
+        // Unused candidates, and unused memories whose every cited file is
+        // gone from disk, leave for the archive.
         let resolver = atlas_memory::citation::FileResolver::with_worktrees(store.root(), store.scope_dirs());
         let archived = store.expire(now, &resolver).unwrap_or_else(|e| {
             tracing::warn!(target: "atlas::memory_indexer", "memory expiry failed: {e:#}");
@@ -739,11 +830,19 @@ async fn health_one(app: &AppHandle, registry: &MemoryRegistry, cwd: &str) -> Re
     let dreams = super::project_settings::effective_settings_for(app, std::path::Path::new(cwd))
         .is_some_and(|settings| settings.memory_dreams);
     if dreams {
-        registry.send_or_remember(Job::Dream {
+        registry.queue.send(Job::Dream {
             cwd: cwd.to_string(),
         });
     }
-    let corpus = engine.write().await.heal().map_err(|e| format!("{e:#}"))?;
+    // The corpus index only when the project is open here; the record's
+    // checks, backup and expiry above need no index.
+    let corpus = match registry.open_engine(cwd) {
+        Some(engine) => tokio::task::spawn_blocking(move || engine.heal())
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("{e:#}"))?,
+        None => atlas_memory::CorpusHealth::default(),
+    };
     if !record.repaired.is_empty() || corpus != atlas_memory::CorpusHealth::default() {
         tracing::info!(
             target: "atlas::memory_indexer",
@@ -777,42 +876,49 @@ pub fn memory_health_status(
     registry.health_status(&project_path)
 }
 
-/// Gather the corpus for `cwd`, diff+embed it into that project's engine under
-/// the **write lock**, and persist. Reuses `agent_memory::collect_corpus` so the
+/// Gather the corpus for `cwd` and diff+embed it into that project's engine;
+/// with no `provider` (the model is not downloaded) only its words. Reuses `agent_memory::collect_corpus` so the
 /// indexer sees exactly what the old build path saw.
-#[expect(
-    clippy::await_holding_invalid_type,
-    reason = "the write lock must span index_corpus: reset + re-embed + persist is one atomic pass"
-)]
 async fn index_one(
     registry: &MemoryRegistry,
     cwd: &str,
-    provider: &MiniLmProvider,
+    provider: Option<&MiniLmProvider>,
 ) -> Result<(), String> {
     // Get-only: a job that outlived its project's close is a skip, not a
     // resurrection (engine_for here would re-open the engine AND restart the
-    // watcher). Never-opened projects get their cold index at first memory use
-    // (engine_for enqueues one on open).
+    // watcher). A session start opens it (`open_in_background`).
     let Some(engine) = registry.open_engine(cwd) else {
+        tracing::info!(
+            target: "atlas::memory_indexer",
+            "index pass for {cwd} skipped: its memory is not open"
+        );
         return Ok(());
     };
     let corpus = collect_corpus(cwd).await;
     let docs: Vec<CorpusDoc> = corpus.iter().map(to_corpus_doc).collect();
 
-    let mut guard = engine.write().await;
+    let Some(provider) = provider else {
+        let stats = engine.index_words(&docs).await.map_err(|e| e.to_string())?;
+        tracing::info!(
+            target: "atlas::memory_indexer",
+            "indexed the words of {cwd} (no embedding model): +{} ~{} -{} ={}",
+            stats.added, stats.updated, stats.deleted, stats.unchanged
+        );
+        return Ok(());
+    };
+
     // If the selected embedding model changed since this project was last indexed
     // (different model id or dim), wipe + rebuild — old vectors live in a different
     // space and can't be mixed with the new model's.
-    if !guard.index_params_match(provider) {
-        guard
+    if !engine.index_params_match(provider) {
+        engine
             .reset_index(provider.provider_name(), provider.dim())
             .map_err(|e| e.to_string())?;
     }
-    let stats = guard
+    let stats = engine
         .index_corpus(&docs, provider)
         .await
         .map_err(|e| e.to_string())?;
-    drop(guard);
 
     tracing::info!(
         target: "atlas::memory_indexer",
@@ -846,12 +952,7 @@ async fn index_one(
 /// in two or more repositories are promoted to `~/.atlas/memory`
 /// (`atlas_memory::global`). Idempotent, so running it on every open and after
 /// every storing extraction is safe.
-async fn compact_one(registry: &MemoryRegistry, cwd: &str) -> Result<(), String> {
-    // Get-only for the same reason as `index_one`: don't resurrect a closed
-    // project. Its promotion runs again next open.
-    if registry.open_engine(cwd).is_none() {
-        return Ok(());
-    }
+async fn compact_one(cwd: &str) -> Result<(), String> {
     let cwd = cwd.to_string();
     let promoted = tokio::task::spawn_blocking(move || -> Result<usize, String> {
         let store = super::shared_memory::store_for(&cwd)?;
@@ -942,7 +1043,7 @@ async fn queue_catch_up(app: &AppHandle, registry: &MemoryRegistry, cwd: &str, n
     .await
     .unwrap_or_default();
     for writer in lost {
-        registry.send_or_remember(Job::CatchUpExtraction {
+        registry.queue.send(Job::CatchUpExtraction {
             cwd: cwd.to_string(),
             writer,
         });
@@ -1044,16 +1145,13 @@ pub(crate) async fn indexed_vectors(
     let Some(engine) = registry.open_engine(cwd) else {
         return Default::default();
     };
-    let Ok(guard) = engine.try_read() else {
-        return Default::default();
-    };
-    if !guard.index_params_match(provider) {
+    if !engine.index_params_match(provider) {
         return std::collections::HashMap::new();
     }
     docs.iter()
         .filter_map(|d| {
             let c = to_corpus_doc(d);
-            guard
+            engine
                 .cached_vector(&c.id, &c.content_hash)
                 .map(|v| (c.id, v))
         })
@@ -1083,6 +1181,28 @@ impl ModelEmbedder {
 
 impl atlas_memory::record::Embedder for ModelEmbedder {
     fn embed(&self, text: &str) -> Option<atlas_memory::record::Embedding> {
+        self.embed_with(|e| e.embed_one(text))
+    }
+
+    fn embed_query(&self, text: &str) -> Option<atlas_memory::record::Embedding> {
+        self.embed_with(|e| e.embed_query(text))
+    }
+
+    /// The loaded model's id: what the record's vector cache is keyed by.
+    /// `None` until the model is loaded, so a backfill waits for it.
+    fn model_id(&self) -> Option<String> {
+        let registry = self.app.try_state::<Arc<MemoryRegistry>>()?;
+        registry
+            .loaded_provider()
+            .map(|p| p.provider_name().to_string())
+    }
+}
+
+impl ModelEmbedder {
+    fn embed_with(
+        &self,
+        embed: impl FnOnce(&atlas_embed::Embedder) -> anyhow::Result<Vec<f32>>,
+    ) -> Option<atlas_memory::record::Embedding> {
         use std::sync::atomic::Ordering;
         let registry = self.app.try_state::<Arc<MemoryRegistry>>()?;
         let Some(provider) = registry.loaded_provider() else {
@@ -1097,20 +1217,11 @@ impl atlas_memory::record::Embedder for ModelEmbedder {
             }
             return None;
         };
-        let vector = provider.embedder().embed_one(text).ok()?;
+        let vector = embed(&provider.embedder()).ok()?;
         Some(atlas_memory::record::Embedding {
             model: provider.provider_name().to_string(),
             vector,
         })
-    }
-
-    /// The loaded model's id: what the record's vector cache is keyed by.
-    /// `None` until the model is loaded, so a backfill waits for it.
-    fn model_id(&self) -> Option<String> {
-        let registry = self.app.try_state::<Arc<MemoryRegistry>>()?;
-        registry
-            .loaded_provider()
-            .map(|p| p.provider_name().to_string())
     }
 }
 
@@ -1132,11 +1243,15 @@ async fn load_provider(app: &AppHandle) -> Option<Arc<MiniLmProvider>> {
     // model switch (and rebuild the index).
     let model_id = super::models::selected_embedding_id(app);
     // Embedder::load is blocking candle work — keep it off the async runtime.
-    let embedder = tokio::task::spawn_blocking(move || atlas_embed::Embedder::load(&dir))
-        .await
-        .ok()?
-        .map_err(|e| tracing::warn!(target: "atlas::memory_indexer", "embedder load failed: {e}"))
-        .ok()?;
+    let id = model_id.clone();
+    let embedder = tokio::task::spawn_blocking(move || {
+        super::models::ensure_spec(&dir, &id);
+        atlas_embed::Embedder::load(&dir)
+    })
+    .await
+    .ok()?
+    .map_err(|e| tracing::warn!(target: "atlas::memory_indexer", "embedder load failed: {e}"))
+    .ok()?;
     Some(Arc::new(MiniLmProvider::new(Arc::new(embedder), model_id)))
 }
 
@@ -1208,16 +1323,30 @@ mod tests {
         registry.enqueue_index("/proj/a");
         registry.enqueue_index("/proj/b"); // queue full
         assert!(matches!(job_rx.try_recv(), Ok(Job::IndexCorpus { cwd }) if cwd == "/proj/a"));
-        let retried: Vec<String> = registry
-            .take_overflow()
-            .into_iter()
-            .filter_map(|j| match j {
-                Job::IndexCorpus { cwd } => Some(cwd),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(retried, ["/proj/b"]);
-        assert!(registry.take_overflow().is_empty(), "taken once");
+        registry.queue.retry_overflow();
+        assert!(matches!(job_rx.try_recv(), Ok(Job::IndexCorpus { cwd }) if cwd == "/proj/b"));
+        registry.queue.retry_overflow();
+        assert!(job_rx.try_recv().is_err(), "retried once");
+    }
+
+    /// Every finished turn and file change asks for an index pass. One waiting
+    /// pass covers them all; one that has started does not, since the change
+    /// may have come after it read the corpus.
+    #[test]
+    fn index_passes_waiting_for_the_same_project_are_one() {
+        let (job_tx, mut job_rx) = mpsc::channel::<Job>(8);
+        let registry = MemoryRegistry::with_window(job_tx, Duration::from_millis(50));
+        for _ in 0..5 {
+            registry.enqueue_index("/proj/a");
+        }
+        registry.enqueue_index("/proj/b");
+        assert!(matches!(job_rx.try_recv(), Ok(Job::IndexCorpus { cwd }) if cwd == "/proj/a"));
+        assert!(matches!(job_rx.try_recv(), Ok(Job::IndexCorpus { cwd }) if cwd == "/proj/b"));
+        assert!(job_rx.try_recv().is_err());
+
+        registry.queue.index_started("/proj/a");
+        registry.enqueue_index("/proj/a");
+        assert!(matches!(job_rx.try_recv(), Ok(Job::IndexCorpus { cwd }) if cwd == "/proj/a"));
     }
 
     /// An extraction job that doesn't fit is dropped with a warning: its
@@ -1237,10 +1366,10 @@ mod tests {
                 writer,
             })
             .unwrap();
-        assert!(registry.take_overflow().is_empty());
+        assert!(registry.queue.overflow.lock().is_empty());
     }
 
-    /// A slow extraction (a gateway call can take 60 s) must not hold up the
+    /// A slow extraction (a model call can take 60 s) must not hold up the
     /// index pass queued behind it.
     #[tokio::test]
     async fn extraction_does_not_hold_up_indexing() {
@@ -1277,6 +1406,32 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// Documents indexed by their words alone, and memories without a vector,
+    /// are embedded as soon as there is a model for them.
+    #[test]
+    fn a_new_model_reindexes_every_open_project() {
+        let (job_tx, mut job_rx) = mpsc::channel::<Job>(16);
+        let registry = MemoryRegistry::with_window(job_tx, Duration::from_millis(50));
+        let root = tmp_root("model");
+        let cwd = root.to_string_lossy().to_string();
+        let _ = registry.engine_for(&format!("{cwd}/"));
+        assert!(
+            registry.open_engine(&cwd).is_some(),
+            "one engine per folder"
+        );
+        while job_rx.try_recv().is_ok() {}
+        registry.queue.index_started(&cwd);
+
+        registry.model_changed();
+        assert!(matches!(job_rx.try_recv(), Ok(Job::IndexCorpus { cwd: c }) if c == cwd));
+        assert!(matches!(job_rx.try_recv(), Ok(Job::Health { cwd: c }) if c == cwd));
+        assert!(
+            !super::super::agent_memory::claude_memory_dir(&cwd).exists(),
+            "opening a project leaves Claude's own folder alone"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     /// N rapid FS signals collapse into exactly ONE `IndexCorpus` job.
     #[tokio::test]
     async fn debounce_coalesces_burst_into_one_job() {
@@ -1284,7 +1439,12 @@ mod tests {
         let (job_tx, mut job_rx) = mpsc::channel::<Job>(16);
         let window = Duration::from_millis(80);
 
-        let handle = tokio::spawn(debounce_loop(sig_rx, job_tx, "/proj/a".to_string(), window));
+        let handle = tokio::spawn(debounce_loop(
+            sig_rx,
+            Arc::new(JobQueue::new(job_tx)),
+            "/proj/a".to_string(),
+            window,
+        ));
 
         // Fire a burst well within the window.
         for _ in 0..20 {
@@ -1387,8 +1547,8 @@ mod tests {
         assert!(!Arc::ptr_eq(&engine_a, &engine_b));
 
         // Each engine's memory dir is under its own cwd, never the other's.
-        let dir_a = engine_a.read().await.memory_dir().to_path_buf();
-        let dir_b = engine_b.read().await.memory_dir().to_path_buf();
+        let dir_a = engine_a.memory_dir().to_path_buf();
+        let dir_b = engine_b.memory_dir().to_path_buf();
         assert!(
             dir_a.starts_with(&root_a),
             "A dir {dir_a:?} not under {root_a:?}"

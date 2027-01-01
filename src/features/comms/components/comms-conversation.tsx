@@ -28,6 +28,7 @@ import {
 import type { ChatCall, ChatConversation } from "../types";
 import { useWindowEvent } from "@/lib/window-events";
 import { isWindowFocused, onWindowFocusChange } from "@/lib/window-focus";
+import { useServerFeature } from "@/features/auth/lib/server-features";
 
 type Item =
   | {
@@ -51,6 +52,8 @@ export const CommsConversation = memo(function CommsConversation({
   showBack?: boolean;
 }) {
   const me = useCommsStore((s) => s.me);
+  const hasCalls = useServerFeature("calls");
+  const hasSpaces = useServerFeature("spaces");
   const memberList = useCommsStore((s) => s.members);
   const online = useCommsStore((s) => s.online);
   const messages = useCommsStore((s) => s.messages[conv.id]) ?? EMPTY_MESSAGES;
@@ -339,8 +342,8 @@ export const CommsConversation = memo(function CommsConversation({
         }
         callSlot={
           <>
-            <CallMenu convId={conv.id} mode="audio" />
-            <CallMenu convId={conv.id} mode="video" />
+            {hasCalls && <CallMenu convId={conv.id} mode="audio" />}
+            {hasCalls && <CallMenu convId={conv.id} mode="video" />}
           </>
         }
         renameMenu={
@@ -351,7 +354,7 @@ export const CommsConversation = memo(function CommsConversation({
       <ConversationTabsView
         active={subTab}
         onSelect={(tab) => actions.setConvTab(conv.id, tab)}
-        onOpenSpace={() => openSpaceTab(conv.id, title)}
+        onOpenSpace={hasSpaces ? () => openSpaceTab(conv.id, title) : undefined}
       />
 
       {subTab === "drafts" && <DraftsTab conv={conv} />}

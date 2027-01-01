@@ -13,16 +13,16 @@ vi.mock("@tauri-apps/api/event", () => import("@/test/tauri-event"));
 
 import { uninstalledBetween } from "./removed-agents";
 
-function entry(id: string, installed: boolean, kind = "external"): AgentCatalogEntry {
-  return { id, agentType: id, installed, kind } as AgentCatalogEntry;
+function entry(id: string, installed: boolean): AgentCatalogEntry {
+  return { id, agentType: id, installed, enabled: true } as AgentCatalogEntry;
 }
 
 describe("uninstalledBetween", () => {
   it("names an external that was installed and no longer is", () => {
     expect(
       uninstalledBetween(
-        [entry("atlas-agent", true, "native"), entry("claude-acp", true), entry("codex-acp", true)],
-        [entry("atlas-agent", true, "native"), entry("codex-acp", true)],
+        [entry("claude-acp", true), entry("codex-acp", true)],
+        [entry("codex-acp", true)],
       ),
     ).toEqual(["claude-acp"]);
   });
@@ -45,9 +45,6 @@ describe("uninstalledBetween", () => {
   });
 
   it("never reads the first hydrate as a mass uninstall", () => {
-    // Pre-hydration the catalog is empty; the native agent alone is not a
-    // removal either.
-    expect(uninstalledBetween([], [entry("atlas-agent", true, "native")])).toEqual([]);
-    expect(uninstalledBetween([entry("atlas-agent", true, "native")], [])).toEqual([]);
+    expect(uninstalledBetween([], [entry("claude-acp", true)])).toEqual([]);
   });
 });

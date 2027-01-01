@@ -16,6 +16,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { auth } from "@/features/auth/lib/auth-api";
 import { useAuthStore } from "@/features/auth/stores/auth-store";
 import { useOrgStore } from "../stores/org-store";
+import { serverUrlOf } from "../types";
+import { isOnServer, remoteIdHere } from "./org-server";
 import { confirmCloseFileTabs, dirtyFileTabs } from "@/features/editor/lib/dirty-close";
 import {
   busySessions,
@@ -85,6 +87,30 @@ export async function switchOrg(id: string): Promise<void> {
   orgActions.setSwitching(true);
   const startedAt = Date.now();
 
+  // The organisation is another account's: use that account first. Before
+  // anything is torn down, so that one no longer signed in leaves everything
+  // as it was. Chat is told what is coming before the socket moves.
+  const { server, accounts } = useAuthStore.getState();
+  const elsewhere = server
+    ? !isOnServer(target, server)
+    : accounts?.some((a) => a.server.url === serverUrlOf(target));
+  if (target.remoteId && elsewhere) {
+    commsActions().beginSwitch(target.remoteId);
+    try {
+      const next = await auth.switchAccount(serverUrlOf(target));
+      useAuthStore.getState().actions.setSnapshot(next);
+    } catch (e) {
+      toast.error(typeof e === "string" ? e : "Couldn't switch accounts.");
+      commsActions().beginSwitch(
+        remoteIdHere(organisations.find((o) => o.id === activeOrganisationId)),
+      );
+      commsActions().endSwitch();
+      orgActions.setSwitching(false);
+      switchingOrg = false;
+      return;
+    }
+  }
+
   try {
     // 0) The switch is going ahead (not before the prompt above: a declined
     //    switch pushes nothing, and the boot push is then still owed). This
@@ -139,7 +165,7 @@ export async function switchOrg(id: string): Promise<void> {
     //    `auth_set_active_org` triggers the auth broadcast, and Rust re-points
     //    the socket from there — so every other path that changes the active
     //    org is correct for free.
-    const incomingRemoteId = target.remoteId ?? null;
+    const incomingRemoteId = remoteIdHere(target);
     commsActions().beginSwitch(incomingRemoteId);
     await invoke("comms_disconnect").catch(() => {});
 
@@ -247,9 +273,10 @@ export async function deleteOrgAndData(id: string): Promise<boolean> {
   // anyway"). A non-admin who stays a member on the server may see it return on
   // the next sync; that is the accepted tradeoff. Only signed-in, only if the
   // org was ever linked.
-  if (target?.remoteId && useAuthStore.getState().snapshot.status === "signed-in") {
+  const deletable = remoteIdHere(target);
+  if (deletable && useAuthStore.getState().snapshot.status === "signed-in") {
     try {
-      await auth.deleteOrg(target.remoteId);
+      await auth.deleteOrg(deletable);
     } catch (e) {
       toast.error(typeof e === "string" ? e : "Couldn't delete on the server.");
     }
@@ -288,12 +315,13 @@ export async function deleteOrgAndData(id: string): Promise<boolean> {
 export async function leaveOrgAndData(id: string): Promise<boolean> {
   const target = useOrgStore.getState().organisations.find((o) => o.id === id);
   if (!target?.remoteId) throw "This organization isn't synced, so there's nothing to leave.";
+  if (!remoteIdHere(target)) throw "Switch to the account it belongs to, then leave it.";
 
   const others = useOrgStore.getState().organisations.filter((o) => o.id !== id);
   if (useOrgStore.getState().activeOrganisationId === id && others.length > 0) {
     // Prefer another synced org: the user is signed in and was just working
     // with a team, so a team is the less surprising place to land.
-    const next = others.find((o) => o.syncEnabled && o.remoteId) ?? others[0];
+    const next = others.find((o) => o.syncEnabled && remoteIdHere(o)) ?? others[0];
     await switchOrg(next.id);
     if (useOrgStore.getState().activeOrganisationId === id) return false;
   }

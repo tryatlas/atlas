@@ -89,7 +89,9 @@ export function PlanReviewView({
                       variant="outline"
                       size="lg"
                       onClick={() => onSelect(bypassOptionId, "bypassPermissions")}
-                      className="h-auto min-h-9 w-full justify-start whitespace-normal text-left"
+                      // `h-auto!`: the size's fixed height would otherwise win and
+                      // the second line would sit over whatever follows (issue 739).
+                      className="h-auto! min-h-9 w-full justify-start whitespace-normal text-left"
                     >
                       <Icon icon={AlertTriangle} size="md" className="text-error" />
                       <span className="min-w-0 flex-1 py-2">

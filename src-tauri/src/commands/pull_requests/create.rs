@@ -77,6 +77,7 @@ pub async fn pr_create(
     input: PrCreateInput,
     session_id: Option<String>,
     host: tauri::State<'_, std::sync::Arc<crate::commands::agent_host::AgentHost>>,
+    app: tauri::AppHandle,
 ) -> Result<PrCreated, PrError> {
     let cwd = super::checkout(&path)?.to_string();
     let title = input.title.trim();
@@ -111,6 +112,11 @@ pub async fn pr_create(
             input.draft,
         );
     }
+    crate::telemetry::track(
+        &app,
+        "pull_request_created",
+        serde_json::json!({ "draft": input.draft }),
+    );
     Ok(created)
 }
 

@@ -15,7 +15,6 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 import type { SessionKey, SessionModeInfo, SessionSnapshot } from "@/types/agents";
-import { NATIVE_AGENT_ID } from "@/types/agent";
 import { useChatStore } from "../stores/chat-store";
 import { loadLastModePref, saveLastModePref } from "./last-mode-pref";
 import { applyModeOnResume, holdUnrestoredMode, resolveEffectiveMode } from "./resume-mode";
@@ -181,7 +180,7 @@ describe("applyModeOnResume: issue 317, resume after a restart", () => {
   function restartedTabResuming(agentType: "codex" | "claude-code") {
     // A restart keeps no tab state, only the saved pick.
     useChatStore.setState({ sessions: {} });
-    useChatStore.getState().actions.createSession(TAB, NATIVE_AGENT_ID);
+    useChatStore.getState().actions.createSession(TAB, "opencode");
     useChatStore.getState().actions.setSessionAgentType(TAB, agentType);
   }
 
@@ -414,7 +413,7 @@ describe("applyModeOnResume: a dropped pick stays the tab's own", () => {
 
   it("holds sends when the snapshot never arrived to apply the pick", () => {
     saveLastModePref("codex", "read-only");
-    useChatStore.getState().actions.createSession(TAB, NATIVE_AGENT_ID);
+    useChatStore.getState().actions.createSession(TAB, "opencode");
     useChatStore.getState().actions.setSessionAgentType(TAB, "codex");
 
     holdUnrestoredMode(TAB);

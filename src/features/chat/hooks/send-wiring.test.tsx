@@ -17,7 +17,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { tauri } from "@/test/tauri-fake";
 import { pluginIdForAgent } from "@/types/agent";
-import { grantLocksComposer, useAiGrantStore, useNoAiGrant } from "../stores/ai-grant-store";
 import { useChatStore } from "../stores/chat-store";
 import { useRcStore } from "../stores/rc-store";
 import { createChatPanelHandlers, type ChatSendHandler } from "../lib/chat-panel-handlers";
@@ -44,11 +43,10 @@ let bind: { [K in keyof BindControl]: ReturnType<typeof vi.fn<() => void>> };
 /** The send half of `ChatPanel`, with nothing rendered. */
 function usePanelSend() {
   const live = useChatStore((s) => s.sessions[TAB]);
-  const grantHold = grantLocksComposer(useNoAiGrant(), live?.agentType ?? "", false);
   const bindControlRef = useRef<BindControl | null>(bind);
   const handleSendRef = useRef<ChatSendHandler | null>(null);
   const handleStopRef = useRef<(() => void) | null>(null);
-  useQueueDrain({ tabId: TAB, session: live, grantHold, bindControlRef });
+  useQueueDrain({ tabId: TAB, session: live, bindControlRef });
   useChatPanelEvents(TAB, handleSendRef, handleStopRef);
   const handlers = createChatPanelHandlers({ tabId: TAB, bindControlRef, setBindEpoch: () => {} });
   handleSendRef.current = handlers.handleSend;
@@ -73,7 +71,6 @@ beforeEach(() => {
     activeSessionId: null,
   });
   store().actions.createSession(TAB, "claude-code");
-  useAiGrantStore.setState({ entitlement: null });
   useRcStore.setState({ bySession: {} });
   bind = { retry: vi.fn(), abandon: vi.fn(), kick: vi.fn(), warm: vi.fn() };
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -133,14 +130,6 @@ describe("the drain hook", () => {
       });
     });
     await waitFor(() => expect(pauses()).toEqual([false, true, false]));
-
-    act(() => {
-      useChatStore.setState((s) => {
-        s.sessions[TAB].agentType = "atlas-agent";
-      });
-      useAiGrantStore.setState({ entitlement: { state: "noGrant" } as never });
-    });
-    await waitFor(() => expect(pauses()).toEqual([false, true, false, true]));
   });
 
   it("starts a fresh watch per mount: a remounted panel reads as a bind, and drains", async () => {
@@ -292,31 +281,17 @@ describe("the composer's gates", () => {
     expect(sessionSend.state(TAB).session?.unrestoredModeId).toBe("plan");
   });
 
-  it("lock for the grant only on the gateway agent, and never while a turn runs", async () => {
-    bindTab();
-    const { result, rerender } = gates();
-    // After the composer's own probe has answered (nothing, here).
-    await settle();
-    const noGrant = () =>
-      act(() => useAiGrantStore.setState({ entitlement: { state: "noGrant" } as never }));
-
-    noGrant();
-    // Another agent runs on the user's own credentials: no lock.
-    expect(result.current.disabled).toBe(false);
-    expect(sessionSend.state(TAB).grantHold).toBe(false);
-
+  it("lock a tab with no agent, and unlock it once it is on one", async () => {
     act(() =>
       useChatStore.setState((s) => {
-        s.sessions[TAB].agentType = "atlas-agent";
+        s.sessions[TAB].agentType = "none";
       }),
     );
+    const { result } = gates();
     await settle();
-    noGrant();
     expect(result.current.disabled).toBe(true);
-    expect(sessionSend.state(TAB).grantHold).toBe(true);
-    // The lock waits for the turn; the hold on the queue does not.
-    rerender({ running: true });
+
+    act(() => store().actions.switchChatAgent(TAB, "claude-code"));
     expect(result.current.disabled).toBe(false);
-    expect(sessionSend.state(TAB).grantHold).toBe(true);
   });
 });

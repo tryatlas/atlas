@@ -125,7 +125,7 @@ function fakeAgents() {
 
 let fake: ReturnType<typeof fakeAgents>["fake"];
 let send: SessionSend;
-let ambient: Pick<SendState, "grantHold" | "remoteDriving">;
+let ambient: Pick<SendState, "remoteDriving">;
 let rebind: ReturnType<typeof vi.fn<(tabId: string) => Promise<RebindOutcome>>>;
 /** What composing a prompt does; a test that holds it replaces it. */
 let compose: (content: string) => Promise<WirePrompt>;
@@ -137,7 +137,6 @@ let drain: ReturnType<SessionSend["watch"]>;
 const tick = (watch = drain) =>
   watch.tick({
     session: session(),
-    grantHold: ambient.grantHold,
   });
 /** A store change the panel would re-render for, then its tick. */
 async function change(mutate: () => void) {
@@ -165,7 +164,7 @@ beforeEach(() => {
   store().actions.createSession(TAB, "claude-code");
   const made = fakeAgents();
   fake = made.fake;
-  ambient = { grantHold: false, remoteDriving: false };
+  ambient = { remoteDriving: false };
   rebind = vi.fn(async (): Promise<RebindOutcome> => ({ ok: true }));
   compose = async (content) => ({ prompt: content, resourceLinks: [], pastedTexts: [] });
   forgetAgent = vi.fn();
@@ -450,25 +449,13 @@ describe("the gates", () => {
     expect(fake.calls("send")).toEqual([]);
   });
 
-  it("no AI grant: an idle send queues, a mid-turn one goes, and the queue waits out the turn's end", async () => {
-    ambient.grantHold = true;
+  it("no agent installed: a send from outside the composer waits, and starts nothing", async () => {
+    setSession({ agentType: "none", acpAgentId: undefined, acpSessionId: undefined });
     tick();
     await send.send(TAB, text("chip"));
     await settle();
     expect(strip()).toEqual(["chip"]);
-    expect(fake.paused).toBe(true);
-
-    await change(() => setSession({ status: "running" }));
-    await send.send(TAB, text("answer"));
-    expect(fake.calls("send").map((c) => c[1])).toEqual(["answer"]);
-
-    await change(() => fake.turnEnds());
-    expect(fake.started).toEqual(["answer"]);
-
-    // A Refresh finds a grant: the hold's falling edge is the release.
-    ambient.grantHold = false;
-    await change(() => {});
-    expect(fake.started).toEqual(["answer", "chip"]);
+    expect(fake.calls("send")).toEqual([]);
   });
 
   it("a remote driver: the window hands its items over but does not ask for the drain", async () => {

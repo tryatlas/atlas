@@ -5,8 +5,7 @@
 //!
 //! **A tenant supplies** ([`Tenant`]): its name and path, its handler (tools
 //! and instructions), which connections it is for ([`Audience`]), its own
-//! admission rule — the setting that turns it on ([`Admit`]) — and, if some
-//! of its tools reach another person, which ask first ([`OutwardCalls`]).
+//! admission rule — the setting that turns it on ([`Admit`]).
 //!
 //! **The host owns**:
 //! - **the listener** ([`ToolServer`]): one per app, bound to `127.0.0.1` on
@@ -40,7 +39,7 @@ pub use host::{ToolServer, ToolServerHost};
 #[allow(unused_imports)]
 pub use offers::{bridge_until_session_ends, SessionOffers, BRIDGE_ARG, BRIDGE_REAP_INTERVAL};
 #[allow(unused_imports)]
-pub use tenant::{Admit, Audience, OfferDecision, OutwardCalls, Tenant};
+pub use tenant::{Admit, Audience, OfferDecision, Tenant};
 #[allow(unused_imports)]
 pub use tokens::{Grant, SessionTokens};
 

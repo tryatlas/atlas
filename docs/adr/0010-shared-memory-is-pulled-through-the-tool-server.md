@@ -1,6 +1,6 @@
 # ADR-0010: Shared memory reaches an agent only through the memory tool server
 
-**Status:** Accepted (2026-09-21). Branch `feat/shared-memory-unification`, after spec #77's thirteen tickets landed. Amended by ADR-0020: an ACP agent gets the server through the stdio bridge whatever it advertises; only the in-process native agent gets it over HTTP. ADR-0019 is the bridge itself. Three tools were added after the table below: `memory_history`, `memory_why` and `memory_feedback`; `CONTEXT.md` lists the current set. Amended 2026-12-06: `memory_changes` takes an optional `wait_seconds` (at most 30) and returns as soon as another session writes, and every other tool result carries `changedSince` when other sessions wrote after this session's last look (see "Waiting for another session" below).
+**Status:** Accepted (2026-09-21). Branch `feat/shared-memory-unification`, after spec #77's thirteen tickets landed. Amended by ADR-0020: an ACP agent gets the server through the stdio bridge whatever it advertises; only the in-process native agent gets it over HTTP. ADR-0019 is the bridge itself. Three tools were added after the table below: `memory_history`, `memory_why` and `memory_feedback`; `CONTEXT.md` lists the current set. Amended 2026-12-06: `memory_changes` takes an optional `wait_seconds` (at most 30) and returns as soon as another session writes, and every other tool result carries `changedSince` when other sessions wrote after this session's last look (see "Waiting for another session" below). Amended 2026-12-27: Atlas also tells an agent, outside the server's own instructions, to use the tools (see "Telling every agent to pull" below); no memory content is pushed.
 
 **For agents:** this supersedes the "Push" row of `docs/archive/shared-memory-system.md (deleted; last in git at 9459428b)` § "Outcome in one page" and rounds 2–3 decisions Q14, Q4 (reopened) and Q15 there. Nothing is prepended to a prompt any more. If a regression is traced to memory not reaching an agent, look at the tool server (`src-tauri/src/commands/memory_server/`) and its instructions, not at `agents_send`.
 
@@ -56,3 +56,24 @@ Pull-only has a cost the agent study measured: two sessions started together eac
 
 With these, the same 10 runs succeeded in 9. It is still pull: an agent that never calls again is not reached. A push was not chosen because the stdio bridge does not forward server-initiated messages (ADR-0019) and the agents in use do not show them to their model. Polling costs one indexed query per waiting session every 250 ms; a per-scope notify is the alternative if that ever matters.
 
+## Telling every agent to pull (amendment, 2026-12-27)
+
+"The server's `instructions` carry the protocol" holds only for an agent that acts on a server's instructions, and Codex does not. An ordinary task that never mentions memory, with one correction from the user in it, run three times per agent against a stand-in server:
+
+| what the agent was told | Claude Code | OpenCode | Codex |
+|---|---|---|---|
+| instructions as they were: read / saved the correction | 0/4, 4/4 | 2/3, 3/3 | 0/3, 0/3 |
+| instructions opening with the routine | 3/3, 3/3 | 3/3, 3/3 | 0/3, 0/3 |
+| the routine as a system prompt as well | 3/3, 3/3 | takes none | 3/3, 3/3 |
+
+So the routine (when to read, when to save: `memory_server::GUIDANCE`, about 90 words) opens the instructions, and goes a second way with every session that is offered the server:
+
+- **An agent that advertises ACP's `sessionCapabilities.systemPrompt`** gets it there, in `append` mode, on `session/new` and again on every load and resume.
+- **An agent that does not, but takes embedded context,** gets it once, as a resource behind the first message of a new session. A slash command goes without it, and a message that fails leaves it for the next. It is added in the connection (`atlas-agent-servers`), below the thread, so Atlas's transcript, titles, capture and extraction hold only what the user typed; `without_note` takes it off when an agent plays the conversation back. The agent's own history does keep it: opened in that agent's own interface, the first message shows the note.
+- **Any other agent** has the server's instructions alone.
+
+This is decided by what the agent advertises, never by which agent it is (ADR-0002).
+
+It is not the push this record removed. That one put memory *content* in front of the user's words on every send, guessed what a turn needed, and paid retrieval each time. This is a fixed text with no memory in it, sent once, behind the user's words. Attaching the briefing itself was tried and worked no better than the routine (3 of 3 either way), so the briefing stays pulled.
+
+An agent that ignores all of it still gets no memory. The Memory panel's Activity tab now shows it: per agent, how many sessions read memory and how much each saved, since Atlas started.

@@ -16,6 +16,8 @@ import {
   currentRepoPath,
   openPullRequestListTab,
 } from "@/features/pull-requests/lib/open-pull-request-list-tab";
+import { useAuthStore } from "@/features/auth/stores/auth-store";
+import { tabOnServer } from "./server-tabs";
 
 /**
  * What a split column can open: the `+` menu and the "Open a surface" launcher
@@ -65,6 +67,12 @@ export const SURFACES: readonly Surface[] = LAUNCHER_ENTRIES.map(({ type, label,
   icon: SURFACE_ICONS[type],
   key,
 }));
+
+/** The rows the signed-in server has something behind. */
+export function useSurfaces(): readonly Surface[] {
+  const server = useAuthStore((s) => s.server);
+  return SURFACES.filter((s) => tabOnServer(s.type, server));
+}
 
 /** Open `surface` as a new tab in split column `groupId`. */
 export function openSurface(surface: Surface, groupId: string): void {
@@ -120,5 +128,6 @@ export function surfaceForKey(e: {
 }): Surface | null {
   if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return null;
   const key = e.key.toLowerCase();
-  return SURFACES.find((s) => s.key.toLowerCase() === key) ?? null;
+  const surface = SURFACES.find((s) => s.key.toLowerCase() === key);
+  return surface && tabOnServer(surface.type, useAuthStore.getState().server) ? surface : null;
 }

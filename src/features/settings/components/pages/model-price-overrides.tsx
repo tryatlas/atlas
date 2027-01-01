@@ -39,10 +39,7 @@ export function ModelPriceOverridesSection() {
   return (
     <SettingsSection title="Cost estimates">
       <SettingsGroup>
-        <SettingsRow
-          setting="modelPriceOverrides"
-          status="Atlas Agent turns are billed against your account cap. An override changes only the estimate shown for them."
-        >
+        <SettingsRow setting="modelPriceOverrides">
           <fieldset disabled={scoped.globalOnly} className="flex min-w-0 flex-col gap-4">
             {Object.entries(scoped.value).map(([id, price]) => (
               <div key={id} className="flex items-center gap-2">

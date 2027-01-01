@@ -125,7 +125,13 @@ pub fn org_agent_send(app: AppHandle, frame: serde_json::Value) -> Result<bool, 
     if !ok {
         return Err(err("bad_request", "A frame needs a `t`."));
     }
-    Ok(manager(&app)?.send(frame.to_string()))
+    let sent = manager(&app)?.send(frame.to_string());
+    // A question, counted once: an unsent frame stays in the renderer's outbox
+    // and comes back through here, and every other frame is bookkeeping.
+    if sent && frame.get("t").and_then(|t| t.as_str()) == Some("ask.send") {
+        crate::telemetry::track(&app, "org_agent_message_sent", serde_json::json!({}));
+    }
+    Ok(sent)
 }
 
 /// Dial again now (Atlas switched back on, or the socket looks stale).

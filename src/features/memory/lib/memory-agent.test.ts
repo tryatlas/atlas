@@ -47,13 +47,13 @@ describe("pluginIdForSource", () => {
     }
   });
 
-  it("falls back to the native agent for a missing source", () => {
+  it("names no agent for a missing source", () => {
     for (const bad of [null, undefined, ""]) {
-      expect(pluginIdForSource(bad)).toBe("atlas-agent");
+      expect(pluginIdForSource(bad)).toBe("none");
     }
   });
 
-  it("leaves the native agent alone", () => {
+  it("keeps the retired agent's id on old records", () => {
     expect(pluginIdForSource("atlas-agent")).toBe("atlas-agent");
   });
 });

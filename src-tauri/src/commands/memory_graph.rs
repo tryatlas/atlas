@@ -16,9 +16,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use atlas_embed::{BruteForce, Embedder};
-use atlas_memory::CorpusDoc;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use super::agent_memory::{collect_corpus, MemoryDoc};
 use super::memory_indexer::{indexed_vectors, to_corpus_doc, MemoryRegistry};
@@ -88,6 +87,9 @@ pub async fn memory_embed_download(app: AppHandle) -> Result<(), String> {
             "atlas:memory-embed:progress",
         )
         .await;
+        if result.is_ok() {
+            app.state::<Arc<MemoryRegistry>>().model_changed();
+        }
         let _ = app.emit(
             "atlas:memory-embed:done",
             DownloadDone {
@@ -150,12 +152,8 @@ pub async fn memory_index_build(
         return Err("model-not-downloaded".into());
     }
 
-    // Exclude the codebase index (source "codebase") — the memory graph is about
-    // sessions / preferences / notes, not source files (a dedicated Code Graph was
-    // intentionally dropped). Folding the whole codebase in (added in 0.1.18)
-    // ballooned this corpus from dozens of docs to hundreds, making "Indexing
-    // memory…" crawl on the CPU embedder. The codebase still feeds the
-    // `memory_retrieve` HNSW path, which genuinely needs it.
+    // Indexes from before ADR-0021 may still hold source files (source
+    // "codebase"); the memory graph is about sessions, preferences and notes.
     let docs: Vec<MemoryDoc> = collect_corpus(&project_path)
         .await
         .into_iter()
@@ -179,47 +177,33 @@ pub async fn memory_index_build(
     let embedder = provider.embedder();
 
     // Reuse what the retrieval index already holds for unchanged docs; only the
-    // rest is embedded below, and handed back to the index afterwards.
+    // rest is embedded below.
     let cached = indexed_vectors(&registry, &provider, &project_path, &docs).await;
 
-    let (graph, fresh) =
+    let (graph, embedded_any) =
         tokio::task::spawn_blocking(move || build_graph_blocking(embedder, docs, cached))
             .await
             .map_err(|e| format!("index task: {e}"))??;
 
-    if !fresh.is_empty() {
-        let Some(engine) = registry.open_engine(&project_path) else {
-            return Ok(graph);
-        };
-        let Ok(mut guard) = engine.try_write() else {
-            return Ok(graph);
-        };
-        // A model switch since the lookup leaves this batch in the old space;
-        // the indexer re-embeds everything after its reset instead.
-        if guard.index_params_match(&provider) {
-            if let Err(e) = guard.add_embedded(&fresh) {
-                tracing::warn!(target: "atlas::memory", "graph vectors not kept in the index: {e}");
-            }
-        }
+    // The retrieval index lacks what had to be embedded here; its own pass
+    // embeds it for good.
+    if embedded_any {
+        registry.enqueue_index(&project_path);
     }
     Ok(graph)
 }
 
-/// Documents embedded on this run, with their vectors, for the caller to
-/// write back to the retrieval index.
-type FreshVectors = Vec<(CorpusDoc, Vec<f32>)>;
-
-/// The graph over `docs`, plus the `(doc, vector)` pairs it had to embed
-/// because `cached` (id → vector from the retrieval index) lacked them.
+/// The graph over `docs`, and whether it had to embed any of them because
+/// `cached` (id → vector from the retrieval index) lacked them.
 fn build_graph_blocking(
     embedder: Arc<Embedder>,
     docs: Vec<MemoryDoc>,
     cached: std::collections::HashMap<String, Vec<f32>>,
-) -> Result<(MemoryGraph, FreshVectors), String> {
+) -> Result<(MemoryGraph, bool), String> {
     use std::collections::HashMap;
 
     let mut vectors: Vec<Vec<f32>> = Vec::with_capacity(docs.len());
-    let mut fresh: Vec<(CorpusDoc, Vec<f32>)> = Vec::new();
+    let mut embedded_any = false;
     let mut dim = 0;
     for doc in &docs {
         if let Some(v) = cached.get(&doc.id) {
@@ -231,8 +215,8 @@ fn build_graph_blocking(
                 .embed_one(&corpus.text)
                 .map_err(|e| format!("embed: {e}"))?;
             dim = v.len();
-            vectors.push(v.clone());
-            fresh.push((corpus, v));
+            vectors.push(v);
+            embedded_any = true;
         }
     }
 
@@ -326,7 +310,7 @@ fn build_graph_blocking(
             nodes,
             edges,
         },
-        fresh,
+        embedded_any,
     ))
 }
 
@@ -375,21 +359,18 @@ pub async fn memory_index_query(
         .await
         .ok_or("model-not-downloaded")?;
     let embedder = provider.embedder();
-    let qv = tokio::task::spawn_blocking(move || embedder.embed_one(&q))
+    let qv = tokio::task::spawn_blocking(move || embedder.embed_query(&q))
         .await
         .map_err(|e| format!("query task: {e}"))?
         .map_err(|e| format!("embed query: {e}"))?;
 
     let engine = registry.inner().engine_for_async(&project_path).await?;
-    let guard = engine
-        .try_read()
-        .map_err(|_| "Memory index is being updated. Try again shortly.")?;
     // Vectors from another embedding model live in a different space; until the
     // indexer rebuilds, there is nothing comparable to rank.
-    if !guard.index_params_match(&provider) {
+    if !engine.index_params_match(&provider) {
         return Ok(vec![]);
     }
-    let hits = guard
+    let hits = engine
         .search_ids(&qv, k, &GRAPH_EXCLUDED_CORPORA)
         .map_err(|e| format!("query: {e}"))?;
     Ok(hits

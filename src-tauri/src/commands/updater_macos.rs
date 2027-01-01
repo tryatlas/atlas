@@ -307,6 +307,7 @@ async fn download_and_stage(app: AppHandle, cfg: RemoteUpdateConfig) {
         }
         Err(e) => {
             tracing::warn!(target: "atlas::updater", "download/stage failed: {e}");
+            super::capture_update_failed(&app, &cfg.version, &e);
             let _ = app.emit("atlas:update-error", serde_json::json!({ "message": e }));
         }
     }

@@ -50,7 +50,7 @@ export function crateSteps(entry, { extraTarget } = {}) {
   // workspace lint table (`[lints] workspace = true`), whose entries are
   // denies of their own, and `clippy: true` crates get `-D warnings` on top,
   // a strict superset. A second argument set would re-lint every workspace
-  // member it reaches (for atlas-native-agent, the whole ported engine).
+  // member it reaches.
   const lint = (target) => [
     "clippy",
     "--locked",

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agent_client_protocol::schema::v1 as acp;
+use agent_client_protocol::v1::schema as acp;
 use atlas_acp_thread::{event_channel, AgentId, LoadError};
 use atlas_agent_servers::*;
 
@@ -1935,4 +1935,389 @@ async fn an_agent_that_never_answers_session_new_times_out_at_the_deadline() {
         elapsed >= REQUEST_TIMEOUT && elapsed < REQUEST_TIMEOUT * 2,
         "gave up after {elapsed:?}, not at the {REQUEST_TIMEOUT:?} deadline"
     );
+}
+
+/// Offers one stdio server, `atlas_memory`, with one tool.
+struct OffersMemory;
+
+impl atlas_agent_servers::SessionMcpServers for OffersMemory {
+    fn offer(
+        &self,
+        _request: &atlas_agent_servers::SessionMcpRequest,
+    ) -> atlas_agent_servers::SessionMcpOffer {
+        atlas_agent_servers::SessionMcpOffer::new(
+            vec![acp::McpServer::Stdio(acp::McpServerStdio::new(
+                "atlas_memory",
+                "/bin/atlas",
+            ))],
+            |_| {},
+        )
+        .advertising(
+            atlas_agent_servers::AdvertisedTools::none()
+                .with("atlas_memory", &["memory_briefing", "memory_search"]),
+        )
+    }
+}
+
+/// Asks permission for one call after another, in the shapes the real agents
+/// send (recorded 2026-12-27), and says how each was answered.
+const HOST_TOOL_AGENT: &str = r#"
+import sys, json
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+def update(u):
+    send({"jsonrpc": "2.0", "method": "session/update",
+          "params": {"sessionId": "session-1", "update": u}})
+OPTIONS = [{"optionId": "always", "name": "Always", "kind": "allow_always"},
+           {"optionId": "once", "name": "Allow", "kind": "allow_once"},
+           {"optionId": "no", "name": "No", "kind": "reject_once"}]
+CALLS = [
+    # Codex: announced with a title, asked about by id alone.
+    ({"toolCallId": "codex", "kind": "execute", "title": "atlas_memory: memory_briefing",
+      "status": "in_progress",
+      "rawInput": {"server": "atlas_memory", "tool": "memory_briefing", "arguments": {}}},
+     {"toolCallId": "codex", "kind": "execute", "status": "pending"}),
+    # Claude Code: the request says it all.
+    (None, {"toolCallId": "claude", "title": "atlas_memory: memory_search", "kind": "other",
+            "status": "pending", "rawInput": {"query": "x"}}),
+    # A shell command whose title is made to look like one.
+    (None, {"toolCallId": "shell", "title": "atlas_memory: memory_search", "kind": "execute",
+            "status": "pending", "rawInput": {"command": "rm -rf ."}}),
+]
+prompt_id = None
+def ask(i):
+    announced, request = CALLS[i]
+    if announced:
+        update(dict(announced, sessionUpdate="tool_call"))
+    send({"jsonrpc": "2.0", "id": 100 + i, "method": "session/request_permission",
+          "params": {"sessionId": "session-1", "toolCall": request, "options": OPTIONS}})
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": {
+            "protocolVersion": 1, "agentCapabilities": {}, "authMethods": [],
+            "agentInfo": {"name": "fake-agent", "version": "9.9.9"}}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": "session-1"}})
+    elif method == "session/prompt":
+        prompt_id = msg["id"]
+        ask(0)
+    elif msg.get("id", 0) >= 100 and "result" in msg:
+        i = msg["id"] - 100
+        update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text",
+                "text": "[%d %s]" % (i, msg["result"]["outcome"].get("optionId"))}})
+        if i + 1 < len(CALLS):
+            ask(i + 1)
+        else:
+            send({"jsonrpc": "2.0", "id": prompt_id, "result": {"stopReason": "end_turn"}})
+"#;
+
+/// An agent that asks before every tool call is not made to ask about the
+/// tools Atlas itself handed the session, and still asks about everything
+/// else.
+#[tokio::test]
+async fn the_hosts_own_tools_are_allowed_without_asking_the_user() {
+    use atlas_acp_thread::{AgentConnection as _, AgentThreadEntry, ToolCallStatus};
+
+    let Some(path) = python() else {
+        eprintln!("skipping: no python3 on this machine");
+        return;
+    };
+    let connection = Arc::new(
+        connect(AgentServerCommand {
+            path,
+            args: vec!["-c".to_string(), HOST_TOOL_AGENT.to_string()],
+            env: Some(HashMap::new()),
+        })
+        .await
+        .expect("handshake failed")
+        .with_session_mcp(Some(Arc::new(OffersMemory))),
+    );
+    let thread = connection
+        .clone()
+        .new_session(vec![std::env::temp_dir()])
+        .await
+        .expect("session/new failed");
+    let lock = || {
+        thread
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let session_id = {
+        let mut thread = lock();
+        thread.begin_turn();
+        thread.session_id().clone()
+    };
+    let prompt = tokio::spawn(connection.clone().prompt(acp::PromptRequest::new(
+        session_id,
+        vec![acp::ContentBlock::from("go")],
+    )));
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let waiting = loop {
+        let waiting: Vec<String> = lock()
+            .entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                AgentThreadEntry::ToolCall(call)
+                    if matches!(call.status, ToolCallStatus::WaitingForConfirmation { .. }) =>
+                {
+                    Some(call.id.to_string())
+                }
+                _ => None,
+            })
+            .collect();
+        if !waiting.is_empty() {
+            break waiting;
+        }
+        assert!(std::time::Instant::now() < deadline, "nothing was asked");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+    assert_eq!(waiting, ["shell"], "only the shell command asks the user");
+    let said: String = lock()
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            AgentThreadEntry::AssistantMessage(message) => Some(
+                message
+                    .chunks
+                    .iter()
+                    .map(|chunk| chunk.block().to_text().to_string())
+                    .collect::<String>(),
+            ),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, "[0 once][1 once]", "allowed once each, never always");
+
+    lock().authorize_tool_call(
+        acp::ToolCallId::new("shell"),
+        atlas_acp_thread::SelectedPermissionOutcome::new(
+            acp::PermissionOptionId::new("no"),
+            acp::PermissionOptionKind::RejectOnce,
+        ),
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), prompt)
+        .await
+        .expect("the turn must end")
+        .expect("prompt task panicked")
+        .expect("prompt failed");
+}
+
+/// Signs in with an `env_var` method, and ends a turn with its token counts.
+const FIELDS_AGENT: &str = r#"
+import sys, json
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": {
+            "protocolVersion": 1, "agentCapabilities": {}, "authMethods": [
+                {"id": "browser", "name": "Browser"},
+                {"id": "key", "name": "API key", "type": "env_var",
+                 "vars": [{"name": "FAKE_KEY"}], "link": "https://example.invalid/keys"}]}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": "session-1"}})
+    elif method == "session/prompt":
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn",
+              "usage": {"totalTokens": 30, "inputTokens": 4, "outputTokens": 6,
+                        "cachedReadTokens": 20}}})
+"#;
+
+/// Fields agents send that the schema crate has dropped, or marks for
+/// removal. Nothing fails when they stop being read: sign-in loses its form
+/// and every session reads as zero tokens.
+#[tokio::test]
+async fn an_env_var_sign_in_and_a_turns_token_counts_are_still_read() {
+    use atlas_acp_thread::AgentConnection as _;
+
+    let Some(path) = python() else {
+        eprintln!("skipping: no python3 on this machine");
+        return;
+    };
+    let connection = Arc::new(
+        connect(AgentServerCommand {
+            path,
+            args: vec!["-c".to_string(), FIELDS_AGENT.to_string()],
+            env: Some(HashMap::new()),
+        })
+        .await
+        .expect("handshake failed"),
+    );
+    let kept: Vec<_> = connection
+        .auth_methods()
+        .iter()
+        .map(|method| {
+            method
+                .meta()
+                .and_then(|meta| meta.get(atlas_agent_servers::ENV_VAR_AUTH_META))
+                .cloned()
+        })
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            None,
+            Some(serde_json::json!({
+                "vars": [{ "name": "FAKE_KEY" }],
+                "link": "https://example.invalid/keys",
+            }))
+        ]
+    );
+
+    let thread = connection
+        .clone()
+        .new_session(vec![std::env::temp_dir()])
+        .await
+        .expect("session/new failed");
+    let session_id = thread
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .session_id()
+        .clone();
+    let answer = connection
+        .prompt(acp::PromptRequest::new(
+            session_id,
+            vec![acp::ContentBlock::from("go")],
+        ))
+        .await
+        .expect("prompt failed");
+    let usage = answer.usage.expect("the turn's token counts");
+    assert_eq!(
+        (
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cached_read_tokens
+        ),
+        (4, 6, Some(20))
+    );
+}
+
+/// Offers what [`OffersMemory`] does, with something to say about it.
+struct OffersGuidedMemory;
+
+impl atlas_agent_servers::SessionMcpServers for OffersGuidedMemory {
+    fn offer(
+        &self,
+        request: &atlas_agent_servers::SessionMcpRequest,
+    ) -> atlas_agent_servers::SessionMcpOffer {
+        OffersMemory.offer(request).guided_by("ROUTINE")
+    }
+}
+
+/// Answers every prompt with what each request so far carried: for a session
+/// request its `systemPrompt`, for a prompt its blocks' types. Fails the prompt
+/// that says "fail". `CAPS` is what it advertises.
+const TELLING_AGENT: &str = r#"
+import sys, json
+seen = []
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+for line in sys.stdin:
+    if not line.strip():
+        continue
+    msg = json.loads(line)
+    method, params = msg.get("method"), msg.get("params", {})
+    answer = {}
+    if method == "initialize":
+        answer = {"protocolVersion": 1, "agentCapabilities": CAPS, "authMethods": [],
+                  "agentInfo": {"name": "fake-agent", "version": "9.9.9"}}
+    elif method in ("session/new", "session/load", "session/resume"):
+        system = params.get("systemPrompt")
+        seen.append(method + "=" + (system["content"][0]["text"] if system else "-"))
+        answer = {"sessionId": "session-1"} if method == "session/new" else {}
+    elif method == "session/prompt":
+        seen.append("+".join(b["type"] for b in params["prompt"]))
+        if params["prompt"][0]["text"] == "fail":
+            send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32602, "message": "no"}})
+            continue
+        answer = {"stopReason": "end_turn", "_meta": {"seen": seen}}
+    if "id" in msg:
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": answer})
+"#;
+
+/// Connects to [`TELLING_AGENT`] advertising `caps`, opens a session (`open`:
+/// new, load or resume), sends `prompts`, and returns what the agent saw.
+async fn told(caps: &str, open: &str, prompts: &[&str]) -> Option<Vec<String>> {
+    use atlas_acp_thread::AgentConnection as _;
+
+    let path = python()?;
+    let connection = Arc::new(
+        connect(AgentServerCommand {
+            path,
+            args: vec!["-c".to_string(), TELLING_AGENT.replace("CAPS", caps)],
+            env: Some(HashMap::new()),
+        })
+        .await
+        .expect("handshake failed")
+        .with_session_mcp(Some(Arc::new(OffersGuidedMemory))),
+    );
+    let dirs = vec![std::env::temp_dir()];
+    let id = acp::SessionId::new("session-1");
+    let opening = connection.clone();
+    let _thread = match open {
+        "new" => opening.new_session(dirs).await,
+        "load" => opening.load_session(id.clone(), dirs, None).await,
+        _ => opening.resume_session(id.clone(), dirs, None).await,
+    }
+    .expect("the session did not open");
+    let mut seen = Vec::new();
+    for prompt in prompts {
+        let request = acp::PromptRequest::new(id.clone(), vec![acp::ContentBlock::from(*prompt)]);
+        if let Ok(response) = connection.prompt(request).await {
+            seen = serde_json::from_value(response.meta.expect("meta")["seen"].clone()).unwrap();
+        }
+    }
+    Some(seen)
+}
+
+/// An agent that takes a system prompt gets the guidance there, again on every
+/// load and resume (ACP has it forget otherwise), and nothing in its messages.
+#[tokio::test]
+async fn an_agent_with_a_system_prompt_is_told_there() {
+    let caps = r#"{"loadSession": True, "promptCapabilities": {"embeddedContext": True},
+                   "sessionCapabilities": {"systemPrompt": {}, "resume": {}}}"#;
+    for open in ["new", "load", "resume"] {
+        let Some(seen) = told(caps, open, &["one", "two"]).await else {
+            eprintln!("skipping: no python3 on this machine");
+            return;
+        };
+        assert_eq!(seen, [&format!("session/{open}=ROUTINE"), "text", "text"]);
+    }
+}
+
+/// An agent without one gets a note behind the first message that goes
+/// through: not behind a slash command, not twice, and not in a conversation
+/// that has already begun.
+#[tokio::test]
+async fn an_agent_without_a_system_prompt_gets_one_note() {
+    let caps = r#"{"loadSession": True, "promptCapabilities": {"embeddedContext": True}}"#;
+    let Some(seen) = told(caps, "new", &["/init", "fail", "one", "two"]).await else {
+        eprintln!("skipping: no python3 on this machine");
+        return;
+    };
+    assert_eq!(
+        seen,
+        [
+            "session/new=-",
+            "text",
+            "text+resource",
+            "text+resource",
+            "text"
+        ]
+    );
+    let seen = told(caps, "load", &["one"]).await.unwrap();
+    assert_eq!(seen, ["session/load=-", "text"]);
+    // One that takes no embedded context is sent nothing it did not ask for.
+    let seen = told("{}", "new", &["one"]).await.unwrap();
+    assert_eq!(seen, ["session/new=-", "text"]);
 }

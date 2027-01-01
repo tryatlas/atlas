@@ -94,6 +94,7 @@ import {
   userIdOf,
   whenMs,
 } from "./northwind-world";
+import { CLOUD } from "../fixtures/accounts";
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -127,6 +128,7 @@ seedAsset(AVATAR_PATH.zuhayer, "image/jpeg", ZUHAYER_AVATAR_JPEG_BASE64);
 
 const SIGNED_IN: AuthSnapshot = {
   status: "signed-in",
+  server: CLOUD,
   user: { id: ME.userId, name: ME.name, email: ME.email, avatarPath: AVATAR_PATH[ME.key] },
   orgs: [NORTHWIND],
   activeOrgId: ORG_REMOTE_ID,
@@ -538,6 +540,7 @@ export const northwindCommsCommands: Partial<TypedHandlers<MockResponses>> = {
   auth_sign_in: (): AuthSnapshot => {
     auth = {
       status: "connecting",
+      server: CLOUD,
       userCode: "QHPX-RKTN",
       verificationUri: "https://app.tryatlas.cc/device",
       expiresAt: new Date(Date.now() + 600_000).toISOString(),
@@ -648,7 +651,6 @@ export const northwindCommsCommands: Partial<TypedHandlers<MockResponses>> = {
       calls: [...calls.values()],
     };
   },
-  comms_base_url: (): string => "https://chat.tryatlas.cc",
   comms_reconnect: (): null => {
     connection = { ...connection, state: "open", reason: null, epoch: connection.epoch + 1 };
     push({ kind: "connection", state: "open", reason: null, retry_at_ms: null });
@@ -997,7 +999,7 @@ export function zuhayerMessage(
   }, 1_200);
 }
 
-/** A message under Uzayer's name (Atlas Agent's approved posts). */
+/** A message under Uzayer's name (OpenCode's approved posts). */
 export function postAsMe(
   channelKey: ChannelKey,
   body: string,

@@ -121,6 +121,12 @@ pub struct Organisation {
     /// Opt-in cloud sync flag (Chrome-profile model). `false` = local-only.
     #[serde(default)]
     pub sync_enabled: bool,
+    /// The address of the self-hosted server this org is linked on. `None` is
+    /// Atlas Cloud, and a local-only org, which is on no server. `remote_id`
+    /// means nothing anywhere else.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub server: Option<String>,
     /// The server `organization.id` once this org has been linked via
     /// "Turn on sync". `None` while local-only. Reconciliation seam for the
     /// auth branch.
@@ -285,6 +291,7 @@ impl AppState {
                 created_at: None,
                 active_workspace_id: self.active_workspace_id.clone(),
                 sync_enabled: false,
+                server: None,
                 remote_id: None,
             });
             self.active_organisation_id = Some(org_id);
@@ -619,6 +626,7 @@ pub(crate) mod fixtures {
                     created_at: Some("2026-01-15T08:00:00.000Z".into()),
                     active_workspace_id: Some("ws-1".into()),
                     sync_enabled: false,
+                    server: None,
                     remote_id: None,
                 },
                 Organisation {
@@ -630,6 +638,7 @@ pub(crate) mod fixtures {
                     created_at: Some("2026-03-20T12:00:00.000Z".into()),
                     active_workspace_id: Some("ws-2".into()),
                     sync_enabled: true,
+                    server: Some("https://atlas.example.com".into()),
                     remote_id: Some("srv-org-2".into()),
                 },
             ],
@@ -669,6 +678,7 @@ pub(crate) mod fixtures {
                 created_at: None,
                 active_workspace_id: None,
                 sync_enabled: false,
+                server: None,
                 remote_id: None,
             }],
             active_organisation_id: Some("org-1".into()),
@@ -1132,6 +1142,7 @@ mod tests {
                     created_at: None,
                     active_workspace_id: None,
                     sync_enabled: false,
+                    server: None,
                     remote_id: None,
                 }],
                 active_organisation_id: Some("org-1".into()),

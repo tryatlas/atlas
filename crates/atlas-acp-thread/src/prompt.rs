@@ -16,7 +16,7 @@
 //! - [`flatten_text`] — collapse them back to a string for the native agent,
 //!   which has no multimodal input path.
 
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     ContentBlock, EmbeddedResource, EmbeddedResourceResource, ImageContent, ResourceLink,
     TextContent, TextResourceContents,
 };
@@ -194,7 +194,7 @@ pub fn strip_unsupported(content: Vec<ContentBlock>, image_supported: bool) -> V
 #[must_use]
 pub fn strip_unsupported_for(
     content: Vec<ContentBlock>,
-    capabilities: &agent_client_protocol::schema::v1::PromptCapabilities,
+    capabilities: &agent_client_protocol::v1::schema::PromptCapabilities,
 ) -> Vec<ContentBlock> {
     let before = content.len();
     let kept: Vec<ContentBlock> = strip_unsupported(content, capabilities.image)
@@ -326,7 +326,7 @@ mod tests {
     /// never touch them, whatever the image capability says.
     #[test]
     fn strip_never_drops_the_mandatory_block_types() {
-        use agent_client_protocol::schema::v1::ResourceLink;
+        use agent_client_protocol::v1::schema::ResourceLink;
         let content = vec![
             ContentBlock::Text(TextContent::new("hi".to_string())),
             ContentBlock::ResourceLink(ResourceLink::new("a.rs", "file:///a.rs")),
@@ -432,7 +432,7 @@ mod tests {
     /// backend must not silently lose them when it does.
     #[test]
     fn flatten_projects_a_resource_link_to_its_uri() {
-        use agent_client_protocol::schema::v1::ResourceLink;
+        use agent_client_protocol::v1::schema::ResourceLink;
         let content = vec![
             ContentBlock::Text(TextContent::new("explain".to_string())),
             ContentBlock::ResourceLink(ResourceLink::new("src/main.rs", "file:///src/main.rs")),
@@ -443,7 +443,7 @@ mod tests {
     /// Audit #23: the backstop honours every advertised prompt capability.
     #[test]
     fn strip_for_capabilities_drops_audio_and_unwraps_embedded_text() {
-        use agent_client_protocol::schema::v1::{AudioContent, PromptCapabilities};
+        use agent_client_protocol::v1::schema::{AudioContent, PromptCapabilities};
         let content = vec![
             ContentBlock::Text(TextContent::new("hear this".to_string())),
             ContentBlock::Audio(AudioContent::new("aGk=", "audio/wav")),

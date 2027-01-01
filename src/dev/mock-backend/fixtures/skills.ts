@@ -15,9 +15,8 @@
 // grid, the composer's featured-agent offers and the skills tool matrix with
 // nothing to draw, which is exactly the part worth looking at.
 //
-// Per ADR-0002 no agent is special-cased: the native agent is one catalog entry
-// among the installed externals and the PATH detections, distinguished only by
-// `kind: "native"` / `source: "in-process"` the way Rust distinguishes it.
+// Per ADR-0002 no agent is special-cased: the catalog is the installed
+// agents and the PATH detections, and nothing else.
 
 import type {
   AcpRegistryEntry,
@@ -1012,44 +1011,9 @@ let registry: AcpRegistryEntry[] = [
 ];
 
 // ── The agent catalog ───────────────────────────────────────────────────────
-// One answer to "which agents exist and how would each launch right now". The
-// native agent is `installed: false` here exactly as Rust reports it: there is
-// no installed-map entry to point at, because it is in-process.
+// One answer to "which agents exist and how would each launch right now".
 
 let catalog: AgentCatalogEntry[] = [
-  {
-    id: "atlas-agent",
-    agentType: "atlas-agent",
-    name: "Atlas Agent",
-    description: "Atlas's own agent, running in-process — no subprocess, no install.",
-    version: "0.0.0-mock",
-    kind: "native",
-    source: "in-process",
-    resolvedPath: null,
-    installed: false,
-    supportsModes: true,
-    supportsModels: true,
-    transcript: "native",
-    enabled: true,
-    displayName: null,
-    launch: null,
-    hiddenModels: [],
-    modelOrder: [],
-    customModels: [],
-    login: null,
-    authKinds: ["env_var"],
-    supportsLogout: false,
-    supportsFork: false,
-    supportsRewind: true,
-    iconDataUrl: null,
-    helpUrl: null,
-    repository: null,
-    website: null,
-    platformSupported: true,
-    distributionKind: "",
-    unverified: false,
-    unsupportedReason: null,
-  },
   {
     // Installed and already connected once, so its advertised capabilities are
     // known — `authKinds` and `supportsLogout` are empty/false until then.
@@ -1064,7 +1028,6 @@ let catalog: AgentCatalogEntry[] = [
     installed: true,
     supportsModes: true,
     supportsModels: true,
-    transcript: "none",
     enabled: true,
     displayName: null,
     launch: {
@@ -1106,7 +1069,6 @@ let catalog: AgentCatalogEntry[] = [
     installed: true,
     supportsModes: false,
     supportsModels: true,
-    transcript: "none",
     enabled: true,
     displayName: null,
     launch: { command: null, args: [], variables: [] },
@@ -1141,7 +1103,6 @@ let catalog: AgentCatalogEntry[] = [
     installed: false,
     supportsModes: false,
     supportsModels: false,
-    transcript: "none",
     enabled: true,
     displayName: null,
     launch: { command: "/opt/homebrew/bin/codex-acp", args: [], variables: [] },
@@ -1176,7 +1137,6 @@ let catalog: AgentCatalogEntry[] = [
     installed: true,
     supportsModes: false,
     supportsModels: false,
-    transcript: "none",
     enabled: true,
     displayName: null,
     launch: {
@@ -1215,7 +1175,6 @@ let catalog: AgentCatalogEntry[] = [
     installed: true,
     supportsModes: false,
     supportsModels: false,
-    transcript: "none",
     enabled: true,
     displayName: null,
     launch: { command: null, args: [], variables: [] },
@@ -1273,7 +1232,6 @@ function catalogFromRegistry(
     installed: true,
     supportsModes: false,
     supportsModels: false,
-    transcript: "none",
     enabled: true,
     displayName: null,
     launch: { command: null, args: [], variables: [] },
@@ -1302,18 +1260,16 @@ function catalogFromRegistry(
  *  scenario, which keeps a catalog of its own. */
 export function applyAgentConfig(entry: AgentCatalogEntry, p: AgentConfigPatch): AgentCatalogEntry {
   if (p.enabled !== undefined) {
-    if (entry.kind === "native" && !p.enabled) throw new Error("Atlas Agent can't be turned off");
     entry.enabled = p.enabled;
   }
   if (p.displayName !== undefined) entry.displayName = p.displayName?.trim() || null;
   if (p.hiddenModels !== undefined) entry.hiddenModels = p.hiddenModels;
   if (p.modelOrder !== undefined) entry.modelOrder = p.modelOrder;
   if (p.customModels !== undefined) {
-    if (entry.kind === "native") throw new Error("Atlas Agent takes no custom models");
     entry.customModels = p.customModels;
   }
   if (p.launch !== undefined) {
-    if (!entry.launch) throw new Error(`${entry.name} runs in-process; it has no launch settings`);
+    if (!entry.launch) throw new Error(`${entry.name} is not installed; it has no launch settings`);
     if (p.launch.command !== undefined && entry.launch.command === null && p.launch.command) {
       throw new Error(`${entry.name}'s command comes from the registry`);
     }

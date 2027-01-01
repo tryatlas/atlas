@@ -25,6 +25,7 @@ import {
 import type { ProjectTreeModel } from "./project-tree-model";
 import { basename } from "@/lib/paths";
 import { isUnderRoot, normalisePath } from "@/lib/file-links";
+import { track } from "@/features/telemetry/lib/track";
 
 const dirOf = (p: string) => p.slice(0, Math.max(0, p.lastIndexOf("/")));
 const baseOf = basename;
@@ -143,6 +144,7 @@ export class ProjectFileOps {
     if (!path) return;
     try {
       await createFile(path);
+      track("explorer_file_action", { action: "create_file" });
       await this.touched(parentDir);
       // A new, empty file is made to be written in: open it for editing.
       void openFile(path, { edit: true });
@@ -156,6 +158,7 @@ export class ProjectFileOps {
     if (!path) return;
     try {
       await createDirectory(path);
+      track("explorer_file_action", { action: "create_dir" });
       await this.touched(parentDir);
     } catch (e) {
       this.fail(e);
@@ -169,6 +172,7 @@ export class ProjectFileOps {
     if (!newPath) return null;
     try {
       await renamePath(oldPath, newPath);
+      track("explorer_file_action", { action: "rename" });
       this.followMove(oldPath, newPath);
       await this.touched(dirOf(oldPath));
       return newPath;
@@ -190,6 +194,7 @@ export class ProjectFileOps {
     try {
       const dest = await destinationFor(src, destDir);
       await renamePath(src, dest);
+      track("explorer_file_action", { action: "move" });
       this.followMove(src, dest);
       await this.touched(parent, destDir);
     } catch (e) {
@@ -212,7 +217,10 @@ export class ProjectFileOps {
         toast.error(`Couldn't copy ${baseOf(src)}: ${String(e)}`);
       }
     }
-    if (copied > 0) await this.touched(destDir);
+    if (copied > 0) {
+      track("explorer_file_action", { action: "copy" });
+      await this.touched(destDir);
+    }
   }
 
   async paste(clipboard: { paths: string[]; isCut: boolean }, destDir: string): Promise<void> {
@@ -223,6 +231,7 @@ export class ProjectFileOps {
   async duplicate(path: string): Promise<void> {
     try {
       await duplicatePath(path);
+      track("explorer_file_action", { action: "duplicate" });
       await this.touched(dirOf(path));
     } catch (e) {
       this.fail(e);
@@ -244,6 +253,8 @@ export class ProjectFileOps {
         break;
       }
     }
+    // One action however many it removed, as a copy counts.
+    if (parents.size > 0) track("explorer_file_action", { action: "delete" });
     await this.touched(...parents);
   }
 

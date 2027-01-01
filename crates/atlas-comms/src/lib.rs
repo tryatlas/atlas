@@ -47,14 +47,25 @@ pub use wire::{ClientFrame, Conversation, Message, ServerFrame};
 use std::future::Future;
 use std::pin::Pin;
 
+pub(crate) use atlas_endpoints::ws_scheme;
+pub use atlas_endpoints::Access;
+
 /// How the host mints an access JWT.
 ///
-/// Minted per connection attempt and per REST call rather than cached: the
-/// token lives ten minutes, and nothing here holds one long enough for that to
-/// matter. The host's implementation resolves Tauri state per call, so it stays
-/// correct regardless of the order things are registered in during setup.
+/// Minted with the addresses it may be sent to ([`atlas_endpoints::Access`]):
+/// nothing here keeps a base of its own, because the account can move to
+/// another server between two calls. The host's implementation resolves Tauri
+/// state per call, so it stays correct regardless of the order things are
+/// registered in during setup.
 pub trait TokenSource: Send + Sync + 'static {
-    fn mint(&self) -> Pin<Box<dyn Future<Output = Result<String>> + Send + '_>>;
+    fn mint(&self) -> Pin<Box<dyn Future<Output = Result<Access>> + Send + '_>>;
+
+    /// Which stored credential [`Self::mint`] would use now. A token cached
+    /// under another value was minted from a session that is gone, and is
+    /// never sent again.
+    fn credential(&self) -> u64 {
+        0
+    }
 }
 
 /// Which Organisation the socket should be attached to, if any.
@@ -64,67 +75,20 @@ pub struct OrgTarget {
     /// `?org=` and the socket both name. A local-only org has none, and has
     /// nothing to connect to.
     pub org_id: String,
+    /// Whether its server has calls. One that does not is never asked for them.
+    pub calls: bool,
 }
 
-/// Default base for the chat service. Deliberately not overridable from disk —
-/// the same reasoning as `auth::config`: a file that redirects the endpoint is
-/// a phishing foothold. A compile-time override exists for development.
-pub const DEFAULT_CHAT_BASE: &str = "https://chat.tryatlas.cc";
-
-pub fn chat_base() -> String {
-    std::env::var("ATLAS_CHAT_URL")
-        .ok()
-        .or_else(|| option_env!("ATLAS_CHAT_URL").map(str::to_string))
-        .unwrap_or_else(|| DEFAULT_CHAT_BASE.to_string())
-        .trim_end_matches('/')
-        .to_string()
-}
-
-/// `chat_base()` with the scheme rewritten for a WebSocket dial.
-fn ws_base() -> String {
-    let base = chat_base();
-    if let Some(rest) = base.strip_prefix("https://") {
-        format!("wss://{rest}")
-    } else if let Some(rest) = base.strip_prefix("http://") {
-        format!("ws://{rest}")
-    } else {
-        base
-    }
-}
-
-/// The socket URL for an Organisation.
-pub fn socket_url(org_id: &str) -> String {
-    format!("{}/ws?org={org_id}", ws_base())
+/// The socket URL for an Organisation, on the server `access` is for.
+pub fn socket_url(access: &Access, org_id: &str) -> String {
+    format!("{}/ws?org={org_id}", ws_scheme(&access.endpoints.chat))
 }
 
 /// The Spaces socket for one conversation's realtime canvas. A second, separate
 /// socket per open Space — the chat socket stays one-per-org.
-pub fn spaces_socket_url(org_id: &str, conv_id: &str) -> String {
-    format!("{}/spaces/ws?org={org_id}&conv={conv_id}", ws_base())
-}
-
-/// Atlas, the Organisation's agent. It has no public host of its own: every
-/// client reaches it through the web's proxy, a native one with its own token
-/// (`docs/api/atlas-agent-api.md` §1 in the server repo). Not overridable from
-/// disk, for `DEFAULT_CHAT_BASE`'s reason.
-pub const DEFAULT_AGENT_BASE: &str = "https://app.tryatlas.cc/api/agent";
-
-pub fn agent_base() -> String {
-    std::env::var("ATLAS_AGENT_URL")
-        .ok()
-        .or_else(|| option_env!("ATLAS_AGENT_URL").map(str::to_string))
-        .unwrap_or_else(|| DEFAULT_AGENT_BASE.to_string())
-        .trim_end_matches('/')
-        .to_string()
-}
-
-/// `base` with its scheme rewritten for a WebSocket dial.
-pub(crate) fn ws_scheme(base: &str) -> String {
-    if let Some(rest) = base.strip_prefix("https://") {
-        format!("wss://{rest}")
-    } else if let Some(rest) = base.strip_prefix("http://") {
-        format!("ws://{rest}")
-    } else {
-        base.to_string()
-    }
+pub fn spaces_socket_url(access: &Access, org_id: &str, conv_id: &str) -> String {
+    format!(
+        "{}/spaces/ws?org={org_id}&conv={conv_id}",
+        ws_scheme(&access.endpoints.chat)
+    )
 }

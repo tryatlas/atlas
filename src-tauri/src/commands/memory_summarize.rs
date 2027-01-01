@@ -2,7 +2,7 @@
 //!
 //! When the per-project summarizer preference is `mode: "provider"`, the raw
 //! recent-session tail is condensed into a tight briefing via a BYOK provider
-//! before injection. This reuses the exact Rig 3-arm dispatch from
+//! before `memory_briefing` serves it. This reuses the exact Rig 3-arm dispatch from
 //! [`super::modelchat`] (OpenAI-compatible / Anthropic / Gemini) but collapsed
 //! to a one-shot: no `stream_id`, no cancel flag — just collect the full text.
 //!
@@ -22,8 +22,7 @@ use tauri::AppHandle;
 use super::byok;
 use super::modelchat::{build_model, provider_endpoint, start_stream};
 
-/// Hard cap on a single summarization call. Belt-and-suspenders: the caller in
-/// `agents_send` also wraps the whole build+summarize path in its own budget.
+/// Hard cap on a single summarization call: an agent's briefing waits for it.
 const SUMMARIZE_TIMEOUT_SECS: u64 = 8;
 
 const SUMMARY_INSTRUCTION: &str = "You are condensing a coding-session transcript so another AI agent can resume the work. Produce a tight briefing (5-8 short bullets) capturing: decisions made, files changed, conventions established, and any unfinished work. Be concrete and omit pleasantries. Output only the briefing.\n\n--- TRANSCRIPT ---\n";

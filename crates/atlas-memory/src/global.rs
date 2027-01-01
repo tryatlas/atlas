@@ -186,7 +186,7 @@ pub fn promote_facts_in(global_dir: &Path, store: &RecordStore) -> Result<usize>
     // A fact in an open contradiction is not promoted (and a promoted one
     // is no longer held here) until the user settles it.
     let in_conflict: BTreeSet<i64> = store
-        .links(crate::record::LINK_CONTRADICTS)?
+        .open_conflicts()?
         .into_iter()
         .flat_map(|(a, b)| [a, b])
         .collect();
@@ -854,6 +854,21 @@ mod tests {
         assert_eq!(promote_facts_in(&global, &a).unwrap(), 0);
         assert_eq!(promote_facts_in(&global, &b).unwrap(), 0, "held back in b");
         assert!(!md(&global).contains("tabs"));
+
+        // Settled by archiving the other side: the link stays in history,
+        // but nothing contradicts the fact any more.
+        let against = b
+            .list(EntryKind::Fact, 10, Origin::Any)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.content == "Never use tabs")
+            .unwrap();
+        b.archive(&[against.id], 6).unwrap();
+        assert!(b.open_conflicts().unwrap().is_empty());
+        assert_eq!(b.links(record::LINK_CONTRADICTS).unwrap().len(), 1);
+        assert_eq!(promote_facts_in(&global, &b).unwrap(), 1);
+        b.promote(against.id, 7).unwrap();
+        assert_eq!(b.open_conflicts().unwrap().len(), 1, "restored: open again");
         std::fs::remove_dir_all(&base).ok();
     }
 }

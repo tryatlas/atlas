@@ -178,8 +178,9 @@ export function MemoryPanel() {
               <AlertDialogHeader>
                 <AlertDialogTitle>Clear shared memory?</AlertDialogTitle>
                 <AlertDialogDescription>
-                  Every agent on this project loses every plan, decision, fact, failure and
-                  architecture note recorded here. This can&apos;t be undone.
+                  Every agent on this project loses every preference, plan, decision, fact, failure
+                  and architecture note recorded here. The daily backup and any older copies are
+                  deleted too. This can&apos;t be undone.
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>

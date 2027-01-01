@@ -1,17 +1,13 @@
-// What the composer may do right now, per tab: the session's agent, the org's
-// AI grant and the lock it drives, a mode a resume could not restore, and a
+// What the composer may do right now, per tab: the session's agent, or that
+// there is none, a mode a resume could not restore, and a
 // remote driver holding the seat. Plus the per-session seeds that ride along with the same reads.
 
 import { switchableAgentOf } from "@/features/agents/lib/agent-meta";
-import type { SwitchableAgent } from "@/types/agent";
+import { NO_AGENT_ID, type SwitchableAgent } from "@/types/agent";
 import { composerGates, sendStateOf } from "../lib/send-gate";
-import { useAiGrantBarShown } from "../components/ai-grant-bar";
-import { grantLocksComposer, useAiGrantProbe, useNoAiGrant } from "../stores/ai-grant-store";
 import { useChatStore } from "../stores/chat-store";
-import { useNativeModelsOrgRefresh } from "../stores/native-models-store";
 import { useRcRemoteDriver } from "../stores/rc-store";
 import { useComposerModesSelfHeal } from "./use-composer-modes-self-heal";
-import { useNativeEffortSeed } from "./use-native-effort-seed";
 import { useSessionProjectsFeed } from "./use-session-projects-feed";
 
 export function useComposerGates({
@@ -29,7 +25,7 @@ export function useComposerGates({
   // Narrow per-tab selectors — primitives only, no message-array refs. This
   // component otherwise would re-render on every streaming chunk because it
   // sits inside the active chat panel.
-  const agentType = useChatStore((s) => s.sessions[tabId]?.agentType ?? "claude-code");
+  const agentType = useChatStore((s) => s.sessions[tabId]?.agentType ?? NO_AGENT_ID);
   // `agentType` normalised for the composer sub-components (session scope,
   // agent switcher) + the label lookup. This used to be a hardcoded list of the
   // six first-party agents with everything else falling through to
@@ -40,32 +36,10 @@ export function useComposerGates({
   // which is what the transcript and sidebar already did.
   const switchableAgent: SwitchableAgent = switchableAgentOf(agentType);
 
-  // The org's AI grant, and the composer lock it drives.
-  //
-  // Owned here because this component always renders while a chat is open;
-  // `AiGrantBar` (`ComposerNotices`) only reads the result (see
-  // `ai-grant-store.ts` for why the two must not probe independently).
-  useAiGrantProbe();
-  useNativeModelsOrgRefresh();
-  const noAiGrant = useNoAiGrant();
-  // Scoped to the NATIVE agent, which is the only one that talks to the Atlas
-  // gateway. Claude Code, Codex and every registry agent run on the user's own
-  // credentials — an org with no AI grant says nothing about them, and locking
-  // their composer would break agents that work fine.
-  //
-  // This is the one thing ADR-0002 permits: the ban is on a composer disabled
-  // by an agent's *readiness*, because the agent switcher lives inside it. The
-  // `disabled` path below pointer-blocks only the text area and the send
-  // button — the toolbar, and with it the switcher, stays live, so the user can
-  // always move to an agent that runs. Verified against the escape hatch: this
-  // must never disable the toolbar.
-  //
-  // Never while a turn runs (`grantLocksComposer`): the lock used to disable
-  // the Stop button of a turn already admitted when the answer turned to no.
-  const grantHold = grantLocksComposer(noAiGrant, agentType, false);
-  // While the no-grant strip shows it is the only one: the native agent cannot
-  // run at all, and any other notice above a locked input is noise beside it.
-  const grantBarShown = useAiGrantBarShown(running) && agentType === "atlas-agent";
+  // No agent installed locks the text area and the send button, not the
+  // toolbar: the agent picker lives there, and it is where one is added.
+  // This is not a composer disabled by an agent's *readiness*, which ADR-0002
+  // bans; there is nothing to be ready.
   // A resume could not restore the user's mode (`ModeRestoreBar`): no send
   // until they pick one. Only the send — typing and the mode picker stay live.
   const unrestoredModeId = useChatStore((s) => s.sessions[tabId]?.unrestoredModeId);
@@ -81,25 +55,14 @@ export function useComposerGates({
   // The facts above, read through the one gate the send handler and the drain
   // read too (`send-gate.ts`): these three are what `planSubmit` and the send
   // button take.
-  const { blockedByGrant, modeUnrestored, remoteDriving } = composerGates(
-    sendStateOf({ acpSessionId, unrestoredModeId }, { grantHold, remoteDriving: remoteDriver }),
+  const { blockedByNoAgent, modeUnrestored, remoteDriving } = composerGates(
+    sendStateOf({ agentType, acpSessionId, unrestoredModeId }, { remoteDriving: remoteDriver }),
     running,
   );
-  const disabled = disabledProp || blockedByGrant;
-  // The BYOK provider/model bindings for the native agent stood here — the
-  // provider pick, the model re-push on bind, the whole BYOK selection path.
-  // Gone: the native agent's model comes from the seam's published catalogue
-  // through the same `setAcpModel` path every other agent uses, and its
-  // "provider" is the Atlas gateway, which is not a choice.
-  useNativeEffortSeed(tabId, agentType);
-  // The RTK compression toggle was seeded and re-pushed here. It is gone with
-  // the runtime that implemented it (#54) — the ported engine has no
-  // tool-output compressor, so the control had nothing to switch (D8).
-
+  const disabled = disabledProp || blockedByNoAgent;
   return {
     agentType,
     switchableAgent,
-    grantBarShown,
     disabled,
     modeUnrestored,
     acpSessionId,

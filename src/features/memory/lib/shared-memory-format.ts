@@ -4,11 +4,12 @@
 import { agentMetaForSource } from "./memory-agent";
 import { timeAgo } from "@/lib/time-ago";
 import { formatDateTime } from "@/lib/format-time";
-import type { MemoryEntry, MemoryEvent, Provenance } from "./shared-memory-api";
+import type { AgentUse, MemoryEntry, MemoryEvent, Provenance } from "./shared-memory-api";
 
 // The wire shapes the views render, re-exported type-only so a props-only view
 // never names the IPC module.
 export type {
+  AgentUse,
   ClaudeImportLine,
   ClaudeImportPreview,
   ExportPreview,
@@ -102,4 +103,18 @@ export function provenanceLine(p: Provenance): string {
   }
   if (p.source === "atlas-user") return `Written by you · ${date}`;
   return `From ${p.source} · ${date}`;
+}
+
+/** What one agent did with memory, in words: "read memory in 2 of 3 sessions,
+ *  saved 4". */
+export function agentUseText({ sessions, read, saved }: AgentUse): string {
+  const reads =
+    read === 0
+      ? "hasn't read memory"
+      : read < sessions
+        ? `read memory in ${read} of ${sessions} sessions`
+        : sessions === 1
+          ? "read memory"
+          : `read memory in all ${sessions} sessions`;
+  return `${reads}, ${saved === 0 ? "saved nothing" : `saved ${saved}`}`;
 }

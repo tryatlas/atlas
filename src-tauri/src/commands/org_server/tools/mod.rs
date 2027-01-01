@@ -9,30 +9,26 @@
 //! that the grant's Project is still bound to the grant's organisation and
 //! Workspace. What a tool then asks the cloud, it asks in the grant's
 //! organisation — in the grant's Workspace unless the tool names another of
-//! the organisation's — never in the window's. An outward action is
-//! also checked for the user's approval of that exact call
-//! ([`OutwardConsent`]).
-//! Schemas are kept flat, with one-clause descriptions, because every native
-//! turn carries them in its fixed prefix.
+//! the organisation's — never in the window's.
+//! Schemas are kept flat, with one-clause descriptions, because every turn
+//! carries them in its fixed prefix.
 //!
 //! This module holds the server itself: the tool list, the instructions, the
 //! per-call checks and dispatch, the argument readers, and the shapes and
 //! resolvers more than one area shares. Each area's tools live beside it:
 //! [`roster`] (who you are, members, conversations), [`inbox`],
-//! [`comments`] (threads, resolving, replying), [`messages`] (sending),
-//! [`mentions`] (members named in what is posted, and read back),
+//! [`comments`] (threads, resolving), [`mentions`] (members named in what is
+//! read),
 //! [`sessions`] (the recorded work), [`activity`] (a member's recorded
 //! activity, for admins), [`spaces`] (pages in a conversation's
 //! Space, and drawing on one), [`diagram`] (the document a drawing is checked
-//! as) and [`describe`] (the approval card for an outward call).
+//! as).
 
 mod activity;
 mod comments;
-mod describe;
 mod diagram;
 mod inbox;
 mod mentions;
-mod messages;
 mod roster;
 mod sessions;
 mod spaces;
@@ -55,18 +51,13 @@ use super::offers::SessionOrgs;
 use super::resolve::{self, OrgLink, Resolution};
 use super::{OrgAccessGate, OrgScope, ORG_PATH, ORG_SERVER_NAME};
 use crate::auth::Role;
-use crate::commands::tool_servers::{
-    self, grant_of, require_grant, Audience, Grant, OutwardCalls, Tenant,
-};
+use crate::commands::tool_servers::{self, grant_of, require_grant, Audience, Grant, Tenant};
 use crate::commands::ui_server::UiBridge;
 use activity::ActivityArgs;
 #[cfg(test)]
 pub(super) use activity::{ACTIVITY_ROWS, RECORDED_NOTE};
-use atlas_agent_servers::OutwardConsent;
-use comments::ReplyArgs;
 #[cfg(test)]
-pub(super) use mentions::{named_mentions, with_mentions};
-use messages::SendArgs;
+pub(super) use mentions::named_mentions;
 pub(super) use sessions::SESSIONS_DEFAULT_LIMIT;
 use sessions::{SessionFilters, SESSIONS_MAX_LIMIT};
 #[cfg(test)]
@@ -74,34 +65,15 @@ pub(super) use sessions::{
     SESSIONS_DEFAULT_WINDOW_DAYS, SESSIONS_SCAN_CAP, TIMELINE_DEFAULT_LIMIT,
 };
 
-/// What the server tells the agent about itself. The engine keeps it as the
-/// description of the `atlas_org` tool namespace — but the Chat Completions
-/// dialect sends only a namespace's tools (`reshape_tools`), so nothing here
+/// What the server tells the agent about itself. An agent may drop it, so nothing here
 /// may be the only place a rule reaches the model: each rule that must is
 /// also in a tool's or a property's description, and every rule the model
 /// could break is enforced in code (a name that matches several is answered
-/// with candidates to ask about; the inbox cannot be marked read; an outward
-/// action is posted only once the user approved that exact call).
+/// with candidates to ask about; the inbox cannot be marked read).
 pub const INSTRUCTIONS: &str = "\
 Atlas organisation: read and act in the organisation this chat's project is bound to, as the signed-in \
 user. Call org_whoami first when the organisation matters. When a name matches several, ask the user which \
 one.";
-
-/// The server's **outward actions** (ADR-0014): the tools that reach another
-/// person in the user's name. The one declaration both halves read — the
-/// offer names them as asking first ([`atlas_agent_servers::AskFirst`]), so
-/// the native seam projects each with a per-tool `prompt`, and
-/// [`OrgTools::answer`] refuses any of them without the user's recorded
-/// approval of that exact call. A new outward tool is one more name here.
-pub const OUTWARD_TOOLS: &[&str] = &["org_comment_reply", "org_send"];
-
-/// The outward actions whose card never offers "Allow for this session": each
-/// call is approved on its own card. An allowance would cover every later call
-/// to the tool with no card — for a message, **any** recipient and any words,
-/// including a new DM — and the model reads teammate-written text (comments,
-/// session titles, the inbox) that could ask it to post. A reply stays
-/// allowable: it can only land on a thread the model already names by id.
-pub const EVERY_TIME_TOOLS: &[&str] = &["org_send"];
 
 /// The tools only an organisation **admin** is offered: left out of the
 /// `tools/list` answer for a session whose caller holds any other role (read
@@ -121,7 +93,7 @@ pub const WINDOW_TOOLS: &[&str] = &["org_page_write"];
 
 /// What a tool answers while the user has switched organisation access off.
 const OFF_NOTE: &str =
-    "Atlas Agent's organization access is switched off in Settings → General; ask the user to turn it on.";
+    "Organization access for agents is switched off in Atlas's settings; ask the user to turn it on.";
 
 /// What a tool answers for a session that was not offered the server — its
 /// token names no organisation.
@@ -136,12 +108,6 @@ const SIGNED_OUT_NOTE: &str =
 /// organisation and Workspace it was offered in — unbound, local-only, moved
 /// to another Workspace, or capture switched off.
 const UNBOUND_NOTE: &str = "This session's project is no longer bound to the cloud Workspace this chat was given access to. Ask the user to bind the project again and start a new chat.";
-
-/// What an outward action answers when the user did not approve that call on
-/// its card — above all in bypass mode, where the engine runs it unasked.
-const UNAPPROVED_NOTE: &str =
-    "Replies and messages are sent in your name only after you approve them; bypass mode \
-     cannot approve outward actions — switch the chat out of bypass to send. Nothing was posted.";
 
 /// What `org_whoami` says in place of a current session the Workspace does
 /// not hold yet.
@@ -185,7 +151,6 @@ pub(super) fn tools() -> Vec<Tool> {
     let flag = json!({ "type": "boolean" });
     let named = described("string", NAMED);
     let session = described("string", SESSION);
-    let mention = json!({ "type": "array", "items": s });
     vec![
         tool(
             "org_whoami",
@@ -221,28 +186,6 @@ pub(super) fn tools() -> Vec<Tool> {
             json!({
                 "type": "object",
                 "properties": { "comment": s, "resolved": flag, "session": s, "workspace": s }
-            }),
-        ),
-        tool(
-            "org_comment_reply",
-            "Reply to a comment; the user approves first.",
-            json!({
-                "type": "object",
-                "properties": { "comment": s, "body": s, "mention": mention, "session": s, "workspace": s }
-            }),
-        ),
-        tool(
-            "org_send",
-            "Send a chat message; the user approves first.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "to": named,
-                    "body": s,
-                    "mention": mention,
-                    "session": session,
-                    "workspace": s
-                }
             }),
         ),
         tool(
@@ -448,24 +391,6 @@ fn u32_arg(request: &CallToolRequestParams, name: &str) -> Option<u32> {
     u32::try_from(value).ok().filter(|n| *n > 0)
 }
 
-/// An optional list of strings, blanks dropped; a lone string reads as a
-/// list of one. Over a call's arguments however they arrived, as
-/// [`string_in`].
-fn strings_in(arguments: Option<&JsonObject>, name: &str) -> Vec<String> {
-    let strings = |value: &Value| {
-        value
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    };
-    match arguments.and_then(|args| args.get(name)) {
-        Some(Value::Array(items)) => items.iter().filter_map(strings).collect(),
-        Some(value) => strings(value).into_iter().collect(),
-        None => Vec::new(),
-    }
-}
-
 /// Who wrote something, as the model reads it: a guest by the name they
 /// signed it with, never as a member; a member by the roster when it could be
 /// read, else by id alone.
@@ -568,9 +493,6 @@ pub struct OrgTools {
     /// again on every call, so signing out or unbinding the Project stops a
     /// running session at its next call.
     orgs: Arc<dyn SessionOrgs>,
-    /// The user's approvals of outward calls, recorded by the native seam
-    /// through the host and spent here (ADR-0014).
-    consent: Arc<OutwardConsent>,
     audit: OrgAudit,
     /// The way to the window, for [`WINDOW_TOOLS`]: the UI tool server's
     /// bridge. `None` until the app hands it over; a window tool then answers
@@ -588,7 +510,6 @@ impl OrgTools {
             cloud,
             gate,
             orgs,
-            consent: Arc::new(OutwardConsent::new()),
             audit: unaudited(),
             window: None,
         }
@@ -600,15 +521,6 @@ impl OrgTools {
     pub fn with_window(mut self, bridge: Arc<UiBridge>) -> Self {
         self.window = Some(bridge);
         self
-    }
-
-    /// Where the user's approvals of outward calls are recorded for these
-    /// tools to check: the host hands it every approval the native seam
-    /// reports ([`SessionMcpServers::approved_call`]).
-    ///
-    /// [`SessionMcpServers::approved_call`]: atlas_agent_servers::SessionMcpServers::approved_call
-    pub fn consent(&self) -> &Arc<OutwardConsent> {
-        &self.consent
     }
 
     /// Hands every call's [`OrgActionRecord`] to `audit`.
@@ -628,22 +540,6 @@ impl OrgTools {
     }
 
     async fn answer(&self, grant: &Grant, request: &CallToolRequestParams) -> CallToolResult {
-        // An outward action posts only the call the user approved — on its
-        // card, or under "Allow for this session" — never one the engine ran
-        // unasked (bypass). The consent is taken before any other check, so
-        // a call refused for another reason (setting off, signed out) still
-        // spends it: a consent left behind could otherwise post the same
-        // call later with no card, after a switch to bypass.
-        let outward = OUTWARD_TOOLS.contains(&request.name.as_ref());
-        let consented = outward && {
-            let arguments = request.arguments.clone().map_or(Value::Null, Value::Object);
-            self.consent.take(
-                &grant.session_id,
-                ORG_SERVER_NAME,
-                &request.name,
-                &arguments,
-            )
-        };
         if !(self.gate)(&grant.cwd) {
             return tool_error(OFF_NOTE);
         }
@@ -659,9 +555,6 @@ impl OrgTools {
         let bound = tokio::task::spawn_blocking(move || orgs.bound_to(&cwd)).await;
         if bound.ok().flatten().as_ref() != Some(&scope) {
             return tool_error(UNBOUND_NOTE);
-        }
-        if outward && !consented {
-            return tool_error(UNAPPROVED_NOTE);
         }
         match request.name.as_ref() {
             "org_whoami" => self.whoami(grant, &scope).await,
@@ -704,38 +597,6 @@ impl OrgTools {
                 let resolved = bool_arg_or(request, "resolved", true);
                 let session = (session, string_arg(request, "workspace"));
                 self.resolve_comment(grant, &scope, session, comment, resolved)
-                    .await
-            }
-            "org_comment_reply" => {
-                let args = ReplyArgs::of(request.arguments.as_ref());
-                let Some(comment) = args.comment else {
-                    return tool_error(
-                        "name the comment to reply to: `comment` is its id (see org_comments)",
-                    );
-                };
-                let (comment, session) = match linked_comment(comment, args.session) {
-                    Ok(found) => found,
-                    Err(answer) => return answer,
-                };
-                let comment = comment.as_str();
-                if let Err(answer) = checked_id("a comment", comment) {
-                    return answer;
-                }
-                let Some(body) = args.body else {
-                    return tool_error("say what to reply: `body` is the reply's text");
-                };
-                self.reply_comment(
-                    grant,
-                    &scope,
-                    (session, args.workspace),
-                    comment,
-                    body,
-                    &args.mentions,
-                )
-                .await
-            }
-            "org_send" => {
-                self.send(grant, &scope, &SendArgs::of(request.arguments.as_ref()))
                     .await
             }
             "org_sessions" => {
@@ -978,38 +839,10 @@ impl ServerHandler for OrgTools {
     }
 }
 
-/// The organisation tool server's outward actions, for the host to declare
-/// and to route a waiting call's two questions to (ADR-0014).
-impl OutwardCalls for OrgTools {
-    fn ask_first(&self) -> &'static [&'static str] {
-        OUTWARD_TOOLS
-    }
-
-    /// A message asks on every call: no "Allow for this session" on its card.
-    fn ask_every_time(&self) -> &'static [&'static str] {
-        EVERY_TIME_TOOLS
-    }
-
-    fn describe(
-        &self,
-        grant: Grant,
-        tool: String,
-        arguments: Value,
-    ) -> futures::future::BoxFuture<'static, Option<atlas_agent_servers::CallDescription>> {
-        let tools = self.clone();
-        Box::pin(async move { tools.describe(&grant, &tool, &arguments).await })
-    }
-
-    fn approved(&self, call: atlas_agent_servers::CallToApprove<'_>) {
-        self.consent().record(call);
-    }
-}
-
 /// The organisation tool server as a tenant of the tool server host: only
 /// for a connection that carries organisation access, while the user lets the
 /// agent act in the organisation, is signed in, and the session's Project is
-/// bound to a Workspace ([`admission`](super::offers::admission)). Its
-/// outward actions ask first.
+/// bound to a Workspace ([`admission`](super::offers::admission)).
 pub fn tenant(tools: OrgTools) -> Tenant {
     let admit = super::offers::admission(tools.gate.clone(), tools.orgs.clone());
     // Every tool a session can be offered, admin ones included: a session
@@ -1018,5 +851,4 @@ pub fn tenant(tools: OrgTools) -> Tenant {
         .advertising(crate::commands::tool_servers::tool_names(&tools_list(true)))
         .only_for(Audience::OrgAccess)
         .admitted_by(admit)
-        .asking_first(Arc::new(tools))
 }

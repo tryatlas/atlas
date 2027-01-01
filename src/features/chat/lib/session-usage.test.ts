@@ -7,7 +7,6 @@ import {
   type SessionUsageInput,
 } from "./session-usage";
 import type { SessionSummary } from "@/features/artifacts/types";
-import { NATIVE_AGENT_ID } from "@/types/agent";
 
 const base: SessionUsageInput = {
   agentType: "claude-code",
@@ -154,7 +153,7 @@ describe("deriveSessionUsage", () => {
   it("reasoning is a row of its own but is never priced on its own", () => {
     const v = deriveSessionUsage({
       ...base,
-      agentType: NATIVE_AGENT_ID,
+      agentType: "opencode",
       input: 100,
       output: 400,
       reasoning: 300,

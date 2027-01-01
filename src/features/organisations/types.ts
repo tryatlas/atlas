@@ -28,6 +28,12 @@ export type Role = "admin" | "product_owner" | "developer" | "member";
  */
 export type { OrganisationWire };
 
+/** The address of the server `org`'s `remoteId` is from, or `null` for Atlas
+ *  Cloud, which is also what one from before servers were recorded is on. */
+export function serverUrlOf(org: { server?: string | null }): string | null {
+  return org.server ?? null;
+}
+
 /**
  * A top-level tenant that owns a set of projects. Exactly one org is active
  * per window. Local-only until the user opts into sync per org.

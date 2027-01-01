@@ -47,7 +47,7 @@ export function MemoryPage() {
           />
           <SettingsRow
             setting="memoryDreams"
-            description="Once a day, when there are new sessions, the memory model proposes changes. They wait in Memory › Review; nothing changes without you."
+            description="Once a day, when there are new sessions, your provider's model proposes changes. They wait in Memory › Review; nothing changes without you. Runs only in projects with a provider chosen in Memory."
             control={<SettingSwitch setting="memoryDreams" />}
           />
           <SettingsRow

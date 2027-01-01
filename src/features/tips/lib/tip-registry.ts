@@ -8,6 +8,8 @@
 //
 // DRAFT COPY: the wording here is a first pass for the user to rewrite.
 
+import type { ServerFeature } from "@/features/auth/lib/server-features";
+
 export type TipKind =
   /** Shown the first time the user reaches a place: a surface, the composer.
    *  Someone who upgraded never gets these — they already know the place. */
@@ -33,6 +35,8 @@ export interface TipDef {
   side?: "top" | "bottom" | "left" | "right";
   /** One to three steps. */
   steps: readonly TipStep[];
+  /** The part of the server it is about, when it may be missing. */
+  feature?: ServerFeature;
   /** A docs page for "Learn more". */
   learnMore?: string;
 }
@@ -114,6 +118,7 @@ export const TIPS = [
     kind: "surface",
     replayable: true,
     anchor: "team-chat",
+    feature: "chat",
     side: "right",
     steps: [
       {
@@ -128,6 +133,7 @@ export const TIPS = [
     kind: "surface",
     replayable: true,
     anchor: "ask-atlas",
+    feature: "agent",
     side: "right",
     steps: [
       {

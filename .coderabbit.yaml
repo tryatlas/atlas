@@ -62,10 +62,6 @@ reviews:
     - "!crates/atlas-theme/base-rules.txt"
     - "!crates/atlas-theme/tests/fixtures/base-derivation.json"
     - "!crates/atlas-theme/schema/theme-v1.json"
-    # The engine's protocol and hook schemas, regenerated and compared by
-    # their own tests (vendor/atlas-engine/ATLAS-CHANGES.md).
-    - "!vendor/atlas-engine/app-server-protocol/schema/**"
-    - "!vendor/atlas-engine/hooks/schema/**"
 
   path_instructions:
     - path: "**"
@@ -138,15 +134,6 @@ reviews:
         the workspace and keeps its own Cargo.lock. A new heavy dependency
         needs discussion before it lands (CONTRIBUTING.md); flag heavy ones
         and ones that duplicate something a crate already depends on.
-
-    - path: "vendor/atlas-engine/**"
-      instructions: |
-        Atlas's own port of an Apache-2.0 upstream, maintained as first-party
-        code (ADR-0003, ADR-0011). Apache-2.0 §4(b): every source file Atlas
-        modifies must carry the "Modified by Atlas" notice on its first line,
-        or be listed in vendor/atlas-engine/ATLAS-CHANGES.md if it cannot
-        carry one. Flag a modified file that has neither. Review only the
-        diff; do not suggest restyling upstream code.
 
     - path: "**/*{telemetry,posthog,analytics}*"
       instructions: |

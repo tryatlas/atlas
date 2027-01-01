@@ -22,6 +22,7 @@ fn watching() -> HostSignals {
         expects_watcher: true,
         holds_writer: Some(true),
         worker_alive: true,
+        parked: None,
     }
 }
 
@@ -32,6 +33,7 @@ fn no_watcher_needed() -> HostSignals {
         expects_watcher: false,
         holds_writer: Some(true),
         worker_alive: true,
+        parked: None,
     }
 }
 
@@ -312,6 +314,7 @@ fn a_dead_watcher_moves_the_project_to_stopped() {
         expects_watcher: true,
         holds_writer: Some(true),
         worker_alive: true,
+        parked: None,
     };
     let health = health(&store, stopped);
 
@@ -374,6 +377,7 @@ fn a_second_window_reports_stopped_rather_than_silently_not_recording() {
             expects_watcher: false,
             holds_writer: Some(false),
             worker_alive: true,
+            parked: None,
         },
     );
     assert_eq!(health.state, HealthState::Stopped);
@@ -403,6 +407,7 @@ fn a_project_never_opened_this_process_is_not_another_window() {
             expects_watcher: false,
             holds_writer: None,
             worker_alive: true,
+            parked: None,
         },
     );
     assert_eq!(health.state, HealthState::Ok, "{:?}", health.issues);
@@ -430,6 +435,7 @@ fn a_dead_capture_worker_reports_stopped() {
             expects_watcher: false,
             holds_writer: Some(true),
             worker_alive: false,
+            parked: None,
         },
     );
     assert_eq!(health.state, HealthState::Stopped);
@@ -600,6 +606,7 @@ impl HealthSignalsBoth<'_> {
                 expects_watcher: true,
                 holds_writer: Some(true),
                 worker_alive: true,
+                parked: None,
             },
         )
         .expect("health evaluates")

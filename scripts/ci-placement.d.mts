@@ -10,7 +10,7 @@ export type Placement = "container" | "native" | "skip";
 export interface PlacedJob {
   id: string;
   os: string;
-  flags?: { sandbox?: boolean };
+  flags?: Record<string, unknown>;
 }
 
 export const LINUX_MODES: LinuxMode[];

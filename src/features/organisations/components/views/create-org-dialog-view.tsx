@@ -20,13 +20,7 @@ import {
   Toggle,
 } from "@tryatlas/design";
 
-import {
-  HANDLE_PREFIX,
-  REGIONS,
-  type OrgMode,
-  type RegionId,
-  type SlugState,
-} from "../../lib/org-switcher-model";
+import { REGIONS, type OrgMode, type RegionId, type SlugState } from "../../lib/org-switcher-model";
 
 /**
  * Create-organisation form: a display name (anything) plus a globally-unique
@@ -40,6 +34,8 @@ export function CreateOrgDialogView({
   open,
   onOpenChange,
   signedIn,
+  handlePrefix,
+  server = null,
   name,
   onNameChange,
   handle,
@@ -56,6 +52,10 @@ export function CreateOrgDialogView({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   signedIn: boolean;
+  /** What a handle comes after on the web: "app.tryatlas.cc/". */
+  handlePrefix: string;
+  /** The self-hosted server signed in to; `null` for Atlas Cloud. */
+  server?: string | null;
   name: string;
   onNameChange: (name: string) => void;
   handle: string;
@@ -105,7 +105,7 @@ export function CreateOrgDialogView({
             <FieldLabel htmlFor="create-org-handle">Handle</FieldLabel>
             <InputGroup>
               <InputGroupAddon>
-                <InputGroupText>{HANDLE_PREFIX}</InputGroupText>
+                <InputGroupText>{handlePrefix}</InputGroupText>
               </InputGroupAddon>
               <InputGroupInput
                 id="create-org-handle"
@@ -142,7 +142,7 @@ export function CreateOrgDialogView({
             <div className="flex gap-1.5">
               {(
                 [
-                  ["cloud", "Cloud", !signedIn],
+                  ["cloud", server ?? "Cloud", !signedIn],
                   ["local", "Local", false],
                 ] as const
               ).map(([id, label, isDisabled]) => (
@@ -167,31 +167,33 @@ export function CreateOrgDialogView({
           </Field>
 
           {/* Region — meaningless for a local org, which never leaves this
-              machine. */}
-          <Field>
-            <FieldLabel>Region</FieldLabel>
-            <div className="flex gap-1.5">
-              {REGIONS.map((r) => (
-                <Toggle
-                  key={r.id}
-                  variant="outline"
-                  size="sm"
-                  pressed={region === r.id}
-                  onPressedChange={() => onRegionChange(r.id)}
-                  disabled={r.disabled || !cloud}
-                  title={
-                    !cloud
-                      ? "A local organization isn't hosted anywhere"
-                      : r.disabled
-                        ? "Not available yet"
-                        : undefined
-                  }
-                >
-                  {r.label}
-                </Toggle>
-              ))}
-            </div>
-          </Field>
+              machine, and for somebody's own server, which is where it is. */}
+          {!server && (
+            <Field>
+              <FieldLabel>Region</FieldLabel>
+              <div className="flex gap-1.5">
+                {REGIONS.map((r) => (
+                  <Toggle
+                    key={r.id}
+                    variant="outline"
+                    size="sm"
+                    pressed={region === r.id}
+                    onPressedChange={() => onRegionChange(r.id)}
+                    disabled={r.disabled || !cloud}
+                    title={
+                      !cloud
+                        ? "A local organization isn't hosted anywhere"
+                        : r.disabled
+                          ? "Not available yet"
+                          : undefined
+                    }
+                  >
+                    {r.label}
+                  </Toggle>
+                ))}
+              </div>
+            </Field>
+          )}
         </div>
 
         <DialogFooter>

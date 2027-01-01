@@ -193,7 +193,20 @@ export interface ClaudeImportPreview {
   lines: ClaudeImportLine[];
 }
 
+/** One agent's use of a project's memory since Atlas started. */
+export interface AgentUse {
+  /** The agent's plugin id (`codex-acp`). */
+  agent: string;
+  /** Sessions it was sent a message in. */
+  sessions: number;
+  /** How many of them read memory at least once. */
+  read: number;
+  /** Memories it saved itself; what Atlas captured for it is not counted. */
+  saved: number;
+}
+
 export const sharedMemory = {
+  agentUse: (projectPath: string) => invoke<AgentUse[]>("memory_agent_use", { projectPath }),
   getState: (projectPath: string) => invoke<SharedState>("memory_get_state", { projectPath }),
   query: (projectPath: string, query: string, limit = 20) =>
     invoke<MemoryEvent[]>("memory_query", { projectPath, query, limit }),
@@ -257,22 +270,6 @@ export const sharedMemory = {
    *  Returns how many were written. */
   confirmClaudeImport: (projectPath: string, ids: string[], offeredIds: string[]) =>
     invoke<number>("memory_claude_import_confirm", { projectPath, ids, offeredIds }),
-  appendEvent: (
-    projectPath: string,
-    agent: string,
-    sessionId: string,
-    kind: EventKind,
-    key: string | null,
-    payload: Record<string, unknown>,
-  ) =>
-    invoke<number>("memory_append_event", {
-      projectPath,
-      agent,
-      sessionId,
-      kind,
-      key,
-      payload,
-    }),
 };
 
 /** Where the project's memory mirror is written in its repo, or `null` when

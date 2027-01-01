@@ -377,6 +377,7 @@ fn record(store: &mut Store, native_id: &str, body: &str) -> String {
 
 fn config<'a>(base_url: &str, token: &'a dyn Fn() -> Option<String>) -> SyncConfig<'a> {
     SyncConfig {
+        self_hosted: false,
         base_url: base_url.to_string(),
         org_id: ORG.to_string(),
         workspace_id: WORKSPACE.to_string(),
@@ -645,6 +646,32 @@ fn a_server_error_leaves_rows_pending_rather_than_failing_them() {
     );
     assert_eq!(outcome.failed, 0);
     assert!(outcome.still_pending > 0);
+}
+
+/// A proxy somebody put in front of their own server, passing on the wrong
+/// paths or redirecting. It never saw the rows, so it says nothing about them.
+#[test]
+fn a_misconfigured_proxy_on_a_self_hosted_server_never_fails_a_row() {
+    for status in [404, 405, 301, 308] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = cloud_store(dir.path());
+        record(&mut store, "s1", "hello");
+
+        let stub = Stub::start(vec![Reply::Status(status)], 200);
+        let token = always_token();
+        let outcome = drain(
+            &store,
+            &SyncConfig {
+                self_hosted: true,
+                ..config(&stub.base_url, &token)
+            },
+        )
+        .unwrap();
+
+        assert_eq!(outcome.status, DrainStatus::Offline, "{status}");
+        assert_eq!(outcome.failed, 0, "{status}");
+        assert!(outcome.still_pending > 0, "{status}");
+    }
 }
 
 // ── Auth ────────────────────────────────────────────────────────────────────

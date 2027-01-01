@@ -64,26 +64,6 @@ pub const MAX_BATCH_BYTES: usize = 4 * 1024 * 1024;
 /// Attempts before a row is treated as poison and skipped.
 pub const MAX_ATTEMPTS: i64 = 5;
 
-/// Where the desktop sends artifacts.
-///
-/// Two rungs — environment variable, then a build-time default — matching the
-/// ladder auth already uses. Deliberately **not** telemetry's three-rung ladder
-/// with an on-disk override: a file that redirects where a developer's
-/// transcripts are sent is a phishing foothold, and one stray write should not
-/// be able to create it. An environment variable at least requires code
-/// execution in the user's session.
-pub fn ingest_base() -> String {
-    const DEFAULT: &str = "https://ingest.tryatlas.cc";
-    const BUILD: Option<&str> = option_env!("ATLAS_INGEST_URL");
-
-    let raw = std::env::var("ATLAS_INGEST_URL")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| BUILD.map(str::to_string))
-        .unwrap_or_else(|| DEFAULT.to_string());
-    raw.trim().trim_end_matches('/').to_string()
-}
-
 /// Why a drain stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DrainStatus {
@@ -135,6 +115,10 @@ pub struct DrainOutcome {
 /// failing at the first expiry.
 pub struct SyncConfig<'a> {
     pub base_url: String,
+    /// The server is somebody's own, with whatever they put in front of it. A
+    /// `404` or `405` there is a proxy that does not pass the path on, which
+    /// says nothing about the rows.
+    pub self_hosted: bool,
     pub org_id: String,
     /// Keys the local rows: the path they were written under.
     pub workspace_id: String,
@@ -157,6 +141,9 @@ pub struct SyncConfig<'a> {
 impl SyncConfig<'_> {
     fn client(&self) -> Result<reqwest::blocking::Client> {
         reqwest::blocking::Client::builder()
+            // A redirected POST arrives as a GET, and the page it lands on
+            // answers 200: rows would be marked sent that nobody received.
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(self.timeout)
             .build()
             .map_err(|e| Error::Remote(format!("http client: {e}")))
@@ -498,7 +485,8 @@ fn push(
             retry_after: parse_retry_after(&response),
         },
         // 5xx is the server's problem, not this row's.
-        500..=599 => Push::Unreachable,
+        500..=599 | 300..=399 => Push::Unreachable,
+        404 | 405 if config.self_hosted => Push::Unreachable,
         _ => Push::Rejected,
     }
 }
@@ -1214,25 +1202,5 @@ mod tests {
             preselect(&[project("atlas", Some("root-1"), None)], None, None),
             Preselection::None
         );
-    }
-
-    /// One test, because these mutate a process-global and `cargo test` runs
-    /// tests in parallel — split apart they race each other and fail at random.
-    #[test]
-    fn the_ingest_base_resolves_through_its_ladder() {
-        std::env::set_var("ATLAS_INGEST_URL", "http://127.0.0.1:9999/");
-        assert_eq!(
-            ingest_base(),
-            "http://127.0.0.1:9999",
-            "an override wins, with no trailing slash"
-        );
-
-        std::env::set_var("ATLAS_INGEST_URL", "   ");
-        assert!(
-            ingest_base().starts_with("https://"),
-            "an empty override falls through rather than pointing at nothing"
-        );
-
-        std::env::remove_var("ATLAS_INGEST_URL");
     }
 }

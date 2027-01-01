@@ -93,7 +93,7 @@ pub fn ingest(envelope: &SessionDeltaEnvelope, store: &SharedMemoryStore) {
 
 /// Whether `path` is a file of the project the session at `cwd` works in:
 /// under `cwd` or under its scope (the repository's root and worktrees).
-fn in_project(cwd: &str, path: &str) -> bool {
+pub(super) fn in_project(cwd: &str, path: &str) -> bool {
     if atlas_memory::record::path_in_dirs(path, &[std::path::PathBuf::from(cwd)]) {
         return true;
     }
@@ -188,16 +188,22 @@ pub fn classify(delta: &SessionDelta, session_id: &str, agent: &str) -> Vec<RawE
                 .title
                 .clone()
                 .unwrap_or_else(|| tool_call.tool_name.clone());
-            atlas_checkpoint::tools::extract_paths(&tool_call.locations, &[], &tool_call.arguments)
-                .into_iter()
-                .map(|path| RawEvent {
-                    agent: agent.to_string(),
-                    session_id: session_id.to_string(),
-                    kind: EventKind::FileChanged,
-                    key: path.clone(),
-                    payload: serde_json::json!({ "path": path, "summary": cap(&summary) }),
-                })
-                .collect()
+            // An agent may name the file in its diff alone.
+            let diffs = super::capture::diff_paths(&tool_call.content_blocks);
+            atlas_checkpoint::tools::extract_paths(
+                &tool_call.locations,
+                &diffs,
+                &tool_call.arguments,
+            )
+            .into_iter()
+            .map(|path| RawEvent {
+                agent: agent.to_string(),
+                session_id: session_id.to_string(),
+                kind: EventKind::FileChanged,
+                key: path.clone(),
+                payload: serde_json::json!({ "path": path, "summary": cap(&summary) }),
+            })
+            .collect()
         }
 
         // A completed assistant message → conservative keyword scan for explicit
@@ -399,6 +405,96 @@ mod tests {
                 started_at_ms: None,
                 ended_at_ms: None,
             },
+        }
+    }
+
+    /// What an agent's own `session/update`s for one call become in memory:
+    /// through a real thread and projector, as in the app.
+    fn captured(updates: &[serde_json::Value]) -> Vec<String> {
+        use atlas_acp_thread::{test_support::FakeConnection, AcpThread};
+        use std::sync::{Arc, Mutex};
+
+        struct Sink(Mutex<Vec<String>>);
+        impl atlas_agent_delta::DeltaSink for Sink {
+            fn emit(&self, envelope: SessionDeltaEnvelope) {
+                let events = classify(&envelope.delta, "s1", "x");
+                let files = events
+                    .into_iter()
+                    .filter(|e| e.kind == EventKind::FileChanged);
+                self.0.lock().unwrap().extend(files.map(|e| e.key));
+            }
+        }
+        let sink = Arc::new(Sink(Mutex::default()));
+        let projector = atlas_agent_delta::DeltaProjector::new(sink.clone());
+        let id = agent_client_protocol::v1::schema::SessionId::new("s1");
+        let events = (projector.thread_events())(&"stub".into(), &id);
+        let connection = FakeConnection::builder().agent("stub").build().0;
+        let thread = Arc::new(Mutex::new(AcpThread::new(
+            id.clone(),
+            connection,
+            vec!["/p".into()],
+            None,
+            events,
+        )));
+        let mut events = projector
+            .register(atlas_agent_wire::AgentId::new(), thread.clone())
+            .expect("registered");
+        for update in updates {
+            let update = serde_json::from_value(update.clone()).expect("a session update");
+            thread
+                .lock()
+                .unwrap()
+                .handle_session_update(update)
+                .unwrap();
+            while let Ok(event) = events.try_recv() {
+                projector.apply(&id, event);
+            }
+        }
+        let mut files = sink.0.lock().unwrap().clone();
+        files.dedup();
+        files
+    }
+
+    /// Every agent's edits reach the next agent's briefing, each in the shape
+    /// its own adapter sends (recorded 2026-12-27 from codex-acp 2.18.0 and
+    /// OpenCode 2.6.7; paths shortened).
+    #[test]
+    fn codex_and_opencode_edits_are_captured() {
+        let codex = [
+            serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": "exec-1",
+                "kind": "edit", "title": "Editing files", "status": "in_progress",
+                "content": [{"type": "diff", "oldText": "a", "newText": "b",
+                    "path": "/p/README.md", "_meta": {"kind": "update"}}],
+                "locations": [{"path": "/p/README.md"}]}),
+            serde_json::json!({"sessionUpdate": "tool_call_update", "toolCallId": "exec-1",
+                "status": "completed"}),
+        ];
+        assert_eq!(captured(&codex), ["/p/README.md"]);
+        // `locations` is optional in ACP; the diff names the file as well.
+        let mut diff_only = codex;
+        diff_only[0]["locations"] = serde_json::json!([]);
+        assert_eq!(captured(&diff_only), ["/p/README.md"]);
+
+        for (tool, input) in [
+            (
+                "edit",
+                serde_json::json!({"path": "a.py", "oldString": "a", "newString": "b"}),
+            ),
+            ("write", serde_json::json!({"path": "a.py", "content": "b"})),
+        ] {
+            let opencode = [
+                serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": "c1",
+                    "name": tool, "title": tool, "kind": "edit", "status": "pending",
+                    "locations": [], "rawInput": {}}),
+                serde_json::json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+                    "status": "in_progress", "kind": "edit", "title": tool,
+                    "locations": [{"path": "/p/a.py"}], "rawInput": input}),
+                serde_json::json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+                    "status": "completed", "locations": [{"path": "/p/a.py"}],
+                    "content": [{"type": "diff", "path": "/p/a.py", "oldText": "a",
+                        "newText": "b"}]}),
+            ];
+            assert_eq!(captured(&opencode), ["/p/a.py"], "{tool}");
         }
     }
 

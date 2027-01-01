@@ -1,4 +1,5 @@
 import { useAuthStore } from "@/features/auth/stores/auth-store";
+import { useActiveRemoteOrgId } from "@/features/organisations/lib/org-server";
 import { useOrgStore } from "@/features/organisations/stores/org-store";
 import type { Organisation } from "@/features/organisations/types";
 import { Callout } from "@tryatlas/design";
@@ -25,6 +26,7 @@ import { UnboundState } from "./unbound-state";
 import { BoundStateView } from "./views/bound-state-view";
 import { CaptureRadar } from "./views/capture-radar";
 import { DisclosureStep } from "./views/disclosure-step";
+import { serverName } from "@/features/auth/lib/server-name";
 
 export type { CloudDraft } from "../lib/capture-flow";
 
@@ -106,10 +108,9 @@ export function CapturePopover({
   // uses; being signed in is checked separately, because signing out does not
   // move you out of a synced Organisation.
   const activeOrg = organisations.find((org) => org.id === activeOrganisationId) ?? null;
+  const remoteOrgId = useActiveRemoteOrgId();
   const cloudOrgs =
-    activeOrg?.remoteId && activeOrg.syncEnabled
-      ? [activeOrg as Organisation & { remoteId: string }]
-      : [];
+    activeOrg?.syncEnabled && remoteOrgId ? [activeOrg as Organisation & { remoteId: string }] : [];
 
   const {
     binding,
@@ -133,9 +134,11 @@ export function CapturePopover({
     ? "Install git to share with an Organization"
     : !signedIn
       ? "Sign in to share with an Organization"
-      : cloudOrgs.length === 0
-        ? `“${activeOrg?.name ?? "This Organization"}” is local-only — sync it to use Cloud`
-        : null;
+      : activeOrg?.remoteId && !remoteOrgId
+        ? `“${activeOrg.name}” is on ${serverName(activeOrg.server)}. Switch to your account there to share`
+        : cloudOrgs.length === 0
+          ? `“${activeOrg?.name ?? "This Organization"}” is local-only — sync it to use Cloud`
+          : null;
 
   // See `loaded`: rendering before the first read flashes the wrong state.
   if (!loaded) return null;

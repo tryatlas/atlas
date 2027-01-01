@@ -1,4 +1,4 @@
-//! Fused retrieval (Step 6) — the single recall path over the project's memory
+//! Fused retrieval — the single recall path over the project's memory
 //! index. Every agent reaches it the same way: the `memory_search` tool on the
 //! memory tool server, whose `IndexSearch` closure (`src-tauri` `agents.rs`)
 //! calls `memory_retrieve::retrieve`. Nothing is pushed into prompts (ADR-0010).
@@ -18,19 +18,17 @@
 //!
 //! The graph memory that used to be a down-weighted secondary list was removed
 //! (#89): what it held (the legacy shared log) lives in the record store, whose
-//! entries are in the HNSW corpus.
+//! entries are documents of the index.
 //!
 //! 4. **Relevance floor.** RRF ranks; it never says "nothing here". So a hit
 //!    is admitted only on evidence of its own: its text carries query terms
 //!    worth at least [`MIN_TERM_COVERAGE`] of the query's IDF weight
 //!    ([`QueryTerms`]), or its meaning stands out of the corpus — a cosine at
 //!    least [`DENSE_OUTLIER_Z`] standard deviations above the query's mean
-//!    similarity to every doc. The z-score, not a raw cosine, because a raw
+//!    similarity to every doc, or one of its best few above what the model
+//!    is known to give a real answer ([`relevant_cosine`]). The z-score, not a raw cosine, because a raw
 //!    cosine is model-specific (bge puts unrelated text at 0.5–0.7, MiniLM at
 //!    0.1–0.3). A query with no evidence anywhere returns nothing.
-//!
-//! HyDE / lexical query expansion (the expensive full-Hybrid path) is left behind
-//! the off-by-default [`ENABLE_HYDE_EXPANSION`] flag — not implemented here.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -81,6 +79,21 @@ pub const MIN_UNCORROBORATED_COVERAGE: f32 = 0.5;
 /// on a live bge-base store: the best dense hit of a query with no answer sat
 /// at z 2.2–3.6, of one with an answer at z 4.1–6.4.
 pub const DENSE_OUTLIER_Z: f32 = 4.0;
+/// The cosine at which `model`'s best matches ([`MEANING_ADMITTED`] of them)
+/// are taken as relevant without standing out of the corpus. A question about
+/// a subject the corpus is full of matches many documents fairly well, so
+/// none of them is an outlier: on this repository's own docs the document
+/// that answers was ranked first by meaning for 14 of 18 questions, and
+/// [`DENSE_OUTLIER_Z`] dropped it for 11.
+///
+/// Per model, because a cosine is: only measured ones are listed
+/// (`tests/document_search.rs`). MiniLM: questions with an answer peaked at
+/// 0.37–0.57, twelve without one at 0.11–0.37.
+fn relevant_cosine(model: &str) -> Option<f32> {
+    model.starts_with("all-MiniLM-L6-v2-").then_some(0.38)
+}
+/// How many documents [`relevant_cosine`] may admit for one query.
+const MEANING_ADMITTED: usize = 3;
 /// The passage a document's words are judged on by the relevance floor
 /// (about 300 tokens, `memory_search`'s excerpt size). A query's terms
 /// scattered across a long transcript are not an answer.
@@ -88,15 +101,9 @@ pub const PASSAGE_BYTES: usize = 1200;
 /// Below this many embedded docs a mean and deviation say nothing, so the
 /// dense leg is admitted on the cosine floor alone, as before the floor.
 const MIN_BACKGROUND_DOCS: usize = 30;
-/// The most corpus vectors read to estimate the background. A larger corpus
+/// The most passage vectors read to estimate the background. A larger corpus
 /// samples its best-scoring part, which raises the mean: stricter, never laxer.
 const BACKGROUND_SAMPLE_MAX: usize = 20_000;
-
-/// Off-by-default flag for HyDE / lexical query expansion (the full 183s/Q Hybrid
-/// path). Intentionally unimplemented in Step 6 — wired in a later step. Marked
-/// `allow(dead_code)` so the seam is visible without tripping the linter.
-#[allow(dead_code)]
-pub(crate) const ENABLE_HYDE_EXPANSION: bool = false;
 
 /// One ranked candidate (its in-list position is its rank).
 #[derive(Debug, Clone)]
@@ -106,28 +113,46 @@ struct Ranked {
 }
 
 impl MemoryEngine {
-    /// Retrieval over the HNSW, with global memory blended in when local is
+    /// Document search, with global memory blended in when local is
     /// sparse. Returns up to `limit` deduped [`RetrievedDoc`]s, embedding-floored.
     /// Empty on a trivial query or when nothing clears the cosine floor.
+    ///
+    /// Keywords alone answer when there is no `provider` (the model is not
+    /// downloaded), and while the index is still on another model: vectors of
+    /// two models are not comparable, even at the same dimension.
     pub async fn retrieve(
-        &self,
+        self: &std::sync::Arc<Self>,
         query: &str,
         limit: usize,
-        provider: &MiniLmProvider,
+        provider: Option<&MiniLmProvider>,
     ) -> Vec<RetrievedDoc> {
         // Also checked by `retrieve_with_vector`; here it spares the model call.
         if query.trim().len() < 4 || limit == 0 {
             return Vec::new();
         }
 
-        let qvec = match embed_query(query, provider).await {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::debug!(target: "atlas_memory::retrieve", "embedding recall failed: {e}");
-                None
-            }
+        let qvec = match provider.filter(|p| self.index_params_match(p)) {
+            Some(provider) => provider
+                .embed_query(query)
+                .await
+                .map_err(|e| {
+                    tracing::debug!(target: "atlas_memory::retrieve", "embedding recall failed: {e}");
+                })
+                .ok(),
+            None => None,
         };
-        self.retrieve_with_vector(query, qvec.as_deref(), limit, &crate::global::global_dir())
+        // Ranking reads thousands of vectors and rows: off the async runtime.
+        let (engine, query) = (self.clone(), query.to_string());
+        tokio::task::spawn_blocking(move || {
+            engine.retrieve_with_vector(
+                &query,
+                qvec.as_deref(),
+                limit,
+                &crate::global::global_dir(),
+            )
+        })
+        .await
+        .unwrap_or_default()
     }
 
     /// [`retrieve`](Self::retrieve) once the query is embedded (`None` when it
@@ -155,31 +180,33 @@ impl MemoryEngine {
         // ── 1b. Keywords (BM25) ───────────────────────────────────────────────
         let bm25_ranked = self.bm25_candidates(query, pool);
 
-        // ── 2. Floor → Jaccard dedup → top-`limit` ────────────────────────────
+        // ── 2. Floor → fuse → Jaccard dedup → top-`limit` ─────────────────────
+        // Each leg votes only for what it has evidence for. Fused before the
+        // floor, a document two weak signals brushed against outranked the
+        // one a strong signal found.
         let terms = self.query_terms(query);
-        let dense: HashSet<&str> = embed_ranked.iter().map(|r| r.id.as_str()).collect();
-        let embedded_query = qvec.is_some();
-        let admitted = |fused: Vec<(RetrievedDoc, f32)>| -> Vec<(RetrievedDoc, f32)> {
-            fused
-                .into_iter()
-                .filter(|(d, _)| {
-                    let by_meaning = dense.contains(d.id.as_str())
-                        && outliers.as_ref().is_none_or(|o| o.contains(&d.id));
-                    let corroborated = !embedded_query || dense.contains(d.id.as_str());
-                    let min = if corroborated {
-                        MIN_TERM_COVERAGE
-                    } else {
-                        MIN_UNCORROBORATED_COVERAGE
-                    };
-                    by_meaning || terms.supports_passage(&d.title, &d.text, min)
-                })
-                .collect()
+        let near: HashSet<&str> = embed_ranked.iter().map(|r| r.id.as_str()).collect();
+        let by_words = |r: &Ranked| {
+            let corroborated = qvec.is_none() || near.contains(r.id.as_str());
+            let min = if corroborated {
+                MIN_TERM_COVERAGE
+            } else {
+                MIN_UNCORROBORATED_COVERAGE
+            };
+            terms.supports_passage(&r.doc.title, &r.doc.text, min)
         };
+        let meant: Vec<Ranked> = embed_ranked
+            .iter()
+            .filter(|r| outliers.as_ref().is_none_or(|o| o.contains(&r.id)))
+            .cloned()
+            .collect();
+        let worded: Vec<Ranked> = bm25_ranked
+            .iter()
+            .filter(|r| by_words(r))
+            .cloned()
+            .collect();
         let local = jaccard_dedup(
-            admitted(rrf_fuse_weighted(&[
-                (&embed_ranked, W_EMBED),
-                (&bm25_ranked, W_BM25),
-            ])),
+            rrf_fuse_weighted(&[(&meant, W_EMBED), (&worded, W_BM25)]),
             limit,
         );
 
@@ -189,16 +216,21 @@ impl MemoryEngine {
         if local.len() >= LOCAL_SPARSE_THRESHOLD {
             return local;
         }
-        let global_ranked = global_candidates(global_dir, query, pool);
+        let global_ranked: Vec<Ranked> = global_candidates(global_dir, query, pool)
+            .into_iter()
+            .filter(by_words)
+            .collect();
         if global_ranked.is_empty() {
             return local;
         }
-        let fused = rrf_fuse_weighted(&[
-            (&embed_ranked, W_EMBED),
-            (&bm25_ranked, W_BM25),
-            (&global_ranked, W_GLOBAL),
-        ]);
-        jaccard_dedup(admitted(fused), limit)
+        jaccard_dedup(
+            rrf_fuse_weighted(&[
+                (&meant, W_EMBED),
+                (&worded, W_BM25),
+                (&global_ranked, W_GLOBAL),
+            ]),
+            limit,
+        )
     }
 
     /// Cosine hits for an embedded query that clear the floor, ranked best
@@ -210,9 +242,10 @@ impl MemoryEngine {
         qvec: &[f32],
         pool: usize,
     ) -> (Vec<Ranked>, Option<HashSet<String>>) {
-        let embedded = self.corpus().len();
-        if embedded < MIN_BACKGROUND_DOCS {
-            let hits = self.corpus().search_dense(qvec, pool);
+        let passages = self.corpus().passages_len();
+        if self.corpus().len() < MIN_BACKGROUND_DOCS {
+            let mut hits = self.corpus().search_dense(qvec, passages);
+            hits.truncate(pool);
             let ranked = apply_cosine_floor(hits, COSINE_FLOOR)
                 .into_iter()
                 .filter_map(|(id, _sim)| self.ranked(id))
@@ -221,8 +254,16 @@ impl MemoryEngine {
         }
         let mut all = self
             .corpus()
-            .search_dense(qvec, embedded.min(BACKGROUND_SAMPLE_MAX));
-        let outliers = dense_outliers(&all, DENSE_OUTLIER_Z);
+            .search_dense(qvec, passages.min(BACKGROUND_SAMPLE_MAX));
+        let mut outliers = dense_outliers(&all, DENSE_OUTLIER_Z);
+        if let Some(floor) = relevant_cosine(self.corpus().model()) {
+            outliers.extend(
+                all.iter()
+                    .take(MEANING_ADMITTED)
+                    .filter(|(_, sim)| *sim >= floor)
+                    .map(|(id, _)| id.clone()),
+            );
+        }
         all.truncate(pool);
         let ranked = apply_cosine_floor(all, COSINE_FLOOR)
             .into_iter()
@@ -234,11 +275,7 @@ impl MemoryEngine {
     /// The query's terms, weighted by their rarity in the corpus.
     fn query_terms(&self, query: &str) -> QueryTerms {
         let docs = self.corpus().len();
-        QueryTerms::new(query).weighted(docs, |word| {
-            self.corpus()
-                .search_bm25(word, docs)
-                .map_or(0, |ids| ids.len())
-        })
+        QueryTerms::new(query).weighted(docs, |word| self.corpus().count_bm25(word).unwrap_or(0))
     }
 
     /// Docs whose words match the query (BM25), best first.
@@ -266,17 +303,6 @@ impl MemoryEngine {
             id,
         })
     }
-}
-
-/// The query's embedding, or `None` when the model returned none.
-async fn embed_query(query: &str, provider: &MiniLmProvider) -> anyhow::Result<Option<Vec<f32>>> {
-    use crate::embedding::EmbeddingProvider;
-
-    let vecs = provider
-        .embed_batch(std::slice::from_ref(&query.to_string()))
-        .await
-        .map_err(|e| anyhow::anyhow!("embed query: {e}"))?;
-    Ok(vecs.into_iter().next())
 }
 
 /// Keep only hits whose raw cosine similarity is at/above `floor`. usearch already
@@ -1010,7 +1036,7 @@ mod fixture_corpus {
         )
         .unwrap();
 
-        let mut engine = MemoryEngine::open(root.to_path_buf());
+        let engine = MemoryEngine::open(root.to_path_buf());
         let docs: [(&str, &str, &str, &str, usize); 5] = [
             (
                 "claude:auth.md",
@@ -1205,7 +1231,7 @@ mod relevance_floor {
     /// other, and embeds on the shared axis 0 plus its own axis `i`. Doc 7
     /// also names the grep `prefilter`.
     fn engine(root: &std::path::Path) -> MemoryEngine {
-        let mut engine = MemoryEngine::open(root.to_path_buf());
+        let engine = MemoryEngine::open(root.to_path_buf());
         let docs: Vec<(crate::CorpusDoc, Vec<f32>)> = (1..=40)
             .map(|i| {
                 let extra = if i == 7 {

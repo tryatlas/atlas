@@ -1,8 +1,9 @@
 import { toast } from "sonner";
 import { UNTITLED_SESSION, useChatStore } from "@/features/chat/stores/chat-store";
+import { openSettingsSection } from "@/features/settings/lib/open-settings";
 import { useSettingsStore } from "@/features/settings/stores/settings-store";
 import {
-  NATIVE_AGENT,
+  NO_AGENT_ID,
   isBusyAgentStatus,
   type PendingSend,
   type SwitchableAgent,
@@ -92,7 +93,7 @@ export function switchAgentForTab(
   }
   const chat = useChatStore.getState();
   const sess = chat.sessions[tabId];
-  if ((sess?.agentType ?? NATIVE_AGENT) === next) {
+  if ((sess?.agentType ?? NO_AGENT_ID) === next) {
     if (opts.model) chat.actions.setAcpModel(tabId, opts.model);
     return;
   }
@@ -115,7 +116,7 @@ export function switchAgentForTab(
     useSettingsStore.getState().settings.rememberBeforeSwitch &&
     advertisesCommand(sess, REMEMBER_COMMAND)
   ) {
-    void rememberThenSwitch(tabId, sess.agentType ?? NATIVE_AGENT, next, opts.model);
+    void rememberThenSwitch(tabId, sess.agentType ?? NO_AGENT_ID, next, opts.model);
     return;
   }
   let handoff: MentionPastSession | undefined;
@@ -143,7 +144,7 @@ export function switchAgentForTab(
       };
     }
   }
-  const previousAgent = sess?.agentType ?? NATIVE_AGENT;
+  const previousAgent = sess?.agentType ?? NO_AGENT_ID;
   const [firstTyped, ...restTyped] = opts.typed ?? [];
   // Whole, not as strip text: each keeps its mentions and images, and a long
   // one its every byte (ACP audit findings 78 and 80).
@@ -281,7 +282,7 @@ function retargetPendingSwitch(
 /** Whether `tabId` still exists and is still bound to `agent`. */
 function stillOn(tabId: string, agent: string): boolean {
   const sess = useChatStore.getState().sessions[tabId];
-  return !!sess && (sess.agentType ?? NATIVE_AGENT) === agent;
+  return !!sess && (sess.agentType ?? NO_AGENT_ID) === agent;
 }
 
 /** Stop the tab's running turn (as its Stop button does) and wait a little for
@@ -396,16 +397,21 @@ export function isStartingOnly(
   return !!sess && sess.status === "running" && !!sess.pendingSend && !sess.acpSessionId;
 }
 
-/** The next agent in the ⌥/ rotation for a tab — first-party agents in their
- *  fixed order, then any installed registry externals. */
-function nextAgentForTab(tabId: string): SwitchableAgent {
+/** The next agent in the ⌥/ rotation for a tab, or null when no agent is
+ *  installed to move to. */
+function nextAgentForTab(tabId: string): SwitchableAgent | null {
   const rotation = switchableAgentIds();
+  if (rotation.length === 0) return null;
   const cur = useChatStore.getState().sessions[tabId]?.agentType;
-  const idx = rotation.indexOf(cur ?? NATIVE_AGENT);
-  return rotation[(Math.max(idx, 0) + 1) % rotation.length];
+  // An agent not in the rotation (removed, or none) starts it from the top.
+  return rotation[(rotation.indexOf(cur ?? NO_AGENT_ID) + 1) % rotation.length];
 }
 
-/** Advance a chat tab to the next agent (⌥/ and the composer's agent pill). */
+/** Advance a chat tab to the next agent (⌥/ and the composer's agent pill).
+ *  With none installed there is nothing to advance to: the page that adds one
+ *  opens instead. */
 export function cycleChatAgent(tabId: string): void {
-  switchAgentForTab(tabId, nextAgentForTab(tabId));
+  const next = nextAgentForTab(tabId);
+  if (next) switchAgentForTab(tabId, next);
+  else openSettingsSection("agents");
 }

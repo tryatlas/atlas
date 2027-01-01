@@ -10,7 +10,7 @@ import {
   disconnectAgent,
   finishTurn,
   playTranscript,
-  requestPermission,
+  requestPermissionLongArgs,
   setSeedTranscript,
   setStatus,
   showRetry,
@@ -219,7 +219,7 @@ export const chatTools: Scenario = {
     // know `__atlasMock.actions` exists. Left pending like the live command
     // above — nothing auto-resolves it.
     await new Promise((r) => setTimeout(r, 3500));
-    await requestPermission();
+    await requestPermissionLongArgs();
   },
   actions: {
     /** Complete the running command: `__atlasMock.actions.finishLive()`. */

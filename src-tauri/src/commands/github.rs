@@ -367,6 +367,7 @@ fn parse_github_https(clone_url: &str) -> Result<(String, String), String> {
 
 #[tauri::command]
 pub async fn clone_github_repo(
+    app: tauri::AppHandle,
     project_path: String,
     clone_url: String,
     repo_name: String,
@@ -389,7 +390,7 @@ pub async fn clone_github_repo(
     }
 
     let dest_str = dest.to_string_lossy().to_string();
-    tokio::task::spawn_blocking(move || {
+    let result = tokio::task::spawn_blocking(move || {
         let url = format!("https://github.com/{owner}/{repo}.git");
         // No terminal prompt, as on every git run: an auth failure fails
         // fast instead of wedging a hidden child process.
@@ -407,7 +408,8 @@ pub async fn clone_github_repo(
         Ok(dest_str)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    crate::telemetry::track_ok(&app, "github_repo_cloned", serde_json::json!({}), result)
 }
 
 // All async + spawn_blocking — see the comment in knowledge.rs for the

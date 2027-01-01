@@ -476,12 +476,7 @@ pub(crate) mod test_support {
         let mut capture = Capture::new(&mut store, ProjectMode::Local);
         let key = SessionKey {
             workspace_id: crate::commands::capture::project_id_for(std::path::Path::new(project)),
-            // As live capture files it: the native agent under its own source.
-            source: if agent == atlas_native_agent::ATLAS_AGENT_ID {
-                Source::Native
-            } else {
-                Source::Acp
-            },
+            source: Source::Acp,
             native_session_id: native_id.into(),
         };
         let (mut turn, mut row) = (0i64, String::new());

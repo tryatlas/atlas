@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use agent_client_protocol::schema::v1 as acp;
+use agent_client_protocol::v1::schema as acp;
 use atlas_terminal::command::{
     CommandExit, CommandTerminal, OutputBuffer, DEFAULT_OUTPUT_BYTE_LIMIT,
 };

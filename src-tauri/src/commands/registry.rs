@@ -407,6 +407,45 @@ pub(crate) async fn seed_installed_launch_defaults(
     settings
 }
 
+/// A setting a launch default depends on changed: apply it to every installed
+/// agent. A running agent keeps its environment until it restarts, which the
+/// catalog then offers.
+pub(crate) fn reseed_launch_defaults<R: tauri::Runtime>(app: &AppHandle<R>) {
+    let Some(host) = app.try_state::<Arc<AgentHost>>().map(|h| h.inner().clone()) else {
+        return;
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _write = settings_write().await;
+        let data_dir = app_data_dir(&app);
+        let before = match installed_settings(&data_dir).await {
+            Ok(settings) => settings,
+            Err(e) => {
+                tracing::warn!(target: "atlas::agents", "launch defaults not applied: {e}");
+                return;
+            }
+        };
+        let mut after = before.clone();
+        if !atlas_agent_store::launch_defaults::seed_all(&mut after, seed_conditions(&app)) {
+            return;
+        }
+        let changed: Vec<String> = after
+            .0
+            .iter()
+            .filter(|(id, entry)| before.0.get(*id) != Some(*entry))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if let Err(e) = persist(&host, &data_dir, after).await {
+            tracing::warn!(target: "atlas::agents", "launch defaults not applied: {e}");
+            return;
+        }
+        for id in &changed {
+            super::agent_config::mark_stale(&host, id);
+        }
+        super::catalog::emit_catalog_changed(&app, "settings");
+    });
+}
+
 /// The installed map with one entry added or replaced.
 fn with_entry(
     mut settings: atlas_agent_store::AllAgentServersSettings,
@@ -568,7 +607,7 @@ pub(crate) async fn persist(
     Ok(())
 }
 
-fn app_data_dir(app: &AppHandle) -> std::path::PathBuf {
+fn app_data_dir<R: tauri::Runtime>(app: &AppHandle<R>) -> std::path::PathBuf {
     app.path()
         .app_data_dir()
         .unwrap_or_else(|_| std::env::temp_dir())

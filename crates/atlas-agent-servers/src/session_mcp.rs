@@ -24,7 +24,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agent_client_protocol::schema::v1 as acp;
+use agent_client_protocol::v1::schema as acp;
 use atlas_acp_thread::AgentId;
 
 /// What a session is being opened for, as the host sees it.
@@ -34,7 +34,7 @@ pub struct SessionMcpRequest {
     /// Whether the agent advertised `mcpCapabilities.http` at `initialize`.
     pub http_mcp: bool,
     /// Whether this connection carries **UI control**: its agent runs inside
-    /// the Atlas process, so Atlas vouches for what its tool calls may do and
+    /// the Atlas process (none does today, ADR-0032), so Atlas vouches for what its tool calls may do and
     /// may hand it the UI tool server (ADR-0012). A property of the
     /// connection, like `http_mcp`, never of which agent it is. ACP has no
     /// capability for it, so an ACP connection never sets it.
@@ -62,272 +62,76 @@ pub struct SessionMcpRequest {
     pub session_id: Option<acp::SessionId>,
 }
 
-/// A call to one of the tools a host's server offered, stopped before it runs
-/// until the user approves it — an **outward action** (ADR-0014).
-#[derive(Debug, Clone, Copy)]
-pub struct CallToApprove<'a> {
-    /// The session the call was made in.
-    pub session_id: &'a acp::SessionId,
-    /// The server's name in the agent's MCP configuration (`atlas_org`).
-    pub server: &'a str,
-    /// The tool's bare name (`org_comment_reply`).
-    pub tool: &'a str,
-    /// The arguments exactly as the tool will receive them.
-    pub arguments: &'a serde_json::Value,
-}
-
-/// What the approval card says about a call: a title naming the act and whom
-/// it reaches, the recipient in full, and the exact words that will leave the
-/// device.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CallDescription {
-    /// One line: "Reply on Ada Lovelace's comment".
-    pub title: String,
-    /// Who and where it reaches: the thread and its author, a channel, a DM.
-    pub recipient: String,
-    /// The full text that will be posted, never shortened.
-    pub body: String,
-}
-
 /// Decides the MCP servers each session is handed. Supplied by the host
 /// through `ConnectOptions`.
 pub trait SessionMcpServers: Send + Sync {
     fn offer(&self, request: &SessionMcpRequest) -> SessionMcpOffer;
-
-    /// Describes a call to one of the offered servers' tools that is waiting
-    /// on the user's approval, for the approval card. The host owns the
-    /// servers, so only the host can say who a call reaches (a comment id is
-    /// not a person). `None` — the default — leaves the card to the tool's own
-    /// name and arguments. Boxed, because the trait is used as `dyn` and a
-    /// description may have to ask the host's cloud.
-    fn describe_call(
-        &self,
-        call: CallToApprove<'_>,
-    ) -> futures::future::BoxFuture<'static, Option<CallDescription>> {
-        let _ = call;
-        Box::pin(async { None })
-    }
-
-    /// The user approved this exact call — on its card, or through an "Allow
-    /// for this session" that covers it — and the connection is about to let
-    /// it run. The host records it ([`OutwardConsent`]) so the server that
-    /// answers the call can check the user really was asked: an engine that
-    /// runs a call without asking (bypass mode approves every prompted tool
-    /// unasked) leaves no record, and the server refuses. The default records
-    /// nothing, for a host whose servers take no outward action.
-    fn approved_call(&self, call: CallToApprove<'_>) {
-        let _ = call;
-    }
-}
-
-/// The user's approvals of outward calls, one per approved call, held by the
-/// host between the connection that asked and the tool server that answers
-/// (ADR-0014).
-///
-/// The connection records a call when the user approves it
-/// ([`SessionMcpServers::approved_call`]); the tool server
-/// [takes](Self::take) the record when the call arrives, and posts only if
-/// there was one. Keyed by session, server, tool and the arguments exactly as
-/// the tool receives them, so an approval of one reply cannot send another,
-/// and consumed on use, so one approval sends once. A record nobody takes —
-/// the call never reached the server — lapses after [`CONSENT_LIFETIME`].
-#[derive(Default)]
-pub struct OutwardConsent {
-    approved: std::sync::Mutex<Vec<ApprovedCall>>,
-}
-
-/// How long an approved call's record waits for the call to reach its server.
-/// The engine calls the tool as soon as it hears the answer, so this only
-/// bounds records for calls that never arrived.
-pub const CONSENT_LIFETIME: std::time::Duration = std::time::Duration::from_secs(300);
-
-struct ApprovedCall {
-    session_id: String,
-    server: String,
-    tool: String,
-    arguments: serde_json::Value,
-    at: std::time::Instant,
-}
-
-/// Arguments as compared: no arguments and an empty object are the same call.
-/// Object equality ignores key order, so the order a client wrote them in
-/// does not matter.
-fn canonical(arguments: &serde_json::Value) -> serde_json::Value {
-    match arguments {
-        serde_json::Value::Null => serde_json::Value::Object(serde_json::Map::new()),
-        other => other.clone(),
-    }
-}
-
-impl OutwardConsent {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Records that the user approved `call`.
-    pub fn record(&self, call: CallToApprove<'_>) {
-        let mut approved = self
-            .approved
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        approved.retain(|a| a.at.elapsed() < CONSENT_LIFETIME);
-        approved.push(ApprovedCall {
-            session_id: call.session_id.to_string(),
-            server: call.server.to_string(),
-            tool: call.tool.to_string(),
-            arguments: canonical(call.arguments),
-            at: std::time::Instant::now(),
-        });
-    }
-
-    /// Whether the user approved this call, spending the approval: `true`
-    /// once per recorded approval, `false` for a call nobody asked about.
-    pub fn take(
-        &self,
-        session_id: &str,
-        server: &str,
-        tool: &str,
-        arguments: &serde_json::Value,
-    ) -> bool {
-        let arguments = canonical(arguments);
-        let mut approved = self
-            .approved
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        approved.retain(|a| a.at.elapsed() < CONSENT_LIFETIME);
-        let found = approved.iter().position(|a| {
-            a.session_id == session_id
-                && a.server == server
-                && a.tool == tool
-                && a.arguments == arguments
-        });
-        found.map(|i| approved.remove(i)).is_some()
-    }
-}
-
-impl std::fmt::Debug for OutwardConsent {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let pending = self.approved.lock().map_or(0, |a| a.len());
-        f.debug_struct("OutwardConsent")
-            .field("pending", &pending)
-            .finish()
-    }
 }
 
 /// Told how an offer ended: `Some(id)` when the session it was made for
 /// opened with that id, `None` when it never did.
 type Settle = Box<dyn FnOnce(Option<&acp::SessionId>) + Send>;
 
-/// Per offered server, the tools that must ask the user before they run —
-/// its **outward actions** (ADR-0014). The host owns its servers, so the host
-/// declares which of their tools reach another person; a connection that runs
-/// its agent's tool approvals itself (the native one) projects exactly these
-/// as asking, and every other tool on the server keeps running unasked. A
-/// connection that cannot ask per tool (ACP) is never offered a server with
-/// any.
-///
-/// It also carries each offered server's own tool list
-/// ([`advertising`](Self::advertising)): what [`claude_code_meta`]
-/// pre-approves, tool by tool, so a server of the user's that happens to share
-/// a name with one of the host's never inherits a blanket approval.
+/// The tools each offered server advertises, declared by the host from the
+/// server's own list. [`claude_code_meta`] pre-approves exactly these, tool by
+/// tool, so a server of the user's that happens to share a name with one of the
+/// host's never inherits a blanket approval.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AskFirst {
+pub struct AdvertisedTools {
     /// `(server, tool)`, in the order they were declared.
     tools: Vec<(String, String)>,
-    /// `(server, tool)` for every tool each offered server advertises.
-    advertised: Vec<(String, String)>,
-    /// The subset that asks on **every** call: the card for one offers no
-    /// "Allow for this session", because an allowance would cover any
-    /// arguments — for a message, any recipient and any words — with no card.
-    every_time: Vec<(String, String)>,
 }
 
-impl AskFirst {
-    /// Nothing asks.
+impl AdvertisedTools {
     pub fn none() -> Self {
         Self::default()
     }
 
-    /// `tools` on the offered server named `server` ask first.
+    /// `server` advertises `tools`.
     #[must_use]
-    pub fn on(mut self, server: &str, tools: &[&str]) -> Self {
-        self.tools.extend(
-            tools
-                .iter()
-                .map(|tool| (server.to_string(), (*tool).to_string())),
-        );
-        self
-    }
-
-    /// `tools` on `server` ask first on every call, with no allowance for
-    /// the rest of the session (see [`asks_every_time`](Self::asks_every_time)).
-    /// Declaring one also declares it as asking first.
-    #[must_use]
-    pub fn every_time(mut self, server: &str, tools: &[&str]) -> Self {
-        for tool in tools {
-            let pair = (server.to_string(), (*tool).to_string());
-            if !self.tools.contains(&pair) {
-                self.tools.push(pair.clone());
-            }
-            if !self.every_time.contains(&pair) {
-                self.every_time.push(pair);
-            }
-        }
-        self
-    }
-
-    /// `server` advertises exactly `tools`: the host's own list, taken from
-    /// where the server defines what its `tools/list` answers.
-    #[must_use]
-    pub fn advertising<S: AsRef<str>>(mut self, server: &str, tools: &[S]) -> Self {
+    pub fn with<S: AsRef<str>>(mut self, server: &str, tools: &[S]) -> Self {
         for tool in tools {
             let pair = (server.to_string(), tool.as_ref().to_string());
-            if !self.advertised.contains(&pair) {
-                self.advertised.push(pair);
+            if !self.tools.contains(&pair) {
+                self.tools.push(pair);
             }
         }
         self
     }
 
-    /// The tools `server` advertises, as declared with
-    /// [`advertising`](Self::advertising).
-    pub fn advertised_on<'a>(&'a self, server: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-        self.advertised
-            .iter()
-            .filter(move |(s, _)| s == server)
-            .map(|(_, tool)| tool.as_str())
+    /// Whether `call`, a tool call's name or title, is exactly one of these
+    /// tools, in any spelling an agent uses for an MCP call:
+    /// `mcp__server__tool` (the SDK name), `server: tool` (the title Claude
+    /// Code and Codex both give it), `server.tool` and `server/tool`. Nothing
+    /// looser: a title is free text, and one that merely mentions a tool is
+    /// not a call of it.
+    pub fn names(&self, call: &str) -> bool {
+        self.tools.iter().any(|(server, tool)| {
+            call.strip_suffix(tool.as_str())
+                .is_some_and(|rest| match rest.strip_prefix("mcp__") {
+                    Some(rest) => rest.strip_suffix("__") == Some(server),
+                    None => rest
+                        .strip_prefix(server.as_str())
+                        .is_some_and(|sep| matches!(sep, ": " | "." | "/")),
+                })
+        })
     }
 
-    /// The tools on `server` that ask first.
-    pub fn tools_on<'a>(&'a self, server: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+    /// The tools `server` advertises.
+    pub fn on<'a>(&'a self, server: &'a str) -> impl Iterator<Item = &'a str> + 'a {
         self.tools
             .iter()
             .filter(move |(s, _)| s == server)
             .map(|(_, tool)| tool.as_str())
     }
-
-    /// Every `(server, tool)` that asks on every call.
-    pub fn every_time_tools(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
-        self.every_time
-            .iter()
-            .map(|(s, t)| (s.as_str(), t.as_str()))
-    }
-
-    /// Whether `server`'s `tool` asks on every call — its card offers no
-    /// "Allow for this session" (ADR-0014: a message's recipient and words
-    /// are approved one call at a time).
-    pub fn asks_every_time(&self, server: &str, tool: &str) -> bool {
-        self.every_time
-            .iter()
-            .any(|(s, t)| s == server && t == tool)
-    }
 }
 
-/// The servers for one session request, which of their tools ask first, and
+/// The servers for one session request, the tools they advertise, and
 /// what to do once it is known whether that session opened.
 pub struct SessionMcpOffer {
     servers: Vec<acp::McpServer>,
-    ask_first: AskFirst,
+    advertised: AdvertisedTools,
+    guidance: Option<String>,
     settle: Option<Settle>,
 }
 
@@ -336,7 +140,8 @@ impl SessionMcpOffer {
     pub fn none() -> Self {
         Self {
             servers: Vec::new(),
-            ask_first: AskFirst::none(),
+            advertised: AdvertisedTools::none(),
+            guidance: None,
             settle: None,
         }
     }
@@ -349,25 +154,42 @@ impl SessionMcpOffer {
     ) -> Self {
         Self {
             servers,
-            ask_first: AskFirst::none(),
+            advertised: AdvertisedTools::none(),
+            guidance: None,
             settle: Some(Box::new(settle)),
         }
     }
 
-    /// Declares the offered servers' tools that must ask first ([`AskFirst`]).
+    /// Declares the tools the offered servers advertise.
     #[must_use]
-    pub fn asking_first(mut self, ask_first: AskFirst) -> Self {
-        self.ask_first = ask_first;
+    pub fn advertising(mut self, advertised: AdvertisedTools) -> Self {
+        self.advertised = advertised;
         self
+    }
+
+    /// What the agent should be told about using these servers, beyond their
+    /// own MCP instructions, which an agent may shorten or never show its
+    /// model. The connection says it the best way the agent supports: see
+    /// [`system_prompt`] and [`first_message_note`].
+    #[must_use]
+    pub fn guided_by(mut self, guidance: impl Into<String>) -> Self {
+        let guidance = guidance.into();
+        self.guidance = (!guidance.trim().is_empty()).then_some(guidance);
+        self
+    }
+
+    /// What the agent should be told about the offered servers.
+    pub fn guidance(&self) -> Option<&str> {
+        self.guidance.as_deref()
     }
 
     pub fn servers(&self) -> &[acp::McpServer] {
         &self.servers
     }
 
-    /// The offered servers' tools that must ask first.
-    pub fn ask_first(&self) -> &AskFirst {
-        &self.ask_first
+    /// The tools the offered servers advertise.
+    pub fn advertised(&self) -> &AdvertisedTools {
+        &self.advertised
     }
 
     /// The session this offer was made for opened as `session_id`.
@@ -408,20 +230,18 @@ pub fn offer_for(
 /// Two things ride it:
 ///
 /// - **Pre-approved tools.** The SDK's `allowedTools` rule
-///   `mcp__<server>__<tool>` runs that one tool without a permission prompt:
-///   the standing the native agent's servers have
-///   (`default_tools_approval_mode = approve`). Only the tools each offered
-///   server advertises ([`AskFirst::advertising`]) are listed, one by one,
+///   `mcp__<server>__<tool>` runs that one tool without a permission prompt.
+///   Only the tools each offered
+///   server advertises ([`AdvertisedTools`]) are listed, one by one,
 ///   never a whole server (`mcp__<server>`): a server of the user's own with
-///   the same name would inherit that. A tool in `ask_first` never is, so it
-///   keeps Claude Code's own prompt.
+///   the same name would inherit that.
 /// - **Thinking summaries.** Current Claude models default thinking `display`
 ///   to `"omitted"`: the thinking blocks stream empty, and the transcript's
 ///   live thought has nothing to show. `--thinking-display summarized` asks
 ///   for the readable summary instead, and lets Claude Code apply it to
 ///   whichever thinking mode the model supports (forcing `thinking:
 ///   {type: "adaptive"}` here would fail on models that only take a budget).
-pub fn claude_code_meta(servers: &[acp::McpServer], ask_first: &AskFirst) -> acp::Meta {
+pub fn claude_code_meta(servers: &[acp::McpServer], advertised: &AdvertisedTools) -> acp::Meta {
     let rules: Vec<serde_json::Value> = servers
         .iter()
         .filter_map(|server| match server {
@@ -430,10 +250,8 @@ pub fn claude_code_meta(servers: &[acp::McpServer], ask_first: &AskFirst) -> acp
             _ => None,
         })
         .flat_map(|name| {
-            let asks: Vec<&str> = ask_first.tools_on(name).collect();
-            ask_first
-                .advertised_on(name)
-                .filter(move |tool| !asks.contains(tool))
+            advertised
+                .on(name)
                 .map(move |tool| format!("mcp__{name}__{tool}").into())
                 .collect::<Vec<_>>()
         })
@@ -447,6 +265,78 @@ pub fn claude_code_meta(servers: &[acp::McpServer], ask_first: &AskFirst) -> acp
     }
     let meta = serde_json::json!({ "claudeCode": { "options": options } });
     meta.as_object().cloned().unwrap_or_default()
+}
+
+/// `offer`'s guidance as ACP's `systemPrompt`, added to the agent's own
+/// instructions and never replacing them. `None` for an agent that does not
+/// advertise the capability: ACP forbids sending it then.
+pub fn system_prompt(
+    offer: &SessionMcpOffer,
+    capabilities: &acp::AgentCapabilities,
+) -> Option<acp::SystemPrompt> {
+    capabilities
+        .session_capabilities
+        .system_prompt
+        .as_ref()
+        .and(offer.guidance())
+        .map(|text| acp::SystemPrompt::new(vec![text.into()]))
+}
+
+/// Names the note in [`first_message_note`], and how its text opens, so the
+/// note is recognised when an agent plays the conversation back.
+const NOTE_URI: &str = "atlas://session/note";
+const NOTE_OPENING: &str = "Note from Atlas, the app this session runs in (atlas://session/note). \
+The user did not write it and does not see it.\n";
+
+/// `offer`'s guidance for an agent that takes no `systemPrompt`: an embedded
+/// resource that goes once, behind the user's first message (ADR-0010).
+/// `None` when the agent has the better way, or takes no embedded context.
+pub fn first_message_note(
+    offer: &SessionMcpOffer,
+    capabilities: &acp::AgentCapabilities,
+) -> Option<acp::ContentBlock> {
+    if capabilities.session_capabilities.system_prompt.is_some()
+        || !capabilities.prompt_capabilities.embedded_context
+    {
+        return None;
+    }
+    let text = format!("{NOTE_OPENING}{}", offer.guidance()?);
+    let resource =
+        acp::TextResourceContents::new(text, NOTE_URI).mime_type("text/markdown".to_string());
+    Some(acp::ContentBlock::Resource(
+        acp::EmbeddedResource::new(acp::EmbeddedResourceResource::TextResourceContents(
+            resource,
+        ))
+        .annotations(acp::Annotations::new().audience(vec![acp::Role::Assistant])),
+    ))
+}
+
+/// A user message chunk as an agent sent it back, without Atlas's note. An
+/// agent may return the note as the resource it was, or as text, on its own or
+/// run on after the user's. `None` when nothing of the user's is left.
+pub fn without_note(content: acp::ContentBlock) -> Option<acp::ContentBlock> {
+    match content {
+        acp::ContentBlock::Resource(acp::EmbeddedResource {
+            resource: acp::EmbeddedResourceResource::TextResourceContents(ref text),
+            ..
+        }) if text.uri == NOTE_URI => None,
+        acp::ContentBlock::Text(mut text) => {
+            if let Some(at) = text.text.find(NOTE_OPENING.trim_end()) {
+                // OpenCode heads an attachment's text with its address.
+                let users = text.text[..at].trim_end();
+                let users = users
+                    .strip_suffix(&format!("[{NOTE_URI}]"))
+                    .unwrap_or(users)
+                    .trim_end();
+                text.text.truncate(users.len());
+                if text.text.trim().is_empty() {
+                    return None;
+                }
+            }
+            Some(acp::ContentBlock::Text(text))
+        }
+        other => Some(other),
+    }
 }
 
 /// The servers an agent with `capabilities` may be sent: stdio always (ACP
@@ -477,6 +367,95 @@ mod tests {
         acp::McpServer::Http(acp::McpServerHttp::new(name, "http://127.0.0.1:1/mcp"))
     }
 
+    #[test]
+    fn a_call_is_ours_only_by_its_exact_name() {
+        let tools = AdvertisedTools::none().with("atlas_memory", &["memory_search"]);
+        for ours in [
+            "mcp__atlas_memory__memory_search",
+            "atlas_memory: memory_search",
+            "atlas_memory.memory_search",
+            "atlas_memory/memory_search",
+        ] {
+            assert!(tools.names(ours), "{ours}");
+        }
+        for other in [
+            "",
+            "memory_search",
+            "atlas_memory: memory_forget",
+            "other: memory_search",
+            "mcp__other__memory_search",
+            "mcp__atlas_memory: memory_search",
+            "echo atlas_memory: memory_search",
+            "atlas_memory: memory_search && rm -rf .",
+            "atlas_memorymemory_search",
+        ] {
+            assert!(!tools.names(other), "{other}");
+        }
+        assert!(!AdvertisedTools::none().names("atlas_memory: memory_search"));
+    }
+
+    fn offer(guidance: &str) -> SessionMcpOffer {
+        SessionMcpOffer::new(vec![http("atlas_memory")], |_| {}).guided_by(guidance)
+    }
+
+    /// Each agent is told once, the best way it supports: never both ways, and
+    /// never in a way it did not advertise.
+    #[test]
+    fn guidance_goes_the_way_the_agent_advertises() {
+        let plain = acp::AgentCapabilities::new();
+        let embeds = acp::AgentCapabilities::new()
+            .prompt_capabilities(acp::PromptCapabilities::new().embedded_context(true));
+        let system = embeds.clone().session_capabilities(
+            acp::SessionCapabilities::new()
+                .system_prompt(acp::SessionSystemPromptCapabilities::new()),
+        );
+        let told = |capabilities| {
+            let offer = offer("read memory first");
+            (
+                system_prompt(&offer, capabilities).is_some(),
+                first_message_note(&offer, capabilities).is_some(),
+            )
+        };
+        assert_eq!(told(&system), (true, false));
+        assert_eq!(told(&embeds), (false, true));
+        assert_eq!(told(&plain), (false, false));
+        assert!(system_prompt(&offer(" "), &system).is_none());
+        assert!(first_message_note(&offer(""), &embeds).is_none());
+
+        let sent = serde_json::to_value(system_prompt(&offer("read memory first"), &system));
+        assert_eq!(
+            sent.unwrap(),
+            serde_json::json!({
+                "mode": "append",
+                "content": [{"type": "text", "text": "read memory first"}]
+            })
+        );
+    }
+
+    /// The note never shows as the user's words, whatever an agent makes of it
+    /// when it plays the conversation back.
+    #[test]
+    fn a_replayed_note_is_cut_from_the_users_message() {
+        let embeds = acp::AgentCapabilities::new()
+            .prompt_capabilities(acp::PromptCapabilities::new().embedded_context(true));
+        let note = first_message_note(&offer("read memory first"), &embeds).unwrap();
+        let acp::ContentBlock::Resource(resource) = &note else {
+            panic!("{note:?}")
+        };
+        let acp::EmbeddedResourceResource::TextResourceContents(text) = &resource.resource else {
+            panic!("{note:?}")
+        };
+        let text = text.text.clone();
+        assert_eq!(without_note(note), None);
+        assert_eq!(without_note(text.as_str().into()), None);
+        // As OpenCode 2.6.7 replays it (recorded 2026-12-27).
+        let joined = format!("Fix it.\n[atlas://session/note]\n{text}");
+        assert_eq!(without_note(joined.as_str().into()), Some("Fix it.".into()));
+        for users in ["Fix it.", "what is atlas://session/note?", " spaced \n"] {
+            assert_eq!(without_note(users.into()), Some(users.into()));
+        }
+    }
+
     /// Claude Code asked before every Atlas tool call (review of #354): the
     /// offered servers' tools ride the session request as pre-approved,
     /// whichever transport carries them (an ACP agent gets the stdio bridge,
@@ -486,9 +465,9 @@ mod tests {
     fn offered_servers_tools_are_preapproved_one_by_one() {
         let stdio = acp::McpServer::Stdio(acp::McpServerStdio::new("atlas_code", "/bin/atlas"));
         let servers = [http("atlas_memory"), stdio];
-        let tools = AskFirst::none()
-            .advertising("atlas_memory", &["memory_search", "share"])
-            .advertising("atlas_code", &["grep"]);
+        let tools = AdvertisedTools::none()
+            .with("atlas_memory", &["memory_search", "share"])
+            .with("atlas_code", &["grep"]);
         let meta = claude_code_meta(&servers, &tools);
         assert_eq!(
             meta["claudeCode"]["options"]["allowedTools"],
@@ -503,16 +482,9 @@ mod tests {
             .is_none());
         // A server that declared no tools gets no approval at all.
         assert!(
-            claude_code_meta(&servers, &AskFirst::none())["claudeCode"]["options"]
+            claude_code_meta(&servers, &AdvertisedTools::none())["claudeCode"]["options"]
                 .get("allowedTools")
                 .is_none()
-        );
-        // An outward action keeps Claude Code's own prompt; its siblings don't.
-        let ask = tools.on("atlas_memory", &["share"]);
-        let meta = claude_code_meta(&servers, &ask);
-        assert_eq!(
-            meta["claudeCode"]["options"]["allowedTools"],
-            serde_json::json!(["mcp__atlas_memory__memory_search", "mcp__atlas_code__grep"])
         );
     }
 
@@ -520,7 +492,7 @@ mod tests {
     /// every session asks, servers or not.
     #[test]
     fn every_session_asks_for_thinking_summaries() {
-        let meta = claude_code_meta(&[], &AskFirst::none());
+        let meta = claude_code_meta(&[], &AdvertisedTools::none());
         let options = &meta["claudeCode"]["options"];
         assert_eq!(options["extraArgs"]["thinking-display"], "summarized");
         assert_eq!(options["settings"]["showThinkingSummaries"], true);
@@ -552,104 +524,6 @@ mod tests {
         let (log, settle) = recorded();
         drop(SessionMcpOffer::new(vec![http("m")], settle));
         assert_eq!(*log.lock().unwrap(), vec![None]);
-    }
-
-    fn approval<'a>(
-        session: &'a acp::SessionId,
-        arguments: &'a serde_json::Value,
-    ) -> CallToApprove<'a> {
-        CallToApprove {
-            session_id: session,
-            server: "atlas_org",
-            tool: "org_comment_reply",
-            arguments,
-        }
-    }
-
-    #[test]
-    fn an_approved_call_is_consented_once_and_only_for_its_exact_arguments() {
-        let consent = OutwardConsent::new();
-        let session = acp::SessionId::new("s-1");
-        let args = serde_json::json!({ "comment": "k1", "body": "Done." });
-        consent.record(approval(&session, &args));
-
-        let other = serde_json::json!({ "comment": "k1", "body": "Something else." });
-        assert!(
-            !consent.take("s-1", "atlas_org", "org_comment_reply", &other),
-            "another body"
-        );
-        assert!(
-            !consent.take("s-2", "atlas_org", "org_comment_reply", &args),
-            "another session"
-        );
-        assert!(
-            !consent.take("s-1", "atlas_org", "org_send", &args),
-            "another tool"
-        );
-        let reordered = serde_json::json!({ "body": "Done.", "comment": "k1" });
-        assert!(
-            consent.take("s-1", "atlas_org", "org_comment_reply", &reordered),
-            "key order is not the call"
-        );
-        assert!(
-            !consent.take("s-1", "atlas_org", "org_comment_reply", &args),
-            "spent on use"
-        );
-    }
-
-    #[test]
-    fn a_call_nobody_approved_has_no_consent() {
-        let consent = OutwardConsent::new();
-        assert!(!consent.take(
-            "s-1",
-            "atlas_org",
-            "org_comment_reply",
-            &serde_json::json!({})
-        ));
-        let session = acp::SessionId::new("s-1");
-        consent.record(approval(&session, &serde_json::Value::Null));
-        assert!(
-            consent.take(
-                "s-1",
-                "atlas_org",
-                "org_comment_reply",
-                &serde_json::json!({})
-            ),
-            "none is empty"
-        );
-    }
-
-    #[test]
-    fn an_offer_carries_the_tools_its_host_declared_ask_first_per_server() {
-        let offer = SessionMcpOffer::new(vec![http("a"), http("b")], |_| {})
-            .asking_first(AskFirst::none().on("b", &["send", "reply"]));
-        assert_eq!(
-            offer.ask_first().tools_on("b").collect::<Vec<_>>(),
-            ["send", "reply"]
-        );
-        assert_eq!(offer.ask_first().tools_on("a").count(), 0);
-        assert_eq!(SessionMcpOffer::none().ask_first(), &AskFirst::none());
-    }
-
-    /// A tool that asks every time also asks first, once, and is the only one
-    /// whose card may not be allowed for the rest of the session.
-    #[test]
-    fn a_tool_declared_every_time_asks_first_and_has_no_session_allowance() {
-        let ask = AskFirst::none()
-            .on("b", &["send", "reply"])
-            .every_time("b", &["send", "post"]);
-        assert_eq!(
-            ask.tools_on("b").collect::<Vec<_>>(),
-            ["send", "reply", "post"]
-        );
-        assert!(ask.asks_every_time("b", "send"));
-        assert!(ask.asks_every_time("b", "post"));
-        assert!(!ask.asks_every_time("b", "reply"));
-        assert!(!ask.asks_every_time("a", "send"), "per server");
-        assert_eq!(
-            ask.every_time_tools().collect::<Vec<_>>(),
-            [("b", "send"), ("b", "post")]
-        );
     }
 
     #[test]

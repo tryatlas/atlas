@@ -35,7 +35,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_client_protocol::schema::v1 as acp;
+use agent_client_protocol::v1::schema as acp;
 use atlas_acp_thread::prompt::{ImageAttachment, PastedText, ResourceLinkSpec};
 use atlas_agent_store::{
     AgentRegistryStore, AgentServerStore, InheritedProjectEnvironment, NodeRuntime, ReqwestClient,
@@ -355,14 +355,9 @@ impl AnalyticsMiddleware {
             .unwrap_or_else(|| "unknown".to_string())
     }
 
-    /// Coarse bucket for funnels that don't care which ACP agent it was.
-    fn family(plugin_id: &str) -> &'static str {
-        if plugin_id == atlas_native_agent::ATLAS_AGENT_ID {
-            "native"
-        } else {
-            "acp"
-        }
-    }
+    /// The bucket the turn events carry as `agent_family`. Every agent is an ACP
+    /// agent (ADR-0032); the property stays so the funnels built on it hold.
+    const FAMILY: &'static str = "acp";
 
     /// Flush the finished turn as one event. `outcome` discriminates rather than
     /// splitting into separate events, so a completion-rate funnel is one query.
@@ -373,10 +368,7 @@ impl AnalyticsMiddleware {
         };
         let plugin_id = self.plugin_id(envelope);
         if let (Some(map), Some(more)) = (props.as_object_mut(), extra.as_object()) {
-            map.insert(
-                "agent_family".into(),
-                serde_json::json!(Self::family(&plugin_id)),
-            );
+            map.insert("agent_family".into(), serde_json::json!(Self::FAMILY));
             map.insert("plugin_id".into(), serde_json::json!(plugin_id));
             map.insert(
                 "session_ref".into(),
@@ -408,7 +400,7 @@ impl OutboundMiddleware<SessionDeltaEnvelope> for AnalyticsMiddleware {
                         .capture(
                             "agent_turn_started",
                             serde_json::json!({
-                                "agent_family": Self::family(&plugin_id),
+                                "agent_family": Self::FAMILY,
                                 "plugin_id": plugin_id,
                                 "session_ref": st.session_ref(sid),
                                 "turn_seq": turn_seq,
@@ -704,8 +696,7 @@ impl OutboundMiddleware<SessionDeltaEnvelope> for MemoryIngestMiddleware {
             // emit thread — by the time the queue reaches the job the session
             // may be gone, and its end pass needs these turns — then queued:
             // the extractor applies the gates (about twenty turns and three
-            // tool calls since the last pass) and asks the gateway or the
-            // user's BYOK provider.
+            // tool calls since the last pass) and asks the user's provider.
             if let Some(meta) = meta {
                 let app = self.app.clone();
                 tauri::async_runtime::spawn_blocking(move || {
@@ -979,6 +970,9 @@ impl SharingGatedLifecycle {
                         LifecycleWrite::Started { session_id, agent, cwd } => {
                             if app.state::<MemorySharingState>().is_enabled(&cwd) {
                                 memory.session_started(&session_id, &agent, &cwd);
+                                if let Some(registry) = app.try_state::<Arc<MemoryRegistry>>() {
+                                    registry.open_in_background(&cwd);
+                                }
                             }
                         }
                         LifecycleWrite::Ended { session_id, agent } => {
@@ -1059,12 +1053,51 @@ impl super::agent_host::SessionLifecycle for SharingGatedLifecycle {
         if let Some(sleep_watch) = &self.sleep_watch {
             sleep_watch.session_ended(session_id);
         }
-        self.clocks.forget(session_id);
+        self.clocks.forget(agent, session_id);
         self.queue(LifecycleWrite::Ended {
             session_id: session_id.to_string(),
             agent: agent.to_string(),
         });
     }
+}
+
+/// The body of `agent_start_failed`. An exit sends its status and never its
+/// stderr, which is the agent's raw output; the free-text kinds send a redacted
+/// summary, as `agent_turn_completed`'s `error_summary` does.
+fn start_failed_properties(
+    id: &impl ToString,
+    error: &atlas_acp_thread::LoadError,
+) -> serde_json::Value {
+    use atlas_acp_thread::LoadError;
+    let mut props = serde_json::json!({ "agent_id": id.to_string() });
+    let map = props.as_object_mut().expect("object");
+    match error {
+        LoadError::Exited { status, .. } => {
+            map.insert("error_kind".into(), "exited".into());
+            map.insert("exit_status".into(), serde_json::json!(status));
+        }
+        LoadError::Unsupported { message } => {
+            map.insert("error_kind".into(), "unsupported".into());
+            map.insert(
+                "error_summary".into(),
+                crate::telemetry::redact_message(message, 160).into(),
+            );
+        }
+        // Not reached from `install_manager`, which sends a timeout as
+        // `agent_start_timed_out` first; here only to keep the match whole.
+        LoadError::TimedOut { phase, .. } => {
+            map.insert("error_kind".into(), "timed_out".into());
+            map.insert("phase".into(), phase.to_string().into());
+        }
+        LoadError::Other(message) => {
+            map.insert("error_kind".into(), "other".into());
+            map.insert(
+                "error_summary".into(),
+                crate::telemetry::redact_message(message, 160).into(),
+            );
+        }
+    }
+    props
 }
 
 /// Initialise the agent stack once the Tauri app is up so the sink has a real
@@ -1321,21 +1354,13 @@ pub fn install_manager(app: &AppHandle) {
             let app = bootstrap_app.clone();
             Box::pin(async move { build_bootstrap(&app, &cwd, &session_id).await })
         });
-        // Cited code is checked against the file on disk.
-        let check: super::memory_server::CitationCheck = Arc::new(
-            move |root: &std::path::Path, cites: &[atlas_memory::citation::Citation]| {
-                static CACHE: std::sync::OnceLock<atlas_memory::citation::ValidationCache> =
-                    std::sync::OnceLock::new();
-                let cache = CACHE.get_or_init(Default::default);
-                let resolver = atlas_memory::citation::FileResolver::new(root);
-                cites.iter().map(|c| cache.check(c, &resolver)).collect()
-            },
-        );
         let memory_tools = super::memory_server::MemoryTools::new(
             memory.inner().clone(),
             gate,
             memory_clocks,
-            Arc::new(super::memory_server::SessionReads::default()),
+            app.state::<Arc<super::memory_server::MemoryUse>>()
+                .inner()
+                .clone(),
             super::memory_server::Sources {
                 index: Some(index),
                 bootstrap: Some(bootstrap),
@@ -1346,7 +1371,6 @@ pub fn install_manager(app: &AppHandle) {
                         .try_state::<Arc<super::agent_transcript::TranscriptState>>()
                         .map(|t| t.config_dir().to_path_buf()),
                 },
-                check: Some(check),
             },
         );
         // In the order a session's entries are offered.
@@ -1411,6 +1435,21 @@ pub fn install_manager(app: &AppHandle) {
                                     "phase": phase.to_string(),
                                     "after_s": after.as_secs(),
                                 }),
+                            );
+                        }
+                    }
+                    // Every other way a start fails. Kept apart from
+                    // `agent_start_timed_out`, which already has its own shape.
+                    Ok(AgentManagerEvent::ConnectionFailed {
+                        agent: Agent::Custom { id },
+                        error,
+                    }) => {
+                        if let Some(telemetry) =
+                            app.try_state::<Arc<crate::telemetry::TelemetryClient>>()
+                        {
+                            telemetry.capture(
+                                "agent_start_failed",
+                                start_failed_properties(&id, &error),
                             );
                         }
                     }
@@ -1642,54 +1681,6 @@ pub fn install_manager(app: &AppHandle) {
             let _ = tauri::async_runtime::spawn_blocking(move || probe.probe_detected()).await;
             emit_catalog_changed(&app, "discovery");
         });
-    }
-
-    // The D10 token provider (#51): the native agent authenticates with the
-    // user's Atlas account, minting a short-TTL access JWT per request.
-    //
-    // Registered rather than passed in — these types are behind a cargo
-    // feature, and a constructor parameter would `cfg`-gate `AgentHost::new`'s
-    // signature and every caller of it — and read at *connect*
-    // time rather than construction — `AgentHost` is built before the auth
-    // state exists, so a source resolved in its constructor would always be
-    // absent and every turn would go out with no credential.
-    //
-    // No cfg gate. This block used to sit behind `ported-engine`, and when #54
-    // deleted that feature the gate did not fail the build — a cfg on a feature
-    // that no longer exists silently compiles to NOTHING, so the registration
-    // vanished and the first live turn went out with no Authorization header at
-    // all ("Missing bearer token", straight from the gateway). Cargo does warn
-    // (`unexpected_cfgs`), but only as a warning.
-    //
-    // The handle is captured and the auth state resolved **per mint**, not
-    // here: `install_manager` runs at line ~176 of setup and `AuthState` is
-    // managed at ~193, so an eager `app.state::<AuthState>()` panics the app
-    // at launch — `state() called before manage()`. The old feature gate hid
-    // exactly this ordering bug by never letting the line run.
-    atlas_native_agent::engine::auth::register_token_source(Arc::new(AccountTokenSource {
-        app: app.clone(),
-    }));
-
-    // The paying org, on every gateway request. Resolved from the live auth
-    // snapshot per request rather than captured once: the user can switch org
-    // mid-session, and the next message must bill — and be admitted by — the
-    // org they switched to. Without this header the gateway attributes every
-    // request to the caller *personally*, and an account whose AI grant lives
-    // on its organisation is refused `403 no_entitlement` while that org sits
-    // fully entitled.
-    {
-        let app_for_org = app.clone();
-        atlas_native_agent::engine::set_org_source(Arc::new(move || {
-            // `try_state`, lazily: this closure can in principle run before
-            // `AuthState` is managed (same launch-ordering hazard as the token
-            // source above), and "no org yet" is the honest answer then —
-            // personal attribution, never a panic.
-            let state = app_for_org.try_state::<crate::commands::auth::AuthState>()?;
-            match state.core().snapshot() {
-                crate::auth::AuthSnapshot::SignedIn { active_org_id, .. } => active_org_id,
-                _ => None,
-            }
-        }));
     }
 }
 
@@ -2093,25 +2084,44 @@ pub async fn threads_history(
 /// Answers whether it moved: `false` for one already settled or gone.
 #[tauri::command]
 pub async fn threads_settle(
+    app: tauri::AppHandle,
     thread_id: String,
     host: State<'_, Arc<AgentHost>>,
 ) -> Result<bool, CmdError> {
     let thread_id = parse_thread_id(&thread_id)?;
     let host = host.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || host.settle_thread(thread_id))
+    let result = tauri::async_runtime::spawn_blocking(move || host.settle_thread(thread_id))
         .await
         .map_err(|e| CmdError::new(e.to_string(), ErrorClass::Fatal))?
-        .map_err(CmdError::from)
+        .map_err(CmdError::from);
+    note_organised(&app, "settle", result)
+}
+
+/// `session_organised`, sent only when the action changed something
+/// (`Ok(true)`): pinning a pinned session is not a use of pinning.
+fn note_organised(
+    app: &tauri::AppHandle,
+    action: &str,
+    result: Result<bool, CmdError>,
+) -> Result<bool, CmdError> {
+    if matches!(result, Ok(true)) {
+        let props = serde_json::json!({ "action": action });
+        crate::telemetry::track(app, "session_organised", props);
+    }
+    result
 }
 
 /// Take a session back off the Settled shelf. Answers whether it was on it.
 #[tauri::command]
 pub fn threads_unsettle(
+    app: tauri::AppHandle,
     thread_id: String,
     host: State<'_, Arc<AgentHost>>,
 ) -> Result<bool, CmdError> {
-    host.unsettle_thread(parse_thread_id(&thread_id)?)
-        .map_err(CmdError::from)
+    let result = host
+        .unsettle_thread(parse_thread_id(&thread_id)?)
+        .map_err(CmdError::from);
+    note_organised(&app, "unsettle", result)
 }
 
 // The lifecycle commands below touch only the store's in-memory index and its
@@ -2124,19 +2134,28 @@ pub fn threads_unsettle(
 /// or snoozed session back. Answers whether anything changed.
 #[tauri::command(async)]
 pub fn threads_pin(
+    app: tauri::AppHandle,
     thread_id: String,
     order_key: Option<String>,
     host: State<'_, Arc<AgentHost>>,
 ) -> Result<bool, CmdError> {
-    host.pin_thread(parse_thread_id(&thread_id)?, order_key)
-        .map_err(CmdError::from)
+    let result = host
+        .pin_thread(parse_thread_id(&thread_id)?, order_key)
+        .map_err(CmdError::from);
+    note_organised(&app, "pin", result)
 }
 
 /// Unpin a session. Answers whether it was pinned.
 #[tauri::command(async)]
-pub fn threads_unpin(thread_id: String, host: State<'_, Arc<AgentHost>>) -> Result<bool, CmdError> {
-    host.unpin_thread(parse_thread_id(&thread_id)?)
-        .map_err(CmdError::from)
+pub fn threads_unpin(
+    app: tauri::AppHandle,
+    thread_id: String,
+    host: State<'_, Arc<AgentHost>>,
+) -> Result<bool, CmdError> {
+    let result = host
+        .unpin_thread(parse_thread_id(&thread_id)?)
+        .map_err(CmdError::from);
+    note_organised(&app, "unpin", result)
 }
 
 /// Move a pinned session to `orderKey`. `false` for one that is not pinned.
@@ -2154,6 +2173,7 @@ pub fn threads_reorder_pin(
 /// future and for a session with a pending permission or question.
 #[tauri::command(async)]
 pub fn threads_snooze(
+    app: tauri::AppHandle,
     thread_id: String,
     until: String,
     host: State<'_, Arc<AgentHost>>,
@@ -2161,19 +2181,25 @@ pub fn threads_snooze(
     let until = chrono::DateTime::parse_from_rfc3339(&until)
         .map_err(|_| CmdError::new(format!("not a time: {until}"), ErrorClass::Fatal))?
         .with_timezone(&chrono::Utc);
-    host.snooze_thread(parse_thread_id(&thread_id)?, until)
-        .map_err(CmdError::from)
+    let result = host
+        .snooze_thread(parse_thread_id(&thread_id)?, until)
+        .map_err(CmdError::from);
+    note_organised(&app, "snooze", result)
 }
 
 /// Rename a session. An empty title clears the rename.
 #[tauri::command(async)]
 pub fn threads_rename(
+    app: tauri::AppHandle,
     thread_id: String,
     title: String,
     host: State<'_, Arc<AgentHost>>,
 ) -> Result<(), CmdError> {
-    host.rename_thread(parse_thread_id(&thread_id)?, &title)
-        .map_err(CmdError::from)
+    let result = host
+        .rename_thread(parse_thread_id(&thread_id)?, &title)
+        .map_err(CmdError::from);
+    let props = serde_json::json!({ "action": "rename" });
+    crate::telemetry::track_ok(&app, "session_organised", props, result)
 }
 
 /// Wake a snoozed session now. Answers whether it was snoozed.
@@ -2187,11 +2213,14 @@ pub fn threads_wake(thread_id: String, host: State<'_, Arc<AgentHost>>) -> Resul
 /// mark. Answers whether it was snoozed.
 #[tauri::command(async)]
 pub fn threads_unsnooze(
+    app: tauri::AppHandle,
     thread_id: String,
     host: State<'_, Arc<AgentHost>>,
 ) -> Result<bool, CmdError> {
-    host.unsnooze_thread(parse_thread_id(&thread_id)?)
-        .map_err(CmdError::from)
+    let result = host
+        .unsnooze_thread(parse_thread_id(&thread_id)?)
+        .map_err(CmdError::from);
+    note_organised(&app, "unsnooze", result)
 }
 
 /// The user opened or focused the chat tab running `sessionId`. Keyed by the
@@ -2525,6 +2554,9 @@ impl PromptBooks for AppBooks<'_> {
         self.app
             .state::<SharedMemoryStore>()
             .register_session(session_id, cwd, plugin_id);
+        self.app
+            .state::<Arc<super::memory_server::MemoryUse>>()
+            .worked(plugin_id, session_id, cwd);
     }
 }
 
@@ -2597,15 +2629,15 @@ impl PromptHooks for AppPromptHooks {
     }
 }
 
-/// Hard cap on building the briefing's first-look extras (pack + handoff +
-/// summarise) so a slow disk or provider can never stall an agent's briefing.
+/// Hard cap on gathering the briefing's first-look extras (pack + handoff) so
+/// a slow disk can never stall an agent's briefing. Summarising the handoff has
+/// a cap of its own (`memory_summarize`).
 const BOOTSTRAP_BUDGET_SECS: u64 = 8;
 
 /// The first-look extras `memory_briefing` serves beyond the record: the
 /// curated pack from the project's foreign memory files, then the
-/// recent-session handoff. Everything runs inside a single
-/// [`BOOTSTRAP_BUDGET_SECS`] timeout; on elapse the briefing goes out without
-/// them rather than late.
+/// recent-session handoff. Reading them is capped at [`BOOTSTRAP_BUDGET_SECS`];
+/// on elapse the briefing goes out without them rather than late.
 async fn build_bootstrap(
     app: &AppHandle,
     cwd: &str,
@@ -2615,7 +2647,7 @@ async fn build_bootstrap(
     let cwd = cwd.to_string();
     let session_id = session_id.to_string();
 
-    let built = tokio::time::timeout(Duration::from_secs(BOOTSTRAP_BUDGET_SECS), async {
+    let gathered = tokio::time::timeout(Duration::from_secs(BOOTSTRAP_BUDGET_SECS), async {
         // Curated pack (collect_corpus is async + does its own spawn_blocking).
         let project_memory =
             memory_pack::build_memory_pack(&cwd, memory_pack::PACK_MAX_CHARS).await;
@@ -2637,28 +2669,27 @@ async fn build_bootstrap(
             .flatten()
         };
 
-        let recent_session =
-            memory_pack::handoff_block(handoff_raw, &pref, |raw, provider, model| async move {
-                memory_summarize::summarize(app, &raw, &provider, &model).await
-            })
-            .await;
-
-        super::memory_server::Bootstrap {
-            project_memory,
-            recent_session,
-        }
+        (project_memory, handoff_raw)
     })
     .await;
 
-    match built {
-        Ok(bootstrap) => bootstrap,
-        Err(_) => {
-            tracing::warn!(
-                target: "atlas::memory_sharing",
-                "briefing extras exceeded {BOOTSTRAP_BUDGET_SECS}s budget; serving the briefing without the pack and handoff"
-            );
-            super::memory_server::Bootstrap::default()
-        }
+    let Ok((project_memory, handoff_raw)) = gathered else {
+        tracing::warn!(
+            target: "atlas::memory_sharing",
+            "briefing extras exceeded {BOOTSTRAP_BUDGET_SECS}s budget; serving the briefing without the pack and handoff"
+        );
+        return super::memory_server::Bootstrap::default();
+    };
+    // Outside that budget, on its own (`memory_summarize`): a provider that
+    // does not answer costs the summary, and the handoff goes out as written.
+    let recent_session =
+        memory_pack::handoff_block(handoff_raw, &pref, |raw, provider, model| async move {
+            memory_summarize::summarize(app, &raw, &provider, &model).await
+        })
+        .await;
+    super::memory_server::Bootstrap {
+        project_memory,
+        recent_session,
     }
 }
 
@@ -2845,15 +2876,6 @@ pub async fn agents_set_model(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub fn agents_set_effort(
-    key: SessionKey,
-    effort: String,
-    host: State<'_, Arc<AgentHost>>,
-) -> Result<(), String> {
-    host.set_effort(&key, effort).map_err(|e| e.to_string())
-}
-
 // `agents_set_compress` is gone (#54). Tool-output compression was a knob on
 // the old native runtime's RTK compressor and the engine has no counterpart — a
 // named casualty (D8). Removed rather than stubbed, so the toggle disappears
@@ -2866,10 +2888,26 @@ pub fn agents_respond_permission(
     request_id: Uuid,
     decision: PermissionDecision,
     host: State<'_, Arc<AgentHost>>,
+    analytics: State<'_, Arc<AnalyticsState>>,
 ) -> Result<(), String> {
     let _ = agent_id;
+    // Read before answering: the pending request, and its options, go with it.
+    let denied = match &decision {
+        PermissionDecision::Selected { option_id } => matches!(
+            host.permission_option_kind(request_id, option_id),
+            Some(acp::PermissionOptionKind::RejectOnce | acp::PermissionOptionKind::RejectAlways)
+        ),
+        PermissionDecision::Cancelled => false,
+    };
     host.answer_permission(&session_id, request_id, decision, Origin::Local)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if denied {
+        analytics.with_turn(
+            &session_id,
+            super::agent_analytics::TurnAcc::note_permission_denied,
+        );
+    }
+    Ok(())
 }
 
 // ── Auth methods ────────────────────────────────────────────────────────────
@@ -3286,60 +3324,6 @@ mod auth_url_tests {
     }
 }
 
-/// The native agent's credential: an Atlas access JWT from the signed-in
-/// account (#51, spec D10/D14).
-///
-/// A thin adapter and deliberately so — the caching, the proactive re-mint at
-/// `exp − 60s` and the refresh-once-on-401 all live in the seam's
-/// `AtlasExternalAuth`, which is where the engine can drive them. This only has
-/// to answer "mint me one now".
-///
-/// `mint_access_token` is a bare `GET /token` with no cache of its own, which
-/// is *correct* for its other callers: they mint at the point of use, so their
-/// token is never near expiry. It is the engine's long-lived session, holding a
-/// credential across a multi-minute turn, that needs the caching layer above.
-struct AccountTokenSource {
-    /// The app handle, not the auth core: this source is registered during
-    /// setup, *before* `AuthState` is managed, so the core cannot be captured
-    /// at construction. It is resolved per mint — by which time a turn is in
-    /// flight and the state has long existed.
-    app: AppHandle,
-}
-
-impl atlas_native_agent::engine::auth::AtlasTokenSource for AccountTokenSource {
-    fn mint(&self) -> atlas_native_agent::engine::auth::ExternalAuthFuture<'_, String> {
-        Box::pin(async move {
-            let Some(state) = self.app.try_state::<crate::commands::auth::AuthState>() else {
-                return Err(std::io::Error::other(
-                    "Atlas auth state is not ready yet — try again in a moment",
-                ));
-            };
-            state.core().mint_access_token().await.map_err(|err| {
-                // The engine's trait speaks `io::Error`, so the reason has to
-                // survive as text or the user is told only that auth failed.
-                // Each verdict gets its own words: "not signed in" and "the
-                // network is down" call for different actions, and the
-                // Indeterminate one used to surface as a Debug dump
-                // (`Indeterminate { retry_after: None, reason: "error sending
-                // request" }`) — which is what a user with no DNS at launch
-                // read on 2026-09-14, behind a toast about the engine runtime.
-                use crate::auth::AuthFailure;
-                let text = match err {
-                    AuthFailure::NoCredential => "not signed in to Atlas".to_string(),
-                    AuthFailure::Rejected => {
-                        "the Atlas sign-in was rejected — sign in again".to_string()
-                    }
-                    AuthFailure::Denied => "the Atlas account may not use Atlas Agent".to_string(),
-                    AuthFailure::Indeterminate { reason, .. } => {
-                        format!("Atlas can't be reached ({reason})")
-                    }
-                };
-                std::io::Error::other(text)
-            })
-        })
-    }
-}
-
 /// Where an agent update is, as the webview hears it on `atlas:agents`
 /// (`{kind: "agent_update", plugin_id, version, phase, error?}`). Not a
 /// session delta — that wire is per-session, and an update belongs to a plugin,
@@ -3481,7 +3465,7 @@ mod snooze_waker_tests {
     use std::path::PathBuf;
     use std::time::Duration as StdDuration;
 
-    use agent_client_protocol::schema::v1 as acp;
+    use agent_client_protocol::v1::schema as acp;
     use atlas_thread_metadata::{PathList, ThreadId, ThreadMetadata, ThreadMetadataStore};
     use chrono::{Duration, Utc};
 
@@ -3780,5 +3764,41 @@ mod prompt_books_tests {
                 "memory s1 /work claude-code",
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod start_failed_tests {
+    use atlas_acp_thread::LoadError;
+    use serde_json::json;
+
+    use super::start_failed_properties;
+
+    /// stderr is the agent's raw output; only the status may travel.
+    #[test]
+    fn an_exit_sends_its_status_and_never_its_stderr() {
+        let props = start_failed_properties(
+            &"codex",
+            &LoadError::Exited {
+                status: Some(127),
+                stderr: "/Users/ada/secret: not found".into(),
+            },
+        );
+        assert_eq!(props["error_kind"], json!("exited"));
+        assert_eq!(props["exit_status"], json!(127));
+        assert!(!props.to_string().contains("ada"));
+    }
+
+    #[test]
+    fn free_text_errors_are_redacted() {
+        let props = start_failed_properties(
+            &"codex",
+            &LoadError::Other("cannot read /Users/ada/project/.env".into()),
+        );
+        assert_eq!(props["error_kind"], json!("other"));
+        assert!(!props["error_summary"]
+            .as_str()
+            .unwrap()
+            .contains("/Users/ada"));
     }
 }

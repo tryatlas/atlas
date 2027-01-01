@@ -413,8 +413,11 @@ pub async fn keybindings_load() -> Result<KeybindingsLoadResult, String> {
 /// Validate, normalise and atomically write the whole file. Returns the
 /// normalised file so the renderer mirrors exactly what landed on disk.
 #[tauri::command]
-pub async fn keybindings_save(mut file: KeybindingsFile) -> Result<KeybindingsFile, String> {
-    tokio::task::spawn_blocking(move || -> Result<KeybindingsFile, String> {
+pub async fn keybindings_save(
+    app: tauri::AppHandle,
+    mut file: KeybindingsFile,
+) -> Result<KeybindingsFile, String> {
+    let result = tokio::task::spawn_blocking(move || -> Result<KeybindingsFile, String> {
         validate(&file)?;
         normalize(&mut file);
         let path = keybindings_path()?;
@@ -422,7 +425,8 @@ pub async fn keybindings_save(mut file: KeybindingsFile) -> Result<KeybindingsFi
         Ok(file)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    crate::telemetry::track_ok(&app, "keybindings_saved", serde_json::json!({}), result)
 }
 
 /// Reveal `keybindings.json` in the OS default editor, creating it from the

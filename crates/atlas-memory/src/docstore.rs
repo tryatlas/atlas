@@ -1,82 +1,15 @@
-//! `DocStore` — the id→display-text side-map persisted beside the HNSW + manifest.
+//! An indexed document's display fields, and the split that recovers them.
 //!
-//! The HNSW store holds only vectors and the [`crate::manifest::Manifest`] holds
-//! only the id↔key bijection + content hashes — neither carries the snippet text
-//! a retrieval result needs. The legacy brute-force path re-derived text from the
-//! Tauri-side corpus at query time, but the engine is a LOW crate with no access
-//! to `collect_corpus`, and re-gathering the corpus on the retrieve hot path is
-//! exactly the coupling this replan removes. So the engine persists a lightweight
-//! `id → {title, source, text}` map (`docstore.json`) written atomically with the
-//! manifest during indexing; retrieval reads it to build [`crate::RetrievedDoc`]s.
-//!
-//! The display fields are derived from the indexed [`crate::CorpusDoc`]: `source`
-//! is its `corpus` tag, and `title`/`text` are recovered by splitting the embedded
-//! text on its first blank line (the indexer folds a doc as `"{title}\n\n{body}"`
-//! for embedding signal — see `memory_indexer::embed_text`). Single-line titles
-//! never contain a blank line, so the split is lossless.
-
-use std::collections::HashMap;
-use std::path::Path;
-
-use anyhow::{anyhow, Result};
-use serde::{Deserialize, Serialize};
+//! The indexer folds a document as `"{title}\n\n{body}"` for embedding signal
+//! (`memory_indexer::embed_text`). A title is one line, so the first blank line
+//! splits it back without loss.
 
 /// Display fields for one indexed document.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocText {
     pub title: String,
     pub source: String,
     pub text: String,
-}
-
-/// id → display-text map, persisted as `docstore.json`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct DocStore {
-    docs: HashMap<String, DocText>,
-}
-
-impl DocStore {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Load from JSON at `path`. A missing file is an error — callers fall back to
-    /// [`DocStore::new`] (mirrors [`crate::manifest::Manifest::load`]).
-    pub fn load(path: &Path) -> Result<Self> {
-        let bytes = std::fs::read(path).map_err(|e| anyhow!("read docstore: {e}"))?;
-        serde_json::from_slice(&bytes).map_err(|e| anyhow!("parse docstore: {e}"))
-    }
-
-    /// Atomically persist to JSON at `path`, so a reader never observes a
-    /// partial file — same discipline as the manifest write.
-    pub fn save(&self, path: &Path) -> Result<()> {
-        let json =
-            serde_json::to_vec_pretty(self).map_err(|e| anyhow!("serialize docstore: {e}"))?;
-        atlas_fs::replace_file(path, json).map_err(|e| anyhow!("write docstore: {e}"))
-    }
-
-    /// Insert/replace the display text for `id`.
-    pub fn upsert(&mut self, id: &str, doc: DocText) {
-        self.docs.insert(id.to_string(), doc);
-    }
-
-    /// Drop the entry for `id` (no-op if absent).
-    pub fn remove(&mut self, id: &str) {
-        self.docs.remove(id);
-    }
-
-    /// Display text for `id`, if indexed.
-    pub fn get(&self, id: &str) -> Option<&DocText> {
-        self.docs.get(id)
-    }
-
-    pub fn len(&self) -> usize {
-        self.docs.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.docs.is_empty()
-    }
 }
 
 /// Recover `(title, body)` from an embedded text blob. The indexer folds a doc as
@@ -93,17 +26,6 @@ pub fn split_embedded(text: &str) -> (String, String) {
 mod tests {
     use super::*;
 
-    /// A fresh temp dir. Keep the `TempDir` alive for the test: dropping it
-    /// deletes the directory, panic or not.
-    fn tmp_dir(name: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-        let dir = tempfile::Builder::new()
-            .prefix(&format!("atlas-memory-{name}-"))
-            .tempdir()
-            .unwrap();
-        let path = dir.path().to_path_buf();
-        (dir, path)
-    }
-
     #[test]
     fn split_embedded_recovers_title_and_body() {
         let (t, b) = split_embedded("Auth design\n\nUses Better Auth with DB sessions");
@@ -114,28 +36,5 @@ mod tests {
         let (t2, b2) = split_embedded("Just a title");
         assert_eq!(t2, "Just a title");
         assert_eq!(b2, "");
-    }
-
-    #[test]
-    fn roundtrip_persist_reload() {
-        let mut ds = DocStore::new();
-        ds.upsert(
-            "a",
-            DocText {
-                title: "T".into(),
-                source: "claude".into(),
-                text: "body".into(),
-            },
-        );
-        let (_tmp, dir) = tmp_dir("roundtrip");
-        let path = dir.join("docstore.json");
-        ds.save(&path).unwrap();
-
-        let loaded = DocStore::load(&path).unwrap();
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded.get("a").unwrap().source, "claude");
-
-        ds.remove("a");
-        assert!(ds.is_empty());
     }
 }

@@ -6,9 +6,9 @@
 //! updates, out-of-order terminal buffering, and cancel semantics. Each is
 //! documented at the function that implements it.
 //!
-//! This crate is the ACP stack now, not a staging area beside it. Seven
+//! This crate is the ACP stack now, not a staging area beside it. Six
 //! packages link it: `atlas-agent-manager`, `atlas-agent-servers`,
-//! `atlas-agent-store`, `atlas-agent-delta`, `atlas-native-agent`,
+//! `atlas-agent-store`, `atlas-agent-delta`,
 //! `atlas-thread-metadata`, and `src-tauri`. Anything changed here is a change
 //! to what ships — see `Cargo.toml` for what that means for the SDK pin.
 //!

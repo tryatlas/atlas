@@ -815,11 +815,7 @@ pub(crate) mod test_support {
                 Store::open(atlas_checkpoint::atlas_dir(project)).expect("capture store opens");
             let key = SessionKey {
                 workspace_id: crate::commands::capture::project_id_for(Path::new(project)),
-                source: if agent == atlas_native_agent::ATLAS_AGENT_ID {
-                    Source::Native
-                } else {
-                    Source::Acp
-                },
+                source: Source::Acp,
                 native_session_id: native_id.into(),
             };
             let row = Capture::new(&mut store, ProjectMode::Local)
@@ -979,10 +975,7 @@ mod tests {
         }
         let capture = crate::commands::capture::CaptureState::new();
         let tokens = crate::commands::tool_servers::SessionTokens::default();
-        for (id, agent) in [
-            ("acp-7f3e", "claude-code"),
-            ("native-91aa", atlas_native_agent::ATLAS_AGENT_ID),
-        ] {
+        for (id, agent) in [("acp-7f3e", "claude-code"), ("acp-91aa", "codex-acp")] {
             capture.note_prompt(id, &p, agent, None, "move auth to EdDSA");
             crate::commands::agent_host::SessionLifecycle::session_started(&tokens, id, agent, &p);
             let grant = tokens

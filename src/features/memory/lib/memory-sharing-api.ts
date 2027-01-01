@@ -7,15 +7,24 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
-export type SummarizerMode = "raw" | "provider" | "local";
+export type SummarizerMode = "raw" | "provider";
 
 export interface SummarizerPref {
-  /** "raw" = verbatim tail (default), "provider" = BYOK summary, "local" = Phase 5. */
+  /** "raw" = verbatim tail (default), "provider" = the user's own provider. */
   mode: SummarizerMode;
   /** Provider id (e.g. "anthropic") — only meaningful when mode === "provider". */
   provider: string;
   /** Model id (e.g. "claude-sonnet-4-5") — only meaningful when mode === "provider". */
   model: string;
+}
+
+/** Why extraction is on hold: the provider's last error, while Atlas waits to
+ *  ask it again (`commands/memory_extract.rs`). */
+export interface ExtractionPaused {
+  provider: string;
+  model: string;
+  error: string;
+  retryInSecs: number;
 }
 
 export const memorySharing = {
@@ -31,4 +40,7 @@ export const memorySharing = {
     invoke<SummarizerPref>("memory_summarizer_get", { projectPath }),
   setSummarizer: (projectPath: string, pref: SummarizerPref) =>
     invoke<void>("memory_summarizer_set", { projectPath, pref }),
+  /** `null` while extraction runs, and when it was never set up. */
+  getExtractionPaused: (projectPath: string) =>
+    invoke<ExtractionPaused | null>("memory_extraction_paused", { projectPath }),
 };

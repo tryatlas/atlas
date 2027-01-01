@@ -1,12 +1,12 @@
 //! The shared-memory **record store**: one SQLite database per scope.
 //!
-//! Every agent on a repository — native and ACP — writes into this one record,
+//! Every agent on a repository writes into this one record,
 //! through the Tauri backend, which is its only writer. It replaces the JSONL
 //! event log (`.atlas/shared-memory/events.jsonl` + `state.json`) and absorbs
 //! the extracted-memory markdown (`.atlas/memory/extracted/*.md`) on first open
 //! (see [`legacy`]).
 //!
-//! The tables (`<scope root>/.atlas/memory/memory.sqlite`, WAL; schema v5):
+//! The tables (`<scope root>/.atlas/memory/memory.sqlite`, WAL):
 //!
 //! - **revisions** — canonical and immutable: every write to an entry
 //!   (insert, replace, merge, edit, fold, import, forget, …) appends one row
@@ -138,8 +138,8 @@ impl EventKind {
     }
 }
 
-/// The six kinds of shared-memory entry (CONTEXT.md § "Shared memory domain").
-/// Active plan and File changed are working memory; the other four are durable.
+/// The seven kinds of shared-memory entry (CONTEXT.md § "Shared memory domain").
+/// Active plan and File changed are working memory; the other five are durable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EntryKind {
@@ -219,7 +219,7 @@ impl EntryKind {
         })
     }
 
-    /// The four durable kinds (accumulate, searchable, promotable).
+    /// The five durable kinds (accumulate, searchable, promotable).
     pub fn is_durable(self) -> bool {
         matches!(
             self,
@@ -280,7 +280,8 @@ pub struct Entry {
     /// The revision this row currently is (v5).
     pub rev: i64,
     pub state: State,
-    /// `repo` (shared by the repository's agents) or `user` (this user, every repo).
+    /// Always `repo`: shared by the repository's agents. Kept because every
+    /// revision's hash covers it.
     pub scope: String,
     /// JSON array of citations; `[]` when the memory cites nothing.
     pub evidence: String,
@@ -400,8 +401,16 @@ pub fn displaces(old: &str, new: &str) -> bool {
         "it", "its", "of", "on", "or", "the", "to", "was", "with",
     ];
     let words = |t: &str| -> Vec<String> {
-        t.to_lowercase()
-            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        let mut spaced = String::with_capacity(t.len());
+        for c in t.to_lowercase().chars() {
+            if unspaced(c) {
+                spaced.extend([' ', c, ' ']);
+            } else {
+                spaced.push(c);
+            }
+        }
+        spaced
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
             .filter(|w| !w.is_empty() && !STOP.contains(w))
             .map(str::to_string)
             .collect()
@@ -432,6 +441,15 @@ pub fn displaces(old: &str, new: &str) -> bool {
     // words catch it, and a merge keeps the old sentence's pairs whole.
     kept_share(&old_words, &singles, 1) < WORDS_KEPT_BELOW
         || kept_share(&old_words, &pairs, 2) < PAIRS_KEPT_BELOW
+}
+
+/// Whether `c` belongs to a script written without spaces between words
+/// (Chinese, Japanese, Thai, Lao, Khmer, Burmese): each character counts as a
+/// word, or a whole sentence would be one.
+fn unspaced(c: char) -> bool {
+    matches!(u32::from(c),
+        0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF | 0x3040..=0x30FF
+        | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x323AF)
 }
 
 /// See [`displaces`].
@@ -497,6 +515,12 @@ pub trait Embedder: Send + Sync {
     /// The text's embedding, or `None` when it cannot be embedded right now
     /// (no model downloaded, a failed forward pass). Never an error.
     fn embed(&self, text: &str) -> Option<Embedding>;
+
+    /// A search query's embedding. Some models are trained with an
+    /// instruction on the query side only.
+    fn embed_query(&self, text: &str) -> Option<Embedding> {
+        self.embed(text)
+    }
 
     /// The model this embedder runs, when known without embedding anything:
     /// what the cache is keyed by for a backfill or a lookup.
@@ -648,6 +672,33 @@ pub struct Remembered {
     pub displaced: Option<i64>,
 }
 
+/// Whether opening failed for a reason outside the database file: a lock, the
+/// disk, a permission. Anything else is read as damage to the file.
+fn is_environmental(e: &anyhow::Error) -> bool {
+    use rusqlite::ErrorCode;
+    e.chain().any(|cause| {
+        if cause.is::<std::io::Error>() {
+            return true;
+        }
+        matches!(
+            cause
+                .downcast_ref::<rusqlite::Error>()
+                .and_then(rusqlite::Error::sqlite_error_code),
+            Some(
+                ErrorCode::DatabaseBusy
+                    | ErrorCode::DatabaseLocked
+                    | ErrorCode::DiskFull
+                    | ErrorCode::CannotOpen
+                    | ErrorCode::PermissionDenied
+                    | ErrorCode::ReadOnly
+                    | ErrorCode::SystemIoFailure
+                    | ErrorCode::OutOfMemory
+                    | ErrorCode::OperationInterrupted
+            )
+        )
+    })
+}
+
 // ── Scope registry ───────────────────────────────────────────────────────────
 
 fn registry() -> &'static Mutex<HashMap<PathBuf, Arc<RecordStore>>> {
@@ -730,9 +781,15 @@ impl RecordStore {
     /// `-wal`/`-shm`), the daily snapshot (or an empty store) takes its place,
     /// and a `restored.json` marker tells the app once
     /// ([`restored_marker`](Self::restored_marker)). Quarantined files are kept.
+    ///
+    /// Only damage does that. A lock another process holds, a full disk or a
+    /// missing permission says nothing about the file, and swapping in a
+    /// snapshot would lose what was written since: those are returned, and
+    /// the next open tries again.
     pub fn open(root: &Path) -> Result<Self> {
         match Self::open_checked(root) {
             Ok(store) => Ok(store),
+            Err(e) if is_environmental(&e) => Err(e),
             Err(e) => {
                 let dir = memory_dir(root);
                 let now = std::time::SystemTime::now()
@@ -1901,7 +1958,10 @@ impl RecordStore {
                 })
                 .collect());
         }
-        let qvec = self.embed(query.trim());
+        let qvec = self.embedder().and_then(|e| {
+            let Embedding { model, vector } = e.embed_query(query.trim())?;
+            Some((model, unit(vector)?))
+        });
         let bm25: Vec<i64> = match fts_query(query) {
             Some(m) => {
                 let conn = self.conn();
@@ -2099,11 +2159,18 @@ impl RecordStore {
         }))
     }
 
-    /// Whether `id` is still a live entry, WITHOUT stamping it as used.
-    ///
-    /// [`Self::get`] marks an entry used, and use count feeds ranking, so the
-    /// search-side liveness filter cannot read through `get` without inflating
-    /// the score of every entry it checks.
+    /// Count one use of `id`: a session other than its writer's opened it in
+    /// full. Once per session is the caller's to see to. The count ranks the
+    /// briefing's index, and nothing else ([`search`](Self::search) never
+    /// rewards what an earlier search returned).
+    pub fn count_use(&self, id: i64) -> Result<()> {
+        self.conn()
+            .execute("UPDATE entries SET uses = uses + 1 WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Whether `id` is still a live entry, WITHOUT stamping it as used: a
+    /// liveness check is not a use.
     pub fn exists(&self, id: i64) -> Result<bool> {
         Ok(self
             .conn()
@@ -2182,8 +2249,12 @@ impl RecordStore {
     /// Wipe the scope's shared memory: events, entries and sessions. The log's
     /// sequence starts again at 1. Migration markers stay, so a cleared scope
     /// is not refilled from legacy files.
+    ///
+    /// The copies go too: the daily snapshot, which a later damaged open
+    /// would bring the wiped memory back from, and quarantined databases.
     pub fn clear(&self) -> Result<()> {
         let mut conn = self.conn();
+        conn.pragma_update(None, "secure_delete", "ON")?;
         let tx = conn.transaction()?;
         tx.execute_batch(
             "DELETE FROM events; DELETE FROM entries; DELETE FROM sessions; \
@@ -2193,7 +2264,10 @@ impl RecordStore {
              DELETE FROM dream_proposals; DELETE FROM dream_attempt;",
         )?;
         tx.commit()?;
+        conn.pragma_update(None, "secure_delete", "OFF")?;
+        rewrite_file(&conn);
         *self.vectors() = None;
+        remove_copies(&self.root);
         Ok(())
     }
 }
@@ -2671,28 +2745,55 @@ impl RecordStore {
         conn.pragma_update(None, "secure_delete", "OFF")?;
         let erased = erased?;
         if erased {
-            let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+            rewrite_file(&conn);
             // The daily snapshot still holds the entry, and an open that
             // finds the database damaged would restore it from there. The
             // next health pass takes a fresh one.
-            let snapshot = memory_dir(&self.root).join(crate::health::SNAPSHOT_FILE);
-            if let Err(e) = std::fs::remove_file(&snapshot) {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    tracing::warn!(
-                        target: "atlas::memory",
-                        "purged, but the snapshot at {} was not removed: {e}",
-                        snapshot.display()
-                    );
-                }
-            }
+            remove_copies(&self.root);
         }
         Ok(erased)
     }
 }
 
+/// Write the database file anew, without its free space. Secure delete only
+/// blanks what is deleted while it is on; an earlier forget or edit left its
+/// text in pages SQLite had already freed.
+fn rewrite_file(conn: &Connection) {
+    if let Err(e) = conn.execute_batch("VACUUM") {
+        tracing::warn!(target: "atlas::memory", "erased, but the file was not rewritten: {e}");
+    }
+    let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+}
+
+/// Delete every other copy of the database under `root`: the daily snapshot
+/// (and one half-written) and the damaged databases an open set aside. They
+/// hold whatever the record held, erased text included.
+fn remove_copies(root: &Path) {
+    let dir = memory_dir(root);
+    let Ok(files) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for file in files.flatten() {
+        let name = file.file_name();
+        let name = name.to_string_lossy();
+        let copy = name.starts_with(crate::health::SNAPSHOT_FILE)
+            || (name.starts_with(DB_FILE) && name.contains(".corrupt-"));
+        if !copy {
+            continue;
+        }
+        if let Err(e) = std::fs::remove_file(file.path()) {
+            tracing::warn!(
+                target: "atlas::memory",
+                "erased from the record, but {} was not removed: {e}",
+                file.path().display()
+            );
+        }
+    }
+}
+
 /// A memory neither written nor used for this long is due for expiry: a
-/// candidate archives, an active memory archives only when its citations are
-/// stale (M3, ADR-0018).
+/// candidate archives, an active memory archives only when every file it cites
+/// is gone (M3, ADR-0018).
 pub const EXPIRE_AFTER_MS: i64 = 28 * 24 * 3600 * 1000;
 
 impl RecordStore {
@@ -2999,6 +3100,22 @@ impl RecordStore {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// The pairs that contradict each other and both still stand, as
+    /// `(min, max)`. The link itself outlives a side that is archived or
+    /// forgotten (restoring it brings the conflict back), but a memory whose
+    /// other side is gone is not in conflict with anything.
+    pub fn open_conflicts(&self) -> Result<Vec<(i64, i64)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT l.a, l.b FROM links l \
+             JOIN entries x ON x.id = l.a AND x.state <> 'archived' \
+             JOIN entries y ON y.id = l.b AND y.state <> 'archived' \
+             WHERE l.rel = ?1 ORDER BY l.a, l.b",
+        )?;
+        let rows = stmt.query_map([LINK_CONTRADICTS], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// Every link with relation `rel`, as `(a, b)`.
     pub fn links(&self, rel: &str) -> Result<Vec<(i64, i64)>> {
         let conn = self.conn();
@@ -3240,7 +3357,7 @@ impl RecordStore {
         live_notes(&conn, raws)
     }
 
-    /// Note that a dream was attempted at `at`, before the model is called,
+    /// Note that a dream was attempted at `at`, whatever the model answered,
     /// so a dream that fails or times out is not retried on every health
     /// pass. One row: a later attempt replaces it.
     pub fn record_dream_attempt(&self, at: i64) -> Result<()> {
@@ -3765,6 +3882,18 @@ fn after_write(
     archive: bool,
     by: Option<By<'_>>,
 ) -> Result<i64> {
+    // A writer reads its clock before it embeds and before it waits for this
+    // connection, so a later-stamped write can commit first. A session that
+    // looked in between has seen everything up to that stamp, and would never
+    // hear of this one: it goes after everything already committed. Only a
+    // write that was in flight: history brought in with its own old dates
+    // keeps them.
+    tx.execute(
+        "UPDATE entries SET updated_at = newest.at + 1 \
+         FROM (SELECT MAX(updated_at) AS at FROM entries WHERE id <> ?1) AS newest \
+         WHERE id = ?1 AND updated_at < newest.at AND updated_at >= newest.at - ?2",
+        params![id, WRITE_IN_FLIGHT_MS],
+    )?;
     tx.execute(
         "UPDATE entries SET state = CASE WHEN ?3 THEN 'archived' \
          WHEN confidence < ?2 THEN 'candidate' ELSE 'active' END, \
@@ -3798,6 +3927,10 @@ fn after_write(
     )?;
     Ok(rev)
 }
+
+/// How much later than its own stamp a write can commit (embedding, and the
+/// wait for the connection) and still be ordered after what overtook it.
+const WRITE_IN_FLIGHT_MS: i64 = 5 * 60 * 1000;
 
 /// Before entry `id` leaves `entries`: its last state as a sealed
 /// `tombstoned` revision `op` (by `session`, at `at`), and its FTS row
@@ -6175,6 +6308,18 @@ pub(crate) mod tests {
             "saying it supersedes counts, whatever it keeps"
         );
         assert!(!displaces("", "anything"));
+        // Rules in other scripts: dropped wording counts, an extension keeps.
+        for (old, new) in [
+            ("Используйте табуляцию", "Используйте пробелы"),
+            ("使用制表符缩进", "使用空格缩进"),
+            ("インデントはタブを使う", "インデントはスペースにする"),
+        ] {
+            assert!(displaces(old, new), "{old} -> {new}");
+            assert!(
+                !displaces(old, &format!("{old}. Also CI checks it")),
+                "{old}"
+            );
+        }
     }
 
     /// Two agents record opposite rules under one key. The second, having
@@ -6709,6 +6854,34 @@ pub(crate) mod tests {
             .changed_since(EntryKind::Fact, 0, "reader", 0)
             .unwrap()
             .is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A write is stamped before it embeds, so one that started first can
+    /// commit last. A session that looked in between still hears of it.
+    #[test]
+    fn a_write_that_commits_late_is_not_missed_by_a_session_that_looked() {
+        let root = temp_root("late-commit");
+        let store = open_scope(&root).unwrap();
+        let write = |text: &str, at: i64| {
+            store
+                .remember(tool_write(EntryKind::Fact, "", text, at), at)
+                .unwrap()
+                .entry
+        };
+        let now = 1_000_000_000;
+        write("CI runs on GitHub Actions", now + 50);
+        let looked = store.max_updated_at().unwrap();
+        let late = write("Deploys go through Fly", now);
+        let heard = store
+            .changed_since(EntryKind::Fact, looked, "reader", 10)
+            .unwrap();
+        assert_eq!(heard.iter().map(|e| e.id).collect::<Vec<_>>(), [late.id]);
+        assert!(store.check().unwrap().is_empty(), "history agrees");
+
+        // History imported with its own dates keeps them.
+        let old = write("Tests need Postgres 16", now - 30 * 24 * 3600 * 1000);
+        assert_eq!(old.updated_at, now - 30 * 24 * 3600 * 1000);
         let _ = std::fs::remove_dir_all(&root);
     }
 

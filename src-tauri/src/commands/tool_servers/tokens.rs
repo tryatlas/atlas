@@ -66,6 +66,7 @@ struct TokenTable {
 impl TokenTable {
     /// The one session holding the bare `session_id`; `None` when no agent's
     /// or several agents' sessions do.
+    #[cfg(test)]
     fn sole_session(&self, session_id: &str) -> Option<&String> {
         let mut holders = self
             .by_session
@@ -204,11 +205,9 @@ impl SessionTokens {
             .cloned()
     }
 
-    /// What `session_id`'s live token grants, if it has one — the grant a
-    /// call from that session is answered under, read without its token: the
-    /// native seam asks about a waiting call by session (an outward action's
-    /// approval card, ADR-0014). By the bare id, so `None` when two agents'
-    /// sessions share it: guessing would answer under the wrong grant.
+    /// What `session_id`'s live token grants, if it has one. By the bare
+    /// id, so `None` when two agents' sessions share it.
+    #[cfg(test)]
     pub fn grant_for_session(&self, session_id: &str) -> Option<Grant> {
         let table = self.table.lock();
         let token = table.sole_session(session_id)?;

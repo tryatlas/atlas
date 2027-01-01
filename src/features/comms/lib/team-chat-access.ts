@@ -1,5 +1,6 @@
 import { useAuthStore } from "@/features/auth/stores/auth-store";
 import { useOrgStore } from "@/features/organisations/stores/org-store";
+import { useActiveRemoteOrgId } from "@/features/organisations/lib/org-server";
 
 /**
  * Whether team chat (and the member roster beside it) can be used, and if not,
@@ -23,9 +24,10 @@ export type TeamAccess =
 export function useTeamAccess(): TeamAccess {
   const signedIn = useAuthStore((s) => s.snapshot.status === "signed-in");
   const { beginSignIn } = useAuthStore((s) => s.actions);
+  const remoteOrgId = useActiveRemoteOrgId();
   const synced = useOrgStore((s) => {
     const org = s.organisations.find((o) => o.id === s.activeOrganisationId);
-    return !!(org?.syncEnabled && org?.remoteId);
+    return !!(org?.syncEnabled && remoteOrgId);
   });
   if (!signedIn) return { locked: true, reason: "signed-out", unlock: () => void beginSignIn() };
   if (!synced) return { locked: true, reason: "local-org" };

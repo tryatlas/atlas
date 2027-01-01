@@ -16,7 +16,7 @@
 export type PersonKey = "uzayer" | "zuhayer";
 
 /** The agents that appear on the record. */
-export type AgentKey = "claude-code" | "codex" | "atlas-agent";
+export type AgentKey = "claude-code" | "codex" | "opencode";
 
 /** Team-chat channels. */
 export type ChannelKey = "shop" | "general";
@@ -44,7 +44,7 @@ export interface ToolStep {
   min: number;
   /**
    * `read` / `edit` / `write` (new file) / `bash` / `grep` / `memory` (an
-   * Atlas memory tool) / `org` (an Atlas Agent organisation tool).
+   * Atlas memory tool) / `org` (an OpenCode organisation tool).
    */
   tool: "read" | "edit" | "write" | "bash" | "grep" | "memory" | "org";
   /** The row's title, as the agent reported it ("Edit src/client/checkout.ts"). */
@@ -110,9 +110,9 @@ export interface SessionContent {
   /** Wall-clock length of the Session in minutes (last step ≤ this). */
   durationMin: number;
   branch: string;
-  /** Token spend. ACP agents (Claude Code, Codex) report context occupancy; Atlas Agent reports a full split. */
+  /** Token spend. ACP agents (Claude Code, Codex) report context occupancy; OpenCode reports a full split. */
   tokens: { input: number; output: number; cacheRead: number; cacheWrite: number };
-  /** List-price cost in USD, for the Usage tab. Atlas Agent's is billed ("Measured"); the rest are estimates. */
+  /** List-price cost in USD, for the Usage tab. OpenCode's is billed ("Measured"); the rest are estimates. */
   costUsd: number;
   /**
    * Imported from a terminal run before capture was on (video 2's history

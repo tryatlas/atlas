@@ -9,17 +9,22 @@ name: PR base
 # against the default branch, and the token a Dependabot PR hands this
 # workflow is read-only anyway.
 #
-# `pull_request_target`, so a fork's PR is moved too: the workflow runs from
-# the base branch with a token that can edit the PR, and it never checks out
-# or runs the PR's code. Moving the base fires another `edited` event, for a
-# PR whose base is now `dev`, which the `branches` filter skips.
+# `pull_request`, not `pull_request_target`: GitHub blocks that event in public
+# repositories by default, and from early December 2026 every run here ended in
+# a startup failure, so nothing was moved. The plain event hands a fork's PR a
+# read-only token, which cannot edit the PR, so a fork's PR is skipped and a
+# maintainer moves it by hand. Moving a fork's PR too needs an Actions policy
+# that allows `pull_request_target` (Settings → Actions → Policies) and this
+# trigger put back. It never checks out or runs the PR's code. Moving the base
+# fires another `edited` event, for a PR whose base is now `dev`, which the
+# `branches` filter skips.
 #
 # Not a required check: the release PR is opened with GITHUB_TOKEN, whose
 # events start no workflow, so a required check here would never report on it
 # and would block every release.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, edited]
     branches: [main]
 
@@ -31,10 +36,10 @@ jobs:
     name: Move the PR to dev
     if: >-
       github.event.pull_request.user.login != 'dependabot[bot]' &&
-      !(github.event.pull_request.head.repo.full_name == github.repository &&
-        (github.event.pull_request.head.ref == 'dev' ||
-         startsWith(github.event.pull_request.head.ref, 'hotfix/') ||
-         startsWith(github.event.pull_request.head.ref, 'release-please--')))
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !(github.event.pull_request.head.ref == 'dev' ||
+        startsWith(github.event.pull_request.head.ref, 'hotfix/') ||
+        startsWith(github.event.pull_request.head.ref, 'release-please--'))
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Retarget to dev and say why

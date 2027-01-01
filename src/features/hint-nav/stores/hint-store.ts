@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { immer } from "zustand/middleware/immer";
+import { track } from "@/features/telemetry/lib/track";
 
 /**
  * Hint-mode ("ShortCat") state — intentionally tiny: just whether the overlay
@@ -23,18 +24,22 @@ export const useHintStore = create<HintState & HintActions>()(
   immer((set) => ({
     open: false,
     actions: {
-      open: () =>
+      open: () => {
+        if (!useHintStore.getState().open) track("hint_nav_activated");
         set((s) => {
           s.open = true;
-        }),
+        });
+      },
       close: () =>
         set((s) => {
           s.open = false;
         }),
-      toggle: () =>
+      toggle: () => {
+        if (!useHintStore.getState().open) track("hint_nav_activated");
         set((s) => {
           s.open = !s.open;
-        }),
+        });
+      },
     },
   })),
 );

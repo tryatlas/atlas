@@ -18,7 +18,7 @@ test-util = []
 atlas-profile = { path = "../atlas-profile" }
 # `replace_file`: the crash-safe write behind the global-memory ledger and MEMORY.md.
 atlas-fs = { path = "../atlas-fs" }
-# The memdir date headers (session rendering, legacy memdir import).
+# The memdir date headers (legacy memdir import).
 chrono = { version = "0.4", features = ["serde"] }
 # `embedding::EmbeddingError`.
 thiserror = "2"
@@ -40,7 +40,7 @@ rusqlite = { version = "0.39", features = ["bundled"] }
 atlas-redact = { path = "../atlas-redact" }
 # Normalised content hash of an entry (its identity when no key is given).
 sha2 = "0.10"
-# The retrieval core shared with the code index: content-keyed embedding
+# The retrieval core: content-keyed embedding
 # cache codec, healing vector files, RRF fusion.
 atlas-retrieval = { path = "../atlas-retrieval" }
 # The revision hash chain and corpus document keys.

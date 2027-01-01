@@ -8,7 +8,6 @@
 export interface CrateEntry {
   crate: string;
   clippy?: boolean;
-  sandbox?: boolean;
   "release-build"?: boolean;
   cross?: boolean;
 }
@@ -28,8 +27,6 @@ export interface CrateGroup {
   group: string;
   /** Crate names, checked by scripts/ci-crates.mjs in this order. */
   crates: string[];
-  /** Whether the job installs bubblewrap. */
-  sandbox: boolean;
   /** The directory rust-cache keys off: `.` or the excluded crate's own. */
   workspace: string;
 }
@@ -51,7 +48,6 @@ export interface Plan {
   /** Affected package names, or `null` when everything runs. */
   affected: string[] | null;
   app: boolean;
-  engineDialect: boolean;
   crates: CrateEntry[];
   /** Whether the `e2e` job runs: everything planned, or an E2E_INPUTS path changed. */
   e2e: boolean;
@@ -70,10 +66,9 @@ export function affectedPackages(
   files: string[],
   workspace: Workspace,
 ): { all: string | null; packages: Set<string> };
-export function dialectPackages(ciYml: string): string[];
 export function plan(
   files: string[] | null,
-  ctx: { workspace: Workspace; crates: CrateEntry[]; dialect: string[] },
+  ctx: { workspace: Workspace; crates: CrateEntry[] },
   allReason?: string,
 ): Plan;
 export const CRATES_PER_GROUP: number;

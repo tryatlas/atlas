@@ -34,6 +34,7 @@ import type { HealthStatus } from "@/features/memory/lib/use-memory-health";
 import type { SessionWrite } from "@/features/memory/lib/use-session-memory-writes";
 import type { SummarizerPref } from "@/features/memory/lib/memory-sharing-api";
 import type {
+  AgentUse,
   ClaudeImportPreview,
   EventKind,
   MemoryEntry,
@@ -1438,10 +1439,11 @@ export interface MemoryResponses {
   memory_from_external_sessions_set: Unit;
   memory_summarizer_get: SummarizerPref;
   memory_summarizer_set: Unit;
+  memory_extraction_paused: null;
   memory_get_state: SharedState;
   memory_list_events: MemoryEvent[];
+  memory_agent_use: AgentUse[];
   memory_query: MemoryEvent[];
-  memory_append_event: number;
   memory_clear_project: Unit;
   memory_list_entries: MemoryEntry[];
   memory_edit_entry: MemoryEntry;
@@ -1539,10 +1541,19 @@ export const memoryHandlers: TypedHandlers<MemoryResponses> = {
     summarizers.set(String(projectPath), pref as SummarizerPref);
     return null;
   },
+  memory_extraction_paused: (): null => null,
 
   // ── shared cross-agent memory ────────────────────────────────────────────
   memory_get_state: ({ projectPath }): SharedState => foldEvents(eventsFor(String(projectPath))),
   memory_list_events: ({ projectPath }): MemoryEvent[] => eventsFor(String(projectPath)),
+  memory_agent_use: ({ projectPath }): AgentUse[] =>
+    String(projectPath) === MOCK_PROJECT.path
+      ? [
+          { agent: "claude-acp", sessions: 3, read: 3, saved: 4 },
+          { agent: "codex-acp", sessions: 3, read: 2, saved: 1 },
+          { agent: "opencode", sessions: 1, read: 0, saved: 0 },
+        ]
+      : [],
   memory_query: ({ projectPath, query, limit }): MemoryEvent[] => {
     const needle = String(query ?? "")
       .trim()
@@ -1555,22 +1566,6 @@ export const memoryHandlers: TypedHandlers<MemoryResponses> = {
           .includes(needle),
       )
       .slice(0, Number(limit ?? 20));
-  },
-  memory_append_event: ({ projectPath, agent, sessionId, kind, key, payload }): number => {
-    const path = String(projectPath);
-    const events = eventsFor(path);
-    const event: MemoryEvent = {
-      seq: (events.length ? events[events.length - 1].seq : 0) + 1,
-      ts: Date.now(),
-      agent: String(agent),
-      sessionId: String(sessionId),
-      kind: kind as EventKind,
-      // Rust stores a keyless event as the empty string, never null.
-      key: key == null ? "" : String(key),
-      payload: (payload ?? {}) as Record<string, unknown>,
-    };
-    eventLog.set(path, [...events, event]);
-    return event.seq;
   },
   memory_clear_project: ({ projectPath }): null => {
     eventLog.set(String(projectPath), []);

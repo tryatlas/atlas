@@ -18,7 +18,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use agent_client_protocol::schema::v1 as acp;
+use agent_client_protocol::v1::schema as acp;
 use anyhow::Result;
 use atlas_acp_thread::connection::AgentId;
 use atlas_acp_thread::{AgentSessionInfo, AgentSessionList, AgentSessionListRequest};

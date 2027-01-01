@@ -300,13 +300,34 @@ async fn collect_corpus_inner(project_path: &str) -> Vec<MemoryDoc> {
             .unwrap_or_default(),
     );
 
-    docs
+    tokio::task::spawn_blocking(move || {
+        docs.iter_mut().for_each(redact_doc);
+        docs
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Take secrets out of a document before it is indexed or briefed. Another
+/// tool wrote it for itself (Claude's memory files, a Codex thread, a note),
+/// and `memory_search` and the briefing hand it to every agent on the
+/// project, so to every one of their vendors. What Atlas records itself is
+/// redacted as it is written.
+fn redact_doc(doc: &mut MemoryDoc) {
+    if doc.source == "shared" {
+        return;
+    }
+    for field in [&mut doc.title, &mut doc.summary, &mut doc.text] {
+        let redacted = atlas_redact::redact(field);
+        if redacted.changed() {
+            *field = redacted.text;
+        }
+    }
 }
 
 /// Agents whose sessions are already indexed by a dedicated, richer reader —
-/// the capture fallback must skip them or every Claude/Codex session would
-/// enter the corpus twice under two different sources. The native agent has no
-/// dedicated reader, so its sessions come from capture like any plugin's.
+/// the capture fallback must skip them or every Codex session would
+/// enter the corpus twice under two different sources.
 fn capture_covered_agent(agent: &str) -> bool {
     agent == "codex"
 }
@@ -314,8 +335,8 @@ fn capture_covered_agent(agent: &str) -> bool {
 /// Generic corpus reader over Atlas's OWN capture store (`.atlas/sessions.db`,
 /// atlas-checkpoint). The capture middleware records EVERY agent's sessions +
 /// redacted message bodies with the plugin id in the `agent` column, so this
-/// one reader gives the native agent, opencode / cursor / kilo — and any future
-/// ACP plugin — memory-corpus coverage with zero per-agent code. `source` is
+/// one reader gives Claude, opencode, cursor and any future ACP agent
+/// memory-corpus coverage with zero per-agent code. `source` is
 /// the plugin id verbatim (it becomes the Graph corpus + the Memory tab's agent grouping).
 /// No-op when capture is disabled for the project — those agents then
 /// contribute only via the promoted shared-memory events, same as before.
@@ -967,11 +988,11 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// The native agent has no dedicated corpus reader (its previous runtime's session
-    /// reader is gone), so its conversations reach the corpus the same way every
-    /// other capture-only agent's do: through Atlas's own capture store.
+    /// An agent with no dedicated corpus reader reaches the corpus through
+    /// Atlas's own capture store — sessions the retired built-in agent left
+    /// behind included, under the id they were recorded with.
     #[test]
-    fn a_native_agent_session_reaches_the_corpus_through_capture() {
+    fn a_retired_agents_session_still_reaches_the_corpus_through_capture() {
         use atlas_checkpoint::{model::ProjectMode, Capture, SessionKey, Source, Store};
 
         let dir = scratch();
@@ -988,7 +1009,7 @@ mod tests {
                     },
                     "refactor the retry loop in the gateway client",
                     1,
-                    Some(atlas_native_agent::ATLAS_AGENT_ID),
+                    Some("atlas-agent"),
                     None,
                     Some(&project),
                 )
@@ -999,7 +1020,7 @@ mod tests {
         let doc = docs
             .iter()
             .find(|d| d.id == "atlas-agent:native-1")
-            .expect("the native session is in the corpus");
+            .expect("the session is in the corpus");
         assert_eq!(doc.source, "atlas-agent");
         assert!(doc
             .text
@@ -1032,7 +1053,7 @@ mod tests {
                     },
                     "find the flaky retry test",
                     1,
-                    Some(atlas_native_agent::ATLAS_AGENT_ID),
+                    Some("atlas-agent"),
                     None,
                     Some(&canonical),
                 )
@@ -1055,5 +1076,32 @@ mod tests {
     #[test]
     fn a_missing_file_reads_as_absent() {
         assert!(read_without_injected_context(&scratch().join("nope.md")).is_none());
+    }
+}
+
+#[cfg(test)]
+mod redaction_tests {
+    use super::*;
+
+    /// Claude keeps its memory files for itself, unredacted. What goes into
+    /// the index, and so to every other agent, must not carry a credential.
+    #[test]
+    fn a_secret_in_another_tools_file_is_not_indexed() {
+        let key = format!("AKIA{}", "IOSFODNN7EXAMPLE");
+        let mut doc = MemoryDoc {
+            id: "claude:deploy.md".into(),
+            title: "Deploy".into(),
+            summary: format!("uses {key}"),
+            kind: "project".into(),
+            source: "claude".into(),
+            file_path: None,
+            timestamp_ms: 0,
+            text: format!("Deploy with {key} from the CI role."),
+            aliases: vec![],
+            links: vec![],
+        };
+        redact_doc(&mut doc);
+        assert!(!doc.text.contains(&key) && !doc.summary.contains(&key));
+        assert!(doc.text.contains("from the CI role"), "{}", doc.text);
     }
 }

@@ -13,8 +13,9 @@ use atlas_comms::manager::to_wire;
 use atlas_comms::rest::ConversationPatch;
 use atlas_comms::wire::{Conversation, ReactionRow, ReadState};
 use atlas_comms::{
-    chat_base, CommsError, CommsManager, CommsStore, ConnectionState, OrgTarget, TokenSource,
+    Access, CommsError, CommsManager, CommsStore, ConnectionState, OrgTarget, TokenSource,
 };
+use atlas_endpoints::feature;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -33,14 +34,14 @@ struct AppTokenSource {
 }
 
 impl TokenSource for AppTokenSource {
-    fn mint(&self) -> Pin<Box<dyn Future<Output = atlas_comms::Result<String>> + Send + '_>> {
+    fn mint(&self) -> Pin<Box<dyn Future<Output = atlas_comms::Result<Access>> + Send + '_>> {
         let app = self.app.clone();
         Box::pin(async move {
             let Some(state) = app.try_state::<crate::commands::auth::AuthState>() else {
                 return Err(CommsError::Token("auth is not ready".into()));
             };
             let core = state.core();
-            core.mint_access_token().await.map_err(|e| match e {
+            core.mint_access().await.map_err(|e| match e {
                 // INDETERMINATE — a transport failure, DNS, a timeout, a 5xx:
                 // we learned NOTHING about the credential. It has to reach the
                 // manager as a transport failure, because the reconnect
@@ -57,6 +58,12 @@ impl TokenSource for AppTokenSource {
                 other => CommsError::Token(format!("{other:?}")),
             })
         })
+    }
+
+    fn credential(&self) -> u64 {
+        self.app
+            .try_state::<crate::commands::auth::AuthState>()
+            .map_or(0, |state| state.core().credential_key())
     }
 }
 
@@ -205,9 +212,14 @@ pub fn retarget(app: &AppHandle, snapshot: &crate::auth::AuthSnapshot) {
         // when the desktop has chosen none. For the socket, "none" means
         // none — a local-only org has nothing to dial — and the desktop's
         // explicit choice must never be replaced by list order.
-        crate::auth::AuthSnapshot::SignedIn { comms_org_id, .. } => {
-            comms_org_id.clone().map(|org_id| OrgTarget { org_id })
-        }
+        crate::auth::AuthSnapshot::SignedIn {
+            comms_org_id,
+            server,
+            ..
+        } => comms_org_id.clone().map(|org_id| OrgTarget {
+            org_id,
+            calls: server.has(feature::CALLS),
+        }),
         // Signed out: there is no credential to dial with.
         crate::auth::AuthSnapshot::SignedOut => None,
         // A grant in flight says nothing about the organisation. Tearing the
@@ -225,8 +237,18 @@ pub fn retarget(app: &AppHandle, snapshot: &crate::auth::AuthSnapshot) {
             spaces.0.disconnect_all();
         }
     }
-    crate::commands::org_agent::retarget(app, target.as_ref().map(|t| t.org_id.clone()));
-    state.0.set_target(target);
+    // A self-hosted server without one of these answers its socket with a
+    // refusal. It is not asked.
+    let has = |feature: &str| match snapshot {
+        crate::auth::AuthSnapshot::SignedIn { server, .. } => server.has(feature),
+        _ => true,
+    };
+    let agent = target
+        .as_ref()
+        .filter(|_| has(feature::AGENT))
+        .map(|t| t.org_id.clone());
+    crate::commands::org_agent::retarget(app, agent);
+    state.0.set_target(target.filter(|_| has(feature::CHAT)));
 }
 
 pub(crate) fn manager(app: &AppHandle) -> Result<CommsManager, String> {
@@ -413,17 +435,19 @@ pub async fn comms_open_conversation(
         // Call history rides the same hydration: REST is its only cold source
         // (ATL-208) — a watermark at the live edge replays no `call.*` frames.
         // Best-effort like pins; the transcript is usable without it.
-        match mgr.rest().calls(&org_id, &conv_id).await {
-            Ok(list) => {
-                tracing::debug!(
-                    target: "atlas_comms::bridge",
-                    "open_conversation {conv_id}: fetched {} calls",
-                    list.calls.len()
-                );
-                mgr.adopt_calls(&session, list.calls);
-            }
-            Err(e) => {
-                tracing::warn!(target: "atlas_comms::bridge", "open_conversation {conv_id}: calls fetch failed: {e}");
+        if mgr.has_calls() {
+            match mgr.rest().calls(&org_id, &conv_id).await {
+                Ok(list) => {
+                    tracing::debug!(
+                        target: "atlas_comms::bridge",
+                        "open_conversation {conv_id}: fetched {} calls",
+                        list.calls.len()
+                    );
+                    mgr.adopt_calls(&session, list.calls);
+                }
+                Err(e) => {
+                    tracing::warn!(target: "atlas_comms::bridge", "open_conversation {conv_id}: calls fetch failed: {e}");
+                }
             }
         }
     }
@@ -591,11 +615,11 @@ pub fn comms_send(
     if body.trim().is_empty() && attachments.is_empty() {
         return Err("nothing to send".into());
     }
-    Ok(SendReceipt {
-        client_msg_id: mgr
-            .send(&conv_id, body, reply_to_id, attachments, Vec::new())
-            .map_err(map_err)?,
-    })
+    let client_msg_id = mgr
+        .send(&conv_id, body, reply_to_id, attachments, Vec::new())
+        .map_err(map_err)?;
+    crate::telemetry::track(&app, "comms_message_sent", serde_json::json!({}));
+    Ok(SendReceipt { client_msg_id })
 }
 
 #[derive(Serialize)]
@@ -886,7 +910,7 @@ pub fn comms_ready(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn comms_reconnect(app: AppHandle) -> Result<(), String> {
     let mgr = manager(&app)?;
-    let target = mgr.org_id().map(|org_id| OrgTarget { org_id });
+    let target = mgr.target();
     // Force a fresh attempt: clearing the target first makes `set_target`
     // reconcile rather than treat this as a no-op.
     mgr.set_target(None);
@@ -931,6 +955,7 @@ pub async fn comms_start_call(
             return Err("provider must be mesh or rtk".into());
         }
     }
+    super::auth::require_feature(&app, feature::CALLS)?;
     let mgr = manager(&app)?;
     mgr.start_call(&conv_id, &mode, public, provider.as_deref())
         .await
@@ -955,6 +980,7 @@ pub async fn comms_save_transcript(
     dest: String,
 ) -> Result<(), String> {
     crate::commands::save_guard::guard_save_dest(&dest)?;
+    super::auth::require_feature(&app, feature::CALLS)?;
     let mgr = manager(&app)?;
     let bytes = mgr.download_transcript(&call_id).await.map_err(map_err)?;
     tokio::task::spawn_blocking(move || std::fs::write(&dest, &bytes))
@@ -968,6 +994,7 @@ pub async fn comms_call_recordings(
     app: AppHandle,
     call_id: String,
 ) -> Result<atlas_comms::rest::RecordingsResponse, String> {
+    super::auth::require_feature(&app, feature::CALLS)?;
     let mgr = manager(&app)?;
     let org_id = org(&mgr)?;
     mgr.rest()
@@ -988,6 +1015,7 @@ pub async fn comms_save_recording(
     download_id: String,
 ) -> Result<(), String> {
     crate::commands::save_guard::guard_save_dest(&dest)?;
+    super::auth::require_feature(&app, feature::CALLS)?;
     let mgr = manager(&app)?;
     let bytes = mgr
         .download_recording(&url, &download_id)
@@ -1015,6 +1043,7 @@ pub async fn comms_fetch_recording(
     track_id: String,
     filename: String,
 ) -> Result<String, String> {
+    super::auth::require_feature(&app, feature::CALLS)?;
     let mgr = manager(&app)?;
     if track_id.contains('/') || track_id.contains("..") {
         return Err("bad track id".into());
@@ -1043,12 +1072,6 @@ pub async fn comms_fetch_recording(
 
 /// Byte ceiling for the call-recording playback cache.
 const RECORDING_CACHE_MAX_BYTES: u64 = 1024 * 1024 * 1024;
-
-/// The base the renderer would show in a diagnostics panel. Never a token.
-#[tauri::command]
-pub fn comms_base_url() -> String {
-    chat_base()
-}
 
 /// Ensure an attachment is in the local cache and return its path.
 ///

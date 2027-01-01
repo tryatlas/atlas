@@ -12,7 +12,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use agent_client_protocol::schema::v1 as acp;
+use agent_client_protocol::v1::schema as acp;
 
 /// A chatty agent must not grow this without bound.
 const MAX_DEBUG_BACKLOG_MESSAGES: usize = 2000;

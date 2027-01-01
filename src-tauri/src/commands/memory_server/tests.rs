@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
-use agent_client_protocol::schema::v1 as acp;
+use agent_client_protocol::v1::schema as acp;
 use atlas_agent_servers::{SessionMcpOffer, SessionMcpRequest, SessionMcpServers};
 use atlas_memory::record::{Embedder, Embedding, Entry, EntryKind, NewEntry};
 use parking_lot::Mutex;
@@ -15,7 +15,7 @@ use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::{json, Value};
 
-use super::briefing::{rank_index, score, SessionClocks, SessionReads, INDEX_MAX_ENTRIES};
+use super::briefing::{rank_index, score, SessionClocks, INDEX_MAX_ENTRIES};
 use super::tools::{
     tool_names, tools_list, Bootstrap, BootstrapSource, IndexDoc, IndexEvict, IndexSearch,
 };
@@ -61,7 +61,7 @@ pub(super) async fn serve(
             memory,
             gate,
             Arc::new(SessionClocks::default()),
-            Arc::new(SessionReads::default()),
+            Arc::new(MemoryUse::default()),
             sources,
         ))],
     )
@@ -939,14 +939,14 @@ async fn a_search_counts_as_consulting_memory_even_though_it_moves_no_clock() {
     let project = temp_project("consulted-by-search");
     let tokens = Arc::new(SessionTokens::default());
     let clocks = Arc::new(SessionClocks::default());
-    let reads = Arc::new(SessionReads::default());
+    let usage = Arc::new(MemoryUse::default());
     let server = ToolServer::start(
         tokens.clone(),
         &[tenant(MemoryTools::new(
             ticking_memory(),
             always_on(),
             clocks.clone(),
-            reads.clone(),
+            usage.clone(),
             Sources::default(),
         ))],
     )
@@ -959,13 +959,17 @@ async fn a_search_counts_as_consulting_memory_even_though_it_moves_no_clock() {
     .await
     .unwrap();
 
-    assert!(!reads.has_read("s1"), "nothing read yet");
+    assert!(usage.by_agent(|_| true).is_empty(), "nothing read yet");
 
     let (err, _) = call(&client, "memory_search", json!({ "query": "anything" })).await;
     assert!(!err);
 
-    assert!(reads.has_read("s1"), "a search is a read");
-    assert_eq!(clocks.last_look("s1"), None, "but it is not a briefing");
+    assert_eq!(usage.by_agent(|_| true)[0].read, 1, "a search is a read");
+    assert_eq!(
+        clocks.last_look("atlas-agent", "s1"),
+        None,
+        "but it is not a briefing"
+    );
 
     client.cancel().await.ok();
     let _ = std::fs::remove_dir_all(&project);
@@ -977,14 +981,14 @@ async fn a_search_counts_as_consulting_memory_even_though_it_moves_no_clock() {
 async fn remembering_something_is_not_consulting_memory() {
     let project = temp_project("write-is-not-read");
     let tokens = Arc::new(SessionTokens::default());
-    let reads = Arc::new(SessionReads::default());
+    let usage = Arc::new(MemoryUse::default());
     let server = ToolServer::start(
         tokens.clone(),
         &[tenant(MemoryTools::new(
             ticking_memory(),
             always_on(),
             Arc::new(SessionClocks::default()),
-            reads.clone(),
+            usage.clone(),
             Sources::default(),
         ))],
     )
@@ -1005,7 +1009,8 @@ async fn remembering_something_is_not_consulting_memory() {
     .await;
     assert!(!err);
 
-    assert!(!reads.has_read("s1"), "writing is not reading");
+    let used = &usage.by_agent(|_| true)[0];
+    assert_eq!((used.read, used.saved), (0, 1), "writing is not reading");
 
     client.cancel().await.ok();
     let _ = std::fs::remove_dir_all(&project);
@@ -1070,6 +1075,17 @@ fn the_instructions_tell_the_agent_to_pull_memory_first_and_when_to_write() {
         );
     }
     assert!(INSTRUCTIONS.contains("Nothing from it is pushed"));
+    // An agent may weigh only the opening (Codex: 512 characters), so both
+    // halves of the routine are complete inside it.
+    let opening: String = INSTRUCTIONS.chars().take(512).collect();
+    for must in [
+        "small ones included",
+        "call memory_briefing before your first edit or answer",
+        "call memory_remember as soon as the user corrects you",
+        "hit a dead end.",
+    ] {
+        assert!(opening.contains(must), "not in the opening: {must:?}");
+    }
     assert!(INSTRUCTIONS.contains("do not copy it into your own memory files"));
 }
 
@@ -1199,12 +1215,17 @@ fn caps_are_respected_per_kind() {
 #[test]
 fn a_session_clock_is_monotonic_and_forgotten_at_session_end() {
     let clocks = SessionClocks::default();
-    assert_eq!(clocks.last_look("s1"), None);
-    clocks.looked("s1", 10);
-    clocks.looked("s1", 5);
-    assert_eq!(clocks.last_look("s1"), Some(10));
-    clocks.forget("s1");
-    assert_eq!(clocks.last_look("s1"), None);
+    assert_eq!(clocks.last_look("claude-acp", "s1"), None);
+    clocks.looked("claude-acp", "s1", 10);
+    clocks.looked("claude-acp", "s1", 5);
+    assert_eq!(clocks.last_look("claude-acp", "s1"), Some(10));
+    assert_eq!(
+        clocks.last_look("codex", "s1"),
+        None,
+        "another agent's session of the same id has its own clock"
+    );
+    clocks.forget("claude-acp", "s1");
+    assert_eq!(clocks.last_look("claude-acp", "s1"), None);
 }
 
 // ── Handing the server to sessions ───────────────────────────────────────────
@@ -1215,7 +1236,7 @@ fn memory_tenant(gate: SharingGate) -> Tenant {
         ticking_memory(),
         gate,
         Arc::new(SessionClocks::default()),
-        Arc::new(SessionReads::default()),
+        Arc::new(MemoryUse::default()),
         Sources::default(),
     ))
 }
@@ -1424,6 +1445,9 @@ async fn an_acp_agent_is_offered_the_stdio_bridge() {
     assert_eq!(name, MEMORY_SERVER_NAME);
     assert_eq!(Some(url), host.url_at(MCP_PATH));
     assert!(host.tokens().grant(&token).is_some(), "a live token");
+    // Told to use it outside the server's own instructions too, which an
+    // agent may not act on.
+    assert_eq!(offer.guidance(), Some(super::tools::GUIDANCE));
 }
 
 /// The in-process agent keeps HTTP, its token in the header it reads from
@@ -1478,7 +1502,9 @@ async fn the_bridge_forwards_and_keeps_the_session() {
 async fn with_sharing_off_nothing_is_offered() {
     let host = running_host(Arc::new(|_| false)).await;
     let offers = SessionOffers::new(host);
-    assert_eq!(offered(&offers.offer(&request(true, "/p", None))), None);
+    let offer = offers.offer(&request(true, "/p", None));
+    assert_eq!(offered(&offer), None);
+    assert_eq!(offer.guidance(), None, "nor told about");
 }
 
 #[test]
@@ -2383,7 +2409,7 @@ async fn a_waiting_changes_call_ends_with_its_session() {
             memory,
             always_on(),
             clocks.clone(),
-            Arc::new(SessionReads::default()),
+            Arc::new(MemoryUse::default()),
             Sources::default(),
         ))],
     )
@@ -2401,7 +2427,7 @@ async fn a_waiting_changes_call_ends_with_its_session() {
         call(&client, "memory_changes", json!({"wait_seconds": 25})),
         async {
             tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-            clocks.forget("s1");
+            clocks.forget("codex", "s1");
         }
     );
     assert!(

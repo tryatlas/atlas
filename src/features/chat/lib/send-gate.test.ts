@@ -196,31 +196,11 @@ const ROWS: Row[] = [
     retry: refuse("mode-unrestored"),
   },
   {
-    name: "no AI grant",
-    state: sendStateOf(BOUND, { grantHold: true }),
+    name: "no agent installed",
+    state: sendStateOf({ status: "idle", agentType: "none" }),
     composer: "blocked",
-    direct: queue("no-grant"),
-    // A message held for the bind already has its bubble: it goes.
-    recorded: dispatch,
-    stop: cancel,
-    // Kept as found: a retry does not check the grant hold.
-    retry,
-  },
-  {
-    name: "no AI grant, mid-turn: the turn was already admitted",
-    state: sendStateOf({ ...BOUND, status: "running" }, { grantHold: true }),
-    composer: "enqueue",
-    direct: dispatch,
-    recorded: dispatch,
-    stop: cancel,
-    retry: refuse("turn-running"),
-    differs: "mid-turn",
-  },
-  {
-    name: "no AI grant, not bound yet",
-    state: sendStateOf({ status: "idle" }, { grantHold: true }),
-    composer: "blocked",
-    direct: queue("no-grant"),
+    direct: queue("no-agent"),
+    // A message held for a bind already has its bubble.
     recorded: { do: "hold-first", why: "starting" },
     stop: { do: "nothing" },
     retry,
@@ -273,7 +253,7 @@ function composerPlan(row: Row): Row["composer"] {
   const gates = composerGates(row.state, composerRunning(row));
   const { kind } = planSubmit({
     text: "hello",
-    disabled: gates.blockedByGrant,
+    disabled: gates.blockedByNoAgent,
     githubSyncing: false,
     running: composerRunning(row),
     remoteDriving: gates.remoteDriving,
@@ -352,7 +332,7 @@ describe("the composer and the send handler read one gate", () => {
       const why = d.do === "queue" ? d.why : null;
       expect({
         "mode-unrestored": gates.modeUnrestored,
-        "no-grant": gates.blockedByGrant,
+        "no-agent": gates.blockedByNoAgent,
       }).toHaveProperty([why ?? ""], true);
     }
   });
@@ -383,12 +363,15 @@ describe("the gate", () => {
     }
   });
 
-  it("holds Rust's queue for the grant without closing the drain", () => {
-    expect(sendGate(sendStateOf(BOUND, { grantHold: true }))).toMatchObject({
-      closed: false,
-      holdsQueue: true,
-      reason: "no-grant",
-    });
+  it("refuses a tab with no agent, without holding a queue nothing drains into", () => {
+    for (const agentType of ["none", "atlas-agent"]) {
+      expect(sendGate(sendStateOf({ status: "idle", agentType }))).toMatchObject({
+        noAgent: true,
+        closed: false,
+        holdsQueue: false,
+        reason: "no-agent",
+      });
+    }
   });
 
   it("does not hold the queue of a session that is merely not bound, or remotely driven", () => {
@@ -401,12 +384,6 @@ describe("the gate", () => {
       reason: null,
       remoteDriver: true,
     });
-  });
-
-  it("never locks the composer for the grant while a turn runs", () => {
-    const state = sendStateOf({ ...BOUND, status: "running" }, { grantHold: true });
-    expect(composerGates(state, true).blockedByGrant).toBe(false);
-    expect(composerGates(state, false).blockedByGrant).toBe(true);
   });
 });
 
@@ -428,13 +405,6 @@ describe("a drain tick", () => {
     });
     expect(drain(sendStateOf({ ...BOUND, resumePending: true }), null)).toMatchObject({
       held: false,
-      queue: false,
-    });
-  });
-
-  it("a panel mounting under the grant hold releases the held message but not the queue", () => {
-    expect(drain(sendStateOf(BOUND, { grantHold: true }), null)).toMatchObject({
-      held: true,
       queue: false,
     });
   });

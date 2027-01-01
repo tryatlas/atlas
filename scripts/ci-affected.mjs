@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Decides which CI jobs a change needs, so a push that only touches the
- * frontend does not pay for the app's macOS build and the engine compile.
+ * frontend does not pay for the app's macOS build and the crates' tests.
  *
  *   node scripts/ci-affected.mjs --base <rev> [--head <rev>]   plan for a range
  *   node scripts/ci-affected.mjs --base origin/0.3.4           …or vs. the work tree
@@ -24,10 +24,8 @@
  *      first-party crates for paths that escape their directory and fails
  *      when one is not declared here.
  *   3. A file inside a cargo package marks that package.
- *   4. A file under `vendor/` outside every package (LICENSE, NOTICE, shared
- *      fixtures) marks every engine package.
- *   5. NON_RUST paths mark nothing.
- *   6. Anything else is unknown, and an unknown file means everything runs.
+ *   4. NON_RUST paths mark nothing.
+ *   5. Anything else is unknown, and an unknown file means everything runs.
  *      The planner fails closed: a new top-level file costs one full run until
  *      it is classified, rather than silently skipping tests forever.
  *
@@ -169,7 +167,7 @@ export const EXTRA_INPUTS = [
     why: "src-tauri/src/state/app_state_bindings.rs compares the committed TypeScript and fixtures with what the types generate",
   },
   // tests/spawn_audit.rs walks every Rust source in the workspace.
-  ...["src-tauri/src/", "crates/", "vendor/atlas-engine/"].map((p) => ({
+  ...["src-tauri/src/", "crates/"].map((p) => ({
     path: p,
     packages: ["atlas-process"],
     testOnly: true,
@@ -301,7 +299,6 @@ export function affectedPackages(files, workspace) {
   const byDir = workspace.packages
     .filter((p) => p.dir !== "")
     .sort((a, b) => b.dir.length - a.dir.length);
-  const vendored = workspace.packages.filter((p) => p.dir.startsWith("vendor/"));
   const marked = new Set();
   const testOnly = new Set();
 
@@ -316,8 +313,6 @@ export function affectedPackages(files, workspace) {
     const owner = byDir.find((p) => file.startsWith(`${p.dir}/`));
     if (owner) {
       marked.add(owner.name);
-    } else if (file.startsWith("vendor/")) {
-      vendored.forEach((p) => marked.add(p.name));
     } else if (!NON_RUST.some((n) => matches(n, file))) {
       return { all: `${file} is not classified in scripts/ci-affected.mjs`, packages: new Set() };
     }
@@ -343,21 +338,11 @@ export function affectedPackages(files, workspace) {
   return { all: null, packages: marked };
 }
 
-/** The `-p` packages the `engine-dialect` job tests, read out of ci.yml. */
-export function dialectPackages(ciYml) {
-  const start = ciYml.search(/^ {2}engine-dialect:\s*$/m);
-  if (start < 0) throw new Error("ci.yml has no engine-dialect job");
-  const rest = ciYml.slice(start + 1);
-  const next = rest.search(/^ {2}[a-z][a-z0-9_-]*:\s*$/m);
-  const block = next < 0 ? rest : rest.slice(0, next);
-  return [...block.matchAll(/-p ([a-z0-9_-]+)/g)].map((m) => m[1]);
-}
-
 /**
  * Which jobs to run for `files`: the Rust jobs, and `e2e`. `files === null`
  * means run everything for `allReason`.
  */
-export function plan(files, { workspace, crates, dialect }, allReason = "everything requested") {
+export function plan(files, { workspace, crates }, allReason = "everything requested") {
   const { all, packages } =
     files === null ? { all: allReason, packages: new Set() } : affectedPackages(files, workspace);
   const hit = (name) => all !== null || packages.has(name);
@@ -366,7 +351,6 @@ export function plan(files, { workspace, crates, dialect }, allReason = "everyth
     reason: all ?? `${files.length} changed file(s)`,
     affected: all !== null ? null : [...packages].sort(),
     app: hit(nameOfDir.get("src-tauri") ?? "atlas"),
-    engineDialect: dialect.some(hit),
     crates: crates.filter((c) => hit(nameOfDir.get(`crates/${c.crate}`) ?? c.crate)),
     e2e: all !== null || files.some((f) => E2E_INPUTS.some((i) => matches(i, f))),
   };
@@ -378,22 +362,19 @@ export const CRATES_PER_GROUP = 10;
 /**
  * The `crates` job's matrix: the planned crates, split into a few jobs.
  *
- * A crate flagged `sandbox` gets a job of its own: it is the slowest crate
- * by far (it reaches the whole ported engine) and the only one that needs
- * bubblewrap. So does a crate the root workspace excludes (atlas-kb-server),
- * which has its own lockfile and target dir and so its own cache. The rest are
+ * A crate the root workspace excludes (atlas-kb-server) gets a job of its own:
+ * it has its own lockfile and target dir and so its own cache. The rest are
  * dealt round-robin into as few groups as keep each at CRATES_PER_GROUP or
  * under, so the groups finish at about the same time.
  *
- * Each group is `{ group, crates, sandbox, workspace }`: the job's name, the
- * crate names `scripts/ci-crates.mjs` checks, whether to install bubblewrap,
- * and the directory rust-cache keys off.
+ * Each group is `{ group, crates, workspace }`: the job's name, the crate names
+ * `scripts/ci-crates.mjs` checks, and the directory rust-cache keys off.
  */
 export function crateGroups(crates, workspace) {
   const excluded = new Set(
     workspace.packages.filter((p) => p.excluded).map((p) => p.dir.replace(/^crates\//, "")),
   );
-  const alone = crates.filter((c) => c.sandbox || excluded.has(c.crate));
+  const alone = crates.filter((c) => excluded.has(c.crate));
   const rest = crates.filter((c) => !alone.includes(c));
   const count = Math.ceil(rest.length / CRATES_PER_GROUP);
   const dealt = Array.from({ length: count }, () => []);
@@ -402,13 +383,11 @@ export function crateGroups(crates, workspace) {
     ...alone.map((c) => ({
       group: c.crate,
       crates: [c.crate],
-      sandbox: Boolean(c.sandbox),
-      workspace: excluded.has(c.crate) ? `crates/${c.crate}` : ".",
+      workspace: `crates/${c.crate}`,
     })),
     ...dealt.map((names, i) => ({
       group: count === 1 ? "crates" : `crates (${i + 1} of ${count})`,
       crates: names,
-      sandbox: false,
       workspace: ".",
     })),
   ];
@@ -424,7 +403,6 @@ export function forDraft(p) {
     ...p,
     reason: `draft pull request (${p.reason}); marking it ready runs the planned jobs`,
     app: false,
-    engineDialect: false,
     crates: [],
     e2e: false,
   };
@@ -479,14 +457,10 @@ export function changedFiles(base, head) {
   ];
 }
 
-const firstParty = (names) =>
-  names.filter((n) => !n.startsWith("atlas-engine-")).join(", ") || "none";
-
 function summarise(p, crates, groups) {
   const jobs = [
     ["app (src-tauri)", p.app],
     ["app (src-tauri, Linux)", p.app],
-    ["engine dialect", p.engineDialect],
     ...crates.map((c) => [c.crate, p.crates.some((x) => x.crate === c.crate)]),
   ];
   const ran = jobs.filter(([, r]) => r).length;
@@ -497,7 +471,9 @@ function summarise(p, crates, groups) {
     "",
     `Reason: ${p.reason}`,
     "",
-    ...(p.affected ? [`Affected first-party packages: ${firstParty(p.affected)}`, ""] : []),
+    ...(p.affected
+      ? [`Affected first-party packages: ${p.affected.join(", ") || "none"}`, ""]
+      : []),
     `Running: ${
       jobs
         .filter(([, r]) => r)
@@ -546,12 +522,9 @@ function main(argv) {
   }
 
   const crates = readCrateMatrix();
-  const dialect = dialectPackages(
-    readFileSync(path.join(REPO_ROOT, ".github", "workflows", "ci.yml"), "utf8"),
-  );
   const workspace = loadWorkspace();
   const files = range.all ? null : changedFiles(range.base, range.head);
-  const planned = plan(files, { workspace, crates, dialect }, range.all);
+  const planned = plan(files, { workspace, crates }, range.all);
   const result = github && process.env.PR_DRAFT === "true" ? forDraft(planned) : planned;
 
   const groups = crateGroups(result.crates, workspace);
@@ -560,13 +533,9 @@ function main(argv) {
   if (github) {
     appendFileSync(
       process.env.GITHUB_OUTPUT,
-      [
-        `app=${result.app}`,
-        `engine-dialect=${result.engineDialect}`,
-        `crate-groups=${JSON.stringify(groups)}`,
-        `e2e=${result.e2e}`,
-        "",
-      ].join("\n"),
+      [`app=${result.app}`, `crate-groups=${JSON.stringify(groups)}`, `e2e=${result.e2e}`, ""].join(
+        "\n",
+      ),
     );
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
   }

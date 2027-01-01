@@ -3,7 +3,7 @@
 // owns the open group, the session's modes and models, and the picks.
 
 import type { ReactNode, Ref } from "react";
-import { Check, ChevronDown, Cpu, Loader2, Plus, RotateCw } from "lucide-react";
+import { Check, ChevronDown, Loader2, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { AgentMark } from "@/components/brand-marks";
 import {
@@ -21,7 +21,6 @@ import {
 import { ModelPicker, type PickerAgent } from "../model-picker";
 import { FeaturedAgentOffers } from "../featured-agent-offers";
 import { composerPillClass, composerPillLabelClass } from "../../lib/composer-pill-class";
-import { Button, EmptyState, Hint, Spinner } from "@tryatlas/design";
 
 type AcpMode = { id: string; name: string; description?: string | null };
 type PickerModel = PickerAgent["models"][number];
@@ -46,12 +45,10 @@ export function ComposerGroupsPanel({
   pickerAgents,
   currentModel,
   currentModelInfo,
-  refreshingModels,
   onToggle,
   onPickClaudeMode,
   onPickAcpMode,
   onPickModel,
-  onRefreshModels,
   onAgentInstalled,
   onAddMoreAgents,
 }: {
@@ -74,12 +71,10 @@ export function ComposerGroupsPanel({
   pickerAgents: PickerAgent[];
   currentModel: string | undefined;
   currentModelInfo: PickerModel | undefined;
-  refreshingModels: boolean;
   onToggle: (g: ComposerGroup) => void;
   onPickClaudeMode: (m: ClaudePermissionMode) => void;
   onPickAcpMode: (id: string) => void;
   onPickModel: (agentType: string, modelId: string | null) => void;
-  onRefreshModels: () => unknown;
   onAgentInstalled: (installed: string) => void;
   onAddMoreAgents: () => void;
 }): ReactNode {
@@ -192,58 +187,10 @@ export function ComposerGroupsPanel({
                 currentAgent={agentType}
                 currentModel={currentModel}
                 onPick={onPickModel}
-                toolbar={(a) =>
-                  a === "atlas-agent" && (
-                    // The gateway's list, re-fetched on demand (ADR-0007).
-                    // Same icon, spin and disabled idiom as the grant bar's
-                    // Refresh — no new pattern.
-                    <Hint label="Refresh models" side="top">
-                      <button
-                        type="button"
-                        disabled={refreshingModels}
-                        onClick={() => void onRefreshModels()}
-                        className={cn(
-                          "shrink-0 rounded p-0.5 text-muted-foreground transition-colors",
-                          refreshingModels
-                            ? "cursor-default"
-                            : "cursor-pointer hover:text-foreground",
-                        )}
-                      >
-                        <RotateCw size={12} className={cn(refreshingModels && "animate-spin")} />
-                      </button>
-                    </Hint>
-                  )
-                }
-                emptyState={(a) =>
-                  // An empty native list is the gateway not having answered
-                  // (ADR-0007): loading while the fetch is out, then a
-                  // Refresh in the body. Never a hardcoded fallback list.
-                  a !== "atlas-agent" ? undefined : refreshingModels ? (
-                    <div
-                      role="status"
-                      className="flex items-center gap-2 px-2 py-2 text-xs text-muted-foreground"
-                    >
-                      <Spinner size="sm" label="" />
-                      Loading models…
-                    </div>
-                  ) : (
-                    <EmptyState
-                      icon={Cpu}
-                      title="No models from the gateway"
-                      description="Couldn't load the model list. Check your connection or sign in, then refresh."
-                      action={
-                        <Button size="sm" variant="outline" onClick={() => void onRefreshModels()}>
-                          Refresh
-                        </Button>
-                      }
-                    />
-                  )
-                }
                 addView={
                   <div>
-                    {/* Atlas ships no ACP agents (ADR-0002), so without this a
-                          fresh profile's picker lists exactly one agent and reads
-                          like Atlas supports one. */}
+                    {/* Atlas ships no agents (ADR-0002, ADR-0032), so without
+                          this a fresh profile's picker is empty. */}
                     <FeaturedAgentOffers onInstalled={onAgentInstalled} />
                     <div className="h-px bg-border-subtle" />
                     <button

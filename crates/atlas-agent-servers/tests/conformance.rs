@@ -28,7 +28,7 @@
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use agent_client_protocol::schema::v1 as acp;
+use agent_client_protocol::v1::schema as acp;
 use atlas_acp_thread::{
     AcpThread, AcpThreadHandle, AgentConnection as _, AgentThreadEntry, AssistantMessageChunk,
     LoadError,

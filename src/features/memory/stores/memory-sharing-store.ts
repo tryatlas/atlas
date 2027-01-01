@@ -4,7 +4,11 @@
 // time (the active project), reloaded via `load(projectPath)`.
 
 import { create } from "zustand";
-import { memorySharing, type SummarizerPref } from "../lib/memory-sharing-api";
+import {
+  memorySharing,
+  type ExtractionPaused,
+  type SummarizerPref,
+} from "../lib/memory-sharing-api";
 
 const DEFAULT_PREF: SummarizerPref = { mode: "raw", provider: "", model: "" };
 
@@ -14,12 +18,15 @@ interface MemorySharingState {
   /** Extraction also reads sessions imported from outside Atlas. */
   fromExternalSessions: boolean;
   pref: SummarizerPref;
+  /** The provider error holding extraction back, while it does. */
+  paused: ExtractionPaused | null;
   loaded: boolean;
   actions: {
     load: (projectPath: string) => Promise<void>;
     setEnabled: (enabled: boolean) => Promise<void>;
     setFromExternalSessions: (on: boolean) => Promise<void>;
     setPref: (pref: SummarizerPref) => Promise<void>;
+    refreshPaused: () => Promise<void>;
   };
 }
 
@@ -28,6 +35,7 @@ export const useMemorySharingStore = create<MemorySharingState>((set, get) => ({
   enabled: true, // optimistic default (matches Rust DEFAULT_ENABLED)
   fromExternalSessions: false, // matches Rust DEFAULT_FROM_EXTERNAL_SESSIONS
   pref: DEFAULT_PREF,
+  paused: null,
   loaded: false,
   actions: {
     load: async (projectPath) => {
@@ -80,10 +88,19 @@ export const useMemorySharingStore = create<MemorySharingState>((set, get) => ({
       set({ pref }); // optimistic
       try {
         await memorySharing.setSummarizer(projectPath, pref);
+        // Saving the choice asks the provider again at the next chance.
+        if (get().projectPath === projectPath) set({ paused: null });
       } catch (err) {
         console.error("memorySharing.setPref failed", err);
         set({ pref: prev }); // revert
       }
+    },
+
+    refreshPaused: async () => {
+      const projectPath = get().projectPath;
+      if (!projectPath) return;
+      const paused = await memorySharing.getExtractionPaused(projectPath).catch(() => null);
+      if (get().projectPath === projectPath) set({ paused });
     },
   },
 }));

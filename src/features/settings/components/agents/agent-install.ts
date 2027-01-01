@@ -2,8 +2,8 @@
 // remove actions behind it.
 //
 // An ACP agent comes to exist one way (ADR-0002): the user installs it. Atlas
-// ships none, so there is nothing "built-in" to switch off. An agent is the
-// native one, installed, merely detected on the user's PATH, or an offer in
+// ships none, so there is nothing "built-in" to switch off. An agent is
+// installed, merely detected on the user's PATH, or an offer in
 // the registry.
 //
 // Installs in flight live at MODULE scope behind useSyncExternalStore, so
@@ -87,17 +87,14 @@ function syntheticCard(entry: AgentCatalogEntry): AcpRegistryEntry {
  *  found on the user's PATH, and one they have already installed from there.
  *  Dropping the installed half is what once made a hand-installed agent
  *  disappear from Settings the moment it was accepted, taking its only
- *  Remove button with it.
- *
- *  The native agent is never here: it is in-process, so there is nothing to
- *  install and nothing to remove. */
+ *  Remove button with it. */
 export function marketplaceCards(
   listed: AcpRegistryEntry[],
   catalogById: Record<string, AgentCatalogEntry>,
 ): AcpRegistryEntry[] {
   const listedIds = new Set(listed.map((e) => e.id));
   const offRegistry = Object.values(catalogById)
-    .filter((e) => e.kind !== "native" && !listedIds.has(e.id))
+    .filter((e) => !listedIds.has(e.id))
     // catalogById is keyed by BOTH id and agentType, so one entry can appear
     // twice. Dedupe before synthesizing.
     .filter((e, i, all) => all.findIndex((o) => o.id === e.id) === i)
@@ -111,20 +108,19 @@ export interface AgentItem {
   /** The agentType-shaped identity `AgentMark` resolves. */
   agentType: string;
   name: string;
-  state: "native" | "installed" | "detected" | "install";
+  state: "installed" | "detected" | "install";
   entry: AcpRegistryEntry | null;
   catalog: AgentCatalogEntry | undefined;
 }
 
-/** The agents the page lists on the left: the native agent first, then what
- *  the user has (installed, then detected), each alphabetical. Registry offers
- *  are left to the Add agent dialog. */
+/** The agents the page lists on the left: what the user has (installed, then
+ *  detected), each alphabetical. Registry offers are left to the Add agent
+ *  dialog. */
 export function libraryItems(
   listed: AcpRegistryEntry[],
   catalogById: Record<string, AgentCatalogEntry>,
 ): AgentItem[] {
-  const native = Object.values(catalogById).find((e) => e.kind === "native");
-  const externals = marketplaceCards(listed, catalogById)
+  return marketplaceCards(listed, catalogById)
     .map((entry): AgentItem => {
       const catalog = catalogById[entry.id];
       return {
@@ -142,19 +138,6 @@ export function libraryItems(
         Number(a.state === "detected") - Number(b.state === "detected") ||
         a.name.localeCompare(b.name),
     );
-  return native
-    ? [
-        {
-          id: native.id,
-          agentType: native.agentType,
-          name: native.name,
-          state: "native",
-          entry: null,
-          catalog: native,
-        },
-        ...externals,
-      ]
-    : externals;
 }
 
 // ── Module-scope install tracking (survives unmount) ─────────────────────────
@@ -369,7 +352,6 @@ export function agentStatus(
   installing: boolean,
 ): { text: string; tone?: "warning" } {
   if (installing) return { text: "Adding…" };
-  if (item.state === "native") return { text: "Built in" };
   if (item.state === "detected") return { text: "On your PATH · not added" };
   if (item.catalog && !item.catalog.enabled) return { text: "Disabled" };
   if (item.catalog?.source === "unavailable") return { text: "Can't start", tone: "warning" };

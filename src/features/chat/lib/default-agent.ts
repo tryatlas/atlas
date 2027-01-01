@@ -1,42 +1,41 @@
 // Which coding agent a BRAND-NEW chat starts on.
 //
 // The `defaultAgent` setting — the current project's value when its
-// `.atlas/config.toml` sets one — provided that agent is installed; the native
-// agent otherwise. The native agent is in-process, so it needs no install, no
-// sign-in and no probe: it is the one agent a fresh profile is guaranteed to
-// have (ADR-0002: Atlas ships no ACP agents).
+// `.atlas/config.toml` sets one — provided that agent is installed; the first
+// installed agent otherwise; and `NO_AGENT_ID` when none is. Atlas ships no
+// agent (ADR-0002, ADR-0032), so a fresh profile has nothing to start and the
+// chat offers agents to install instead.
 //
-// The fallback is the point. This used to start on Claude Code whenever a
-// probe said it was installed, and two things were wrong with that. It named an
-// agent a fresh install does not have — and the agent switcher lives inside the
-// composer that agent's absence disables, so the user could not switch away
-// from it either. And the probe was asynchronous, which held off creating the
-// session until it settled. So the answer stays synchronous: an agent the
-// catalog doesn't list as installed (including before the catalog's first
-// load) gets the native agent, never a session that cannot start.
+// The answer is synchronous, and an agent the catalog doesn't list as
+// installed is never it: a session on one could not start. Before the
+// catalog's first load that is every agent, so a chat opened at boot is on no
+// agent for a moment; `watchInstalledAgents` moves it when the catalog lands.
 
-import { NATIVE_AGENT_ID, type SwitchableAgent } from "@/types/agent";
+import { NO_AGENT_ID, type SwitchableAgent } from "@/types/agent";
 import { useAppStore } from "@/features/app/stores/app-store";
+import { switchableAgentIds } from "@/features/agents/lib/agent-meta";
 import { useAgentRegistryStore } from "@/features/agents/stores/agent-registry-store";
 import { projectSettingNow } from "@/features/settings/lib/use-scoped-setting";
 import { useSettingsStore } from "@/features/settings/stores/settings-store";
 import { loadLastAgentPref } from "./last-agent-pref";
 
-/** `wanted` when it names an installed agent; null otherwise. */
-function installed(wanted: string | null): SwitchableAgent | null {
+/** `wanted` when it names an installed agent that is on; null otherwise. */
+export function installedAgent(wanted: string | null): SwitchableAgent | null {
   const id = wanted?.trim();
   if (!id) return null;
-  if (id === NATIVE_AGENT_ID) return NATIVE_AGENT_ID;
   const entry = useAgentRegistryStore.getState().catalogById[id];
-  return entry?.installed ? entry.agentType : null;
+  return entry?.installed && entry.enabled ? entry.agentType : null;
 }
 
-/** The agent a new chat starts on. Synchronous and total: there is nothing to
- *  probe, so there is no "not decided yet". */
+/** The agent a new chat starts on, or `NO_AGENT_ID` when none is installed. */
 export function defaultAgentForNewSession(
   projectPath: string | null | undefined = useAppStore.getState().currentProject?.path,
 ): SwitchableAgent {
-  return installed(projectSettingNow(projectPath, "defaultAgent")) ?? NATIVE_AGENT_ID;
+  return (
+    installedAgent(projectSettingNow(projectPath, "defaultAgent")) ??
+    switchableAgentIds()[0] ??
+    NO_AGENT_ID
+  );
 }
 
 /**
@@ -49,7 +48,7 @@ export function agentForNewSession(
   projectPath: string | null | undefined = useAppStore.getState().currentProject?.path,
 ): SwitchableAgent {
   const last = useSettingsStore.getState().settings.newSessionUsesLastAgent
-    ? installed(loadLastAgentPref())
+    ? installedAgent(loadLastAgentPref())
     : null;
   return last ?? defaultAgentForNewSession(projectPath);
 }

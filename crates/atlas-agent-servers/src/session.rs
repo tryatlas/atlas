@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 
-use agent_client_protocol::schema::v1 as acp;
+use agent_client_protocol::v1::schema as acp;
 use atlas_acp_thread::AcpThread;
 
 /// A session that exists on the agent and has a thread on our side.
@@ -29,6 +29,12 @@ pub struct AcpSession {
     /// `session/set_config_option` on this option (#35).
     pub modes_from_config: Option<acp::SessionConfigId>,
     pub config_options: Option<ConfigOptions>,
+    /// The tools of the servers Atlas handed this session. A permission
+    /// request for one of them is answered without asking the user.
+    pub host_tools: crate::session_mcp::AdvertisedTools,
+    /// Atlas's note for the session's first message, until a prompt takes it
+    /// ([`crate::session_mcp::first_message_note`]).
+    pub first_note: Option<acp::ContentBlock>,
     /// How many handles are open on this session. `close_session` only reaches
     /// the wire when this hits zero.
     pub ref_count: usize,
@@ -256,14 +262,16 @@ impl SessionDirectories {
     pub fn into_new_session_request(
         self,
         mcp_servers: Vec<acp::McpServer>,
-        ask_first: &crate::session_mcp::AskFirst,
+        advertised: &crate::session_mcp::AdvertisedTools,
+        system_prompt: Option<acp::SystemPrompt>,
     ) -> acp::NewSessionRequest {
         let mut request = acp::NewSessionRequest::new(self.cwd);
         request.meta = Some(crate::session_mcp::claude_code_meta(
             &mcp_servers,
-            ask_first,
+            advertised,
         ));
         request.mcp_servers = mcp_servers;
+        request.system_prompt = system_prompt;
         if !self.additional_directories.is_empty() {
             request.additional_directories = self.additional_directories;
         }

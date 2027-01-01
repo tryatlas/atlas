@@ -524,8 +524,13 @@ pub async fn git_list_branches(path: String) -> Result<Vec<GitBranch>, String> {
 }
 
 #[tauri::command]
-pub async fn git_checkout(path: String, branch: String) -> Result<(), GitErrorPayload> {
-    in_repo(path, move |repo| repo.checkout(&branch)).await
+pub async fn git_checkout(
+    app: tauri::AppHandle,
+    path: String,
+    branch: String,
+) -> Result<(), GitErrorPayload> {
+    let result = in_repo(path, move |repo| repo.checkout(&branch)).await;
+    crate::telemetry::track_ok(&app, "git_branch_switched", serde_json::json!({}), result)
 }
 
 /// Switch `path` to `branch` only if its working tree is clean (untracked

@@ -19,11 +19,7 @@ on:
       - 'src-tauri/tauri.linux.conf.json'
       - 'src-tauri/resources/dev.atlas.ide.desktop'
       - 'src-tauri/src/main.rs'
-      - 'crates/atlas-native-agent/Cargo.toml'
       - 'crates/atlas-agent-store/Cargo.toml'
-      - 'crates/atlas-native-agent/src/helper.rs'
-      - 'crates/atlas-native-agent/src/linux_sandbox*.rs'
-      - 'vendor/atlas-engine/linux-sandbox/**'
   workflow_dispatch:
     inputs:
       version:
@@ -131,13 +127,9 @@ jobs:
             librsvg2-dev \
             patchelf \
             libglib2.0-dev \
-            bubblewrap \
             rpm \
             squashfs-tools \
-            xvfb \
-            meson \
-            ninja-build \
-            libcap-dev
+            xvfb
 
       # Bun, Node and Rust at the versions mise.toml and rust-toolchain.toml
       # pin: a release is built with exactly what CI tested.
@@ -206,13 +198,6 @@ jobs:
           sudo swapon /swapfile_extra
           free -h
 
-      # The bubblewrap the AppImage carries, for machines without the distro
-      # package (the deb, rpm and Arch package depend on it instead). Built
-      # from a pinned, checksummed upstream release; the script says why.
-      - name: Build the bundled bubblewrap
-        run: |
-          ./scripts/linux/build-bwrap.sh src-tauri/binaries "${{ matrix.arch }}-unknown-linux-gnu"
-
       # Tauri builds the binary and the AppImage only. The deb and rpm are
       # package-linux.sh's, below: they install as `atl`/`tryatlas` rather
       # than claiming `/usr/bin/atlas`, which belongs to the Atlas CLI.
@@ -252,7 +237,7 @@ jobs:
           POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}
           POSTHOG_HOST: ${{ secrets.POSTHOG_HOST }}
         run: |
-          bun run build:app:linux -- --bundles appimage --config src-tauri/binaries/tauri.bwrap.conf.json
+          bun run build:app:linux -- --bundles appimage
 
       - name: Find and verify built binary
         id: find_bin
@@ -345,7 +330,6 @@ jobs:
           EXPECT_ARCH: ${{ matrix.arch }}
           VERIFY_GUI: '1'
           VERIFY_INSTALL: '1'
-          EXPECT_BUNDLED_BWRAP: '1'
           VERIFY_LINT: report
         run: |
           ./scripts/verify-linux-release.sh "${{ steps.find_bin.outputs.bin_path }}" dist/artifacts

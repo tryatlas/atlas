@@ -209,9 +209,8 @@ export function isAuthError(err: unknown): boolean {
  *
  *  So: every INSTALLED external agent gets the dialog, which lists whatever it
  *  advertises (`authKinds`) and has its own empty state when it advertises
- *  nothing. Three things are excluded, none of them by name:
+ *  nothing. Two things are excluded, none of them by name:
  *
- *  - the native agent — BYOK keys, no sign-in at all;
  *  - an agent with no catalog entry — Atlas cannot run it, so there is nothing
  *    to sign in to. Before the catalog hydrates that is everything, which is
  *    the honest answer for the boot window: the catalog lands at startup;
@@ -222,8 +221,7 @@ export function isAuthError(err: unknown): boolean {
 export function canSignIn(agentType: string | undefined): boolean {
   if (!agentType) return false;
   const entry = catalogEntry(agentType);
-  if (!entry || entry.kind === "native") return false;
-  return entry.installed;
+  return !!entry?.installed;
 }
 
 /** What a failed session bind should do about it. Pure, so the loop-prevention
@@ -233,44 +231,8 @@ export type BindFailureAction =
   | "sign-in"
   /** Already signed in once and still refused — report the agent's own words. */
   | "signed-in-but-refused"
-  /** Say nothing: the composer is already explaining this one. */
-  | "silent"
-  /** The native agent, refused because the user is signed out of Atlas. Not a
-   *  failure to report: nothing is broken, and Atlas's own sign-in is the fix.
-   *  Silent for an automatic bind; a sign-in offer when a send is waiting. */
-  | "atlas-sign-in"
   /** Not an auth problem (or not an agent we can sign in): show the message. */
   | "report";
-
-/** Substring tokens for "the native agent has no entitled models".
- *
- *  MUST stay in sync with `CatalogueUnavailable`'s `Display` in
- *  `crates/atlas-native-agent/src/engine/catalog_cache.rs`. Matched on prose
- *  for the same reason `AUTH_TOKENS` is: the failure arrives as an `anyhow`
- *  string with no `kind`, and the alternative — a new `ErrorClass` variant —
- *  means changing an additive-only wire taxonomy (`atlas-agent-wire::error`) and its
- *  contract test to silence a toast. `agent-signin.test.ts` guards the parity.
- */
-const NO_MODELS_TOKENS = ["has no models to offer"];
-
-/** Substring tokens for "the native agent could not start because the user is
- *  signed out of Atlas" — its model list needs an Atlas token and there is
- *  none. MUST stay in sync with `AuthFailure::NoCredential`'s reason in
- *  `src-tauri/src/commands/agents.rs`; `agent-signin.test.ts` guards it. */
-const SIGNED_OUT_TOKENS = ["not signed in to atlas"];
-
-/** The native agent was refused for want of an Atlas sign-in — the user is
- *  signed out, not having a failure. */
-export function isNativeSignedOut(agentType: string | undefined, err: unknown): boolean {
-  if (!agentType || catalogEntry(agentType)?.kind !== "native") return false;
-  return isAtlasSignedOut(err);
-}
-
-/** The failure is "signed out of Atlas", whoever reported it. */
-export function isAtlasSignedOut(err: unknown): boolean {
-  const message = errInfo(err).message.toLowerCase();
-  return SIGNED_OUT_TOKENS.some((token) => message.includes(token));
-}
 
 /** Decide how to handle a bind failure.
  *
@@ -287,27 +249,8 @@ export function bindFailureAction(opts: {
   alreadyAttempted: boolean;
 }): BindFailureAction {
   const { agentType, err, alreadyAttempted } = opts;
-  if (isNativeWithoutModels(agentType, err)) return "silent";
-  if (isNativeSignedOut(agentType, err)) return "atlas-sign-in";
   if (!agentType || !canSignIn(agentType) || !isAuthError(err)) return "report";
   return alreadyAttempted ? "signed-in-but-refused" : "sign-in";
-}
-
-/** The native agent could not bind because this Organisation is entitled to no
- *  models.
- *
- *  Worth saying nothing about, because two surfaces already say it and both are
- *  attached to the thing the user is looking at: `AiGrantBar` sits under the
- *  composer and disables it, and the model picker reads "No models". A toast
- *  adds a third copy that has to be dismissed, and it fires again on every
- *  rebind — on opening a tab, on switching organisation, on focus.
- *
- *  Narrow on purpose. Only the native agent, and only this failure: every other
- *  bind failure still reports, because nothing else on screen explains those. */
-function isNativeWithoutModels(agentType: string | undefined, err: unknown): boolean {
-  if (!agentType || catalogEntry(agentType)?.kind !== "native") return false;
-  const message = errInfo(err).message.toLowerCase();
-  return NO_MODELS_TOKENS.some((token) => message.includes(token));
 }
 
 // ── Sign-in dialog plumbing ─────────────────────────────────────────────────

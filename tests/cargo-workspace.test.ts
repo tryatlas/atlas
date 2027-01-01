@@ -6,11 +6,10 @@ import { fileURLToPath } from "node:url";
 /**
  * Guards the root cargo workspace (issue #38, spec D4 / Phase 0).
  *
- * Atlas had no `[workspace]` until the engine port: the old ACP stack pinned
- * `agent-client-protocol` 1.3 with an exact schema pin, the ported one pins
+ * Atlas had no `[workspace]` at first: the old ACP stack pinned
+ * `agent-client-protocol` 1.3 with an exact schema pin, the current one pins
  * 2.0, and no single resolution could hold both. That collision is gone —
- * every consumer is on `=2.0.0` — and the port needs one workspace so the
- * engine resolves against the same graph as the app.
+ * every consumer is on `=2.0.0` — so every crate resolves in one graph.
  *
  * Three cargo rules make this checkable as text, and make silent breakage
  * likely without a check:
@@ -143,19 +142,14 @@ describe("root cargo workspace", () => {
   });
 
   it("names every crate and src-tauri as a member", () => {
-    // Subset, not equality: since #42 the members list also carries the
-    // engine. What matters here is that none of Atlas's own
-    // packages fell out of it.
     const members = workspaceList("members");
     expect(expectedMembers().filter((m) => !members.includes(m))).toEqual([]);
   });
 
-  it("adds nothing to the members list but Atlas crates and the engine", () => {
-    // The complement of the assertion above: a member that is neither ours nor
-    // under `vendor/atlas-engine/` is someone wiring in a third tree without saying so.
-    const stray = workspaceList("members").filter(
-      (m) => !expectedMembers().includes(m) && !m.startsWith("vendor/atlas-engine/"),
-    );
+  it("adds nothing to the members list but Atlas crates", () => {
+    // The complement of the assertion above: a member that is not ours is
+    // someone wiring in a second tree without saying so.
+    const stray = workspaceList("members").filter((m) => !expectedMembers().includes(m));
     expect(stray).toEqual([]);
   });
 
@@ -182,7 +176,7 @@ describe("root cargo workspace", () => {
 describe("patch tables live only at the workspace root", () => {
   it("the root is where a patch table lives, and no entry points inside the tree", () => {
     const src = uncommented(read(ROOT_MANIFEST));
-    // The table itself stays: the engine's own git forks are in it,
+    // The table itself stays: the tungstenite forks are in it,
     // and a `[patch]` section is honoured only in the manifest cargo was
     // invoked on — which in a workspace is always the root.
     expect(src).toMatch(/^\s*\[patch\.crates-io\]/m);
@@ -234,23 +228,6 @@ describe("dev-profile opt-levels survive the move into the workspace", () => {
     );
   });
 
-  it("keeps the engine members non-incremental", () => {
-    // They change only when the engine is patched; incremental state for them
-    // was write-once, and non-incremental units are what sccache can cache.
-    const vendored = workspaceList("members").filter((m) => m.startsWith("vendor/atlas-engine/"));
-    const missing: string[] = [];
-    for (const rel of vendored) {
-      const name = packageName(path.join(REPO_ROOT, rel, "Cargo.toml"));
-      const stanza = new RegExp(
-        `^\\s*\\[profile\\.dev\\.package\\.(?:"${escapeForRegExp(name)}"|${escapeForRegExp(name)})\\]\\s*$` +
-          `(?:(?!^\\s*\\[)[\\s\\S])*?incremental\\s*=\\s*false`,
-        "m",
-      );
-      if (!stanza.test(rootSrc())) missing.push(name);
-    }
-    expect(missing).toEqual([]);
-  });
-
   it("restates opt-level 1 for every member the `*` override no longer reaches", () => {
     const missing: string[] = [];
     for (const rel of expectedMembers()) {
@@ -266,29 +243,6 @@ describe("dev-profile opt-levels survive the move into the workspace", () => {
       );
       if (!stanza.test(rootSrc())) missing.push(name);
     }
-    expect(missing).toEqual([]);
-  });
-
-  // The exemption this test replaced — "the engine is quarantined, on
-  // no runtime path until the seam is rewired (#45); revisit in #45" — expired
-  // when #45 and #54 landed: the engine now runs on every dev turn, and at the
-  // profile's opt-level 0 it was ~600k LOC of streaming, rollout I/O,
-  // sandboxing and apply-patch running unoptimized on the hottest path (#65).
-  it("restates opt-level 1 for the engine members too", () => {
-    const vendored = workspaceList("members").filter((m) => m.startsWith("vendor/atlas-engine/"));
-    expect(vendored.length, "member-list parser health").toBeGreaterThan(50);
-    const missing: string[] = [];
-    for (const rel of vendored) {
-      const name = packageName(path.join(REPO_ROOT, rel, "Cargo.toml"));
-      const stanza = new RegExp(
-        `^\\s*\\[profile\\.dev\\.package\\.(?:"${escapeForRegExp(name)}"|${escapeForRegExp(name)})\\]\\s*$` +
-          `(?:(?!^\\s*\\[)[\\s\\S])*?opt-level\\s*=\\s*1`,
-        "m",
-      );
-      if (!stanza.test(rootSrc())) missing.push(name);
-    }
-    // A new engine member gets a stanza in the block the root manifest
-    // keeps for them (#65) — the `"*"` override cannot reach members.
     expect(missing).toEqual([]);
   });
 
