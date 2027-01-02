@@ -69,6 +69,7 @@ pub(super) fn provider_endpoint(provider: &str) -> Option<(ApiKind, &'static str
         "standardcompute" => (ApiKind::OpenAi, "https://api.stdcmpt.com/v1"),
         "uberllm" => (ApiKind::OpenAi, "https://api.uberllm.dev/v1"),
         "trustedrouter" => (ApiKind::OpenAi, "https://api.trustedrouter.com/v1"),
+        "nodecode" => (ApiKind::OpenAi, "https://api.nodecode.ai/v1"),
         _ => return None,
     })
 }
@@ -462,6 +463,7 @@ fn fallback_models(provider: &str) -> Vec<&'static str> {
             "anthropic/claude-sonnet-4.6",
             "openai/gpt-5.5",
         ],
+        "nodecode" => vec!["nodecode-cyber-v1"],
         _ => vec![],
     }
 }
@@ -816,5 +818,18 @@ mod tests {
                 "openai/gpt-5.5",
             ]
         );
+    }
+
+    #[test]
+    fn test_nodecode_endpoint() {
+        let (kind, url) = provider_endpoint("nodecode").expect("nodecode endpoint must exist");
+        assert_eq!(kind, ApiKind::OpenAi);
+        assert_eq!(url, "https://api.nodecode.ai/v1");
+    }
+
+    #[test]
+    fn test_nodecode_fallback_models() {
+        let models = fallback_models("nodecode");
+        assert_eq!(models, vec!["nodecode-cyber-v1"]);
     }
 }
