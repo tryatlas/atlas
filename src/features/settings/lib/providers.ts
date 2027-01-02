@@ -253,6 +253,14 @@ export const PROVIDERS: ProviderDef[] = [
     chat: true,
   },
   {
+    id: "morse",
+    name: "Morse",
+    env: "MORSE_API_KEY",
+    category: "Gateway",
+    docsUrl: "https://trymorse.ai/inference/docs",
+    chat: true,
+  },
+  {
     id: "litellm",
     name: "LiteLLM Proxy",
     env: "LITELLM_API_KEY",
