@@ -47,6 +47,7 @@ const PREFERRED: Record<string, string[]> = {
   standardcompute: ["StandardCompute", "deepseek/deepseek-v4.1-flash", "z-ai/glm-5.3"],
   uberllm: ["deepseek/deepseek-v4-flash", "anthropic/claude-sonnet-4.6", "openai/gpt-5.5"],
   trustedrouter: ["deepseek/deepseek-v4-flash", "anthropic/claude-sonnet-4.6", "openai/gpt-5.5"],
+  quicksilverpro: ["deepseek-v4.1-flash-1214", "glm-5.4", "gpt-6.2-sol"],
 };
 
 const MAX_MODELS = 18;

@@ -69,6 +69,7 @@ pub(super) fn provider_endpoint(provider: &str) -> Option<(ApiKind, &'static str
         "standardcompute" => (ApiKind::OpenAi, "https://api.stdcmpt.com/v1"),
         "uberllm" => (ApiKind::OpenAi, "https://api.uberllm.dev/v1"),
         "trustedrouter" => (ApiKind::OpenAi, "https://api.trustedrouter.com/v1"),
+        "quicksilverpro" => (ApiKind::OpenAi, "https://api.quicksilverpro.io/v1"),
         _ => return None,
     })
 }
@@ -462,6 +463,7 @@ fn fallback_models(provider: &str) -> Vec<&'static str> {
             "anthropic/claude-sonnet-4.6",
             "openai/gpt-5.5",
         ],
+        "quicksilverpro" => vec!["deepseek-v4.1-flash-1214", "glm-5.4", "gpt-6.2-sol"],
         _ => vec![],
     }
 }
@@ -815,6 +817,23 @@ mod tests {
                 "anthropic/claude-sonnet-4.6",
                 "openai/gpt-5.5",
             ]
+        );
+    }
+
+    #[test]
+    fn test_quicksilverpro_endpoint() {
+        let (kind, url) =
+            provider_endpoint("quicksilverpro").expect("quicksilverpro endpoint must exist");
+        assert_eq!(kind, ApiKind::OpenAi);
+        assert_eq!(url, "https://api.quicksilverpro.io/v1");
+    }
+
+    #[test]
+    fn test_quicksilverpro_fallback_models() {
+        let models = fallback_models("quicksilverpro");
+        assert_eq!(
+            models,
+            vec!["deepseek-v4.1-flash-1214", "glm-5.4", "gpt-6.2-sol"]
         );
     }
 }

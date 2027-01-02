@@ -109,6 +109,13 @@ const NEEDS: ProviderNeed[] = [
     phrases: ["trustedrouter api key"],
   },
   {
+    provider: "quicksilverpro",
+    label: "QuickSilver Pro",
+    consoleHint: "quicksilverpro.io/dashboard",
+    envVars: ["QUICKSILVERPRO_API_KEY"],
+    phrases: ["quicksilver pro api key", "quicksilverpro api key"],
+  },
+  {
     provider: "xai",
     label: "xAI",
     consoleHint: "console.x.ai",
