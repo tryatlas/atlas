@@ -45,7 +45,7 @@ const PREFERRED: Record<string, string[]> = {
   cheaperinference: ["gpt-5.4-mini", "gpt-5.4", "claude-sonnet-5"],
   opper: ["claude-sonnet-4-6", "gpt-5.5", "gemini-3.8-flash"],
   standardcompute: ["StandardCompute", "deepseek/deepseek-v4.1-flash", "z-ai/glm-5.3"],
-  uberllm: ["deepseek/deepseek-v4-flash", "anthropic/claude-sonnet-4.6", "openai/gpt-5.5"],
+  uberllm: ["deepseek/deepseek-v4-flash", "deepseek/deepseek-v4-pro", "google/gemini-3.7-flash"],
   trustedrouter: ["deepseek/deepseek-v4-flash", "anthropic/claude-sonnet-4.6", "openai/gpt-5.5"],
 };
 

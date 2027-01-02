@@ -96,10 +96,10 @@ const NEEDS: ProviderNeed[] = [
   },
   {
     provider: "uberllm",
-    label: "UberLLM",
-    consoleHint: "uberllm.dev/signup",
-    envVars: ["UBERLLM_API_KEY"],
-    phrases: ["uberllm api key"],
+    label: "MartLLM",
+    consoleHint: "martllm.com/signup",
+    envVars: ["MARTLLM_API_KEY", "UBERLLM_API_KEY"],
+    phrases: ["martllm api key", "uberllm api key"],
   },
   {
     provider: "trustedrouter",

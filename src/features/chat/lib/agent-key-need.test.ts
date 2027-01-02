@@ -55,6 +55,7 @@ describe("detectKeyNeed", () => {
       ["RUNCRATE_API_KEY missing", "runcrate"],
       ["OPPER_API_KEY missing", "opper"],
       ["STANDARDCOMPUTE_API_KEY missing", "standardcompute"],
+      ["MARTLLM_API_KEY missing", "uberllm"],
       ["UBERLLM_API_KEY missing", "uberllm"],
       ["TRUSTEDROUTER_API_KEY missing", "trustedrouter"],
       ["needs XAI_API_KEY", "xai"],
